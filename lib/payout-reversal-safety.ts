@@ -3,7 +3,7 @@ import * as Sentry from "@sentry/nextjs"
 
 import { prisma } from "@/lib/prisma"
 import { resolveReversibleTransfers } from "@/lib/stripe-transfer-reversal"
-import { transferFullyReversed } from "@/lib/transfer-reversal-amounts"
+import { realizedTransferCentsById, transferFullyReversed } from "@/lib/transfer-reversal-amounts"
 
 export type ClawbackSafetyVerdict = {
   allowed: boolean
@@ -206,11 +206,18 @@ export async function evaluateClawbackSafety(
         },
       },
       payoutTransferIds: true,
+      merchantPayoutLedger: {
+        where: { entryType: "PAYOUT" },
+        select: { entryType: true, stripeTransferId: true, amountCents: true, payoutRail: true },
+      },
     },
   })
   if (!order) {
     return { allowed: false, reason: "order_not_found", pendingClawback: true }
   }
+  // Judge "fully reversed" against what the transfer REALLY carried (ledger), not the scheduled share: after a refund
+  // that reduced the transfer, the scheduled share can never be reversed in full and the clawback would stay pending.
+  const realizedById = realizedTransferCentsById(order.merchantPayoutLedger ?? [])
 
   const reversible = resolveReversibleTransfers({
     transferAttempts: order.transferAttempts,
@@ -228,7 +235,11 @@ export async function evaluateClawbackSafety(
   if (
     requireFullRecovery &&
     settledAttempts.some(
-      (attempt) => !transferFullyReversed(attempt.amountCents, attempt.reversedAmountCents)
+      (attempt) =>
+        !transferFullyReversed(
+          realizedById.get(attempt.stripeTransferId?.trim() ?? "") ?? attempt.amountCents,
+          attempt.reversedAmountCents,
+        )
     )
   ) {
     return {

@@ -10,6 +10,7 @@ import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
 import {
   computeIncrementalReversalCents,
+  realizedTransferCentsById,
   proportionalRefundShareCents,
 } from "@/lib/transfer-reversal-amounts"
 
@@ -181,9 +182,17 @@ export async function reverseConnectTransfersForRefund(args: {
           reversedAmountCents: true,
         },
       },
+      merchantPayoutLedger: {
+        where: { entryType: "PAYOUT" },
+        select: { entryType: true, stripeTransferId: true, amountCents: true, payoutRail: true },
+      },
     },
   })
   if (!order) return { outcomes: [], attemptedReversalCount: 0 }
+  // What each transfer REALLY carried: a refund that landed before the release reduced it, while the attempt keeps the
+  // scheduled share. Reversing the scheduled share asked Stripe for more than the transfer holds (refused), and the
+  // full-recovery check could then never pass — the clawback stayed pending forever.
+  const realizedById = realizedTransferCentsById(order.merchantPayoutLedger ?? [])
 
   const reversalTotals = await prisma.transferReversal.groupBy({
     by: ["stripeTransferId"],
@@ -213,7 +222,8 @@ export async function reverseConnectTransfersForRefund(args: {
   let attemptedReversalCount = 0
 
   for (const row of transfers) {
-    let originalCents = row.amountCents
+    const scheduledCents = row.amountCents
+    let originalCents = realizedById.get(row.transferId) ?? row.amountCents
     if (originalCents < 1) {
       originalCents =
         row.role === "SUPPLIER"
@@ -257,6 +267,7 @@ export async function reverseConnectTransfersForRefund(args: {
 
     const plan = computeIncrementalReversalCents({
       originalCents,
+      shareBaseCents: scheduledCents > 0 ? scheduledCents : originalCents,
       reversedSoFar,
       refundAmountCents: args.refundAmountCents,
       orderTotalCents: orderTotal,
