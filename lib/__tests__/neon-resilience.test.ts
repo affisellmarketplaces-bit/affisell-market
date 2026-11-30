@@ -85,9 +85,13 @@ vi.mock("@/lib/prisma", () => ({
 const circuit = vi.hoisted(() => ({ cleared: 0 }))
 vi.mock("@/lib/prisma-circuit-breaker", () => ({ clearPrismaCircuit: () => void circuit.cleared++ }))
 
+import { GET as cronWarmRoute } from "@/app/api/cron/warm-db/route"
 import { GET as warmRoute } from "@/app/api/health/warm/route"
 
-describe("GET /api/health/warm", () => {
+describe.each([
+  ["/api/health/warm", () => warmRoute],
+  ["/api/cron/warm-db", () => cronWarmRoute],
+])("GET %s", (_path, route) => {
   beforeEach(() => {
     probeSql.length = 0
     db.fail = 0
@@ -99,13 +103,13 @@ describe("GET /api/health/warm", () => {
     new Request("https://affisell.com/api/health/warm", { headers: auth ? { authorization: auth } : {} }) as never
 
   it("refuses without the cron secret and touches no database", async () => {
-    const res = await warmRoute(req())
+    const res = await route()(req())
     expect(res.status).toBe(401)
     expect(probeSql).toEqual([])
   })
 
   it("with the secret: SELECT 1 only, 200, no-store, circuit cleared on success", async () => {
-    const res = await warmRoute(req("Bearer test-secret-value"))
+    const res = await route()(req("Bearer test-secret-value"))
     expect(res.status).toBe(200)
     expect(res.headers.get("cache-control")).toBe("no-store")
     expect(probeSql).toEqual(["SELECT 1"])
@@ -117,15 +121,15 @@ describe("GET /api/health/warm", () => {
 
   it("recovers after a cold-start failure and reports the attempts", async () => {
     db.fail = 1
-    const res = await warmRoute(req("Bearer test-secret-value"))
+    const res = await route()(req("Bearer test-secret-value"))
     expect(res.status).toBe(200)
     const body = (await res.json()) as { attempts: Array<{ ok: boolean; error?: string }> }
     expect(body.attempts.map((a) => a.ok)).toEqual([false, true])
     expect(body.attempts[0]!.error).toBe("Error:P1001")
   }, 10_000)
 
-  it("the route source sends no other statement than SELECT 1", () => {
-    const src = readFileSync("app/api/health/warm/route.ts", "utf8")
+  it("the handler sends no other statement than SELECT 1", () => {
+    const src = readFileSync("lib/db-warm-route.ts", "utf8")
     const raw = [...src.matchAll(/\$(queryRaw|executeRaw)\w*`([^`]*)`/g)].map((m) => m[2])
     expect(raw).toEqual(["SELECT 1"])
     expect(src).not.toMatch(/\.(create|update|upsert|delete)\w*\(/)
@@ -134,6 +138,28 @@ describe("GET /api/health/warm", () => {
 })
 
 /* ─────────────── b. the workflow can never block a deployment ─────────────── */
+
+describe("the post-deploy caller reaches the route (2026-11-30: the bot shield answered 403 to curl)", () => {
+  it("the workflow calls /api/cron/warm-db, a prefix the Humanoid Shield exempts", () => {
+    const yml = readFileSync(".github/workflows/post-deploy-warm.yml", "utf8")
+    expect(yml).toContain('"${BASE}/api/cron/warm-db"')
+    const proxy = readFileSync("proxy.ts", "utf8")
+    const exempt = proxy.slice(proxy.indexOf("function isShieldExemptPath"), proxy.indexOf("function isShieldExemptPath") + 600)
+    expect(exempt).toContain('barePath.startsWith("/api/cron/")')
+  })
+  it("both routes only delegate to the shared, secret-checking handler", () => {
+    for (const f of ["app/api/cron/warm-db/route.ts", "app/api/health/warm/route.ts"]) {
+      const src = readFileSync(f, "utf8")
+      expect(src, f).toMatch(/return handleDbWarm\(req\)/)
+      expect(src, f).not.toMatch(/prisma|\$queryRaw/)
+    }
+    expect(readFileSync("lib/db-warm-route.ts", "utf8")).toMatch(/const denied = authorizeCronRequest\(req\)\s*\n\s*if \(denied\) return denied/)
+  })
+  it("a refusal (401/403) stops the workflow at once instead of retrying", () => {
+    const yml = readFileSync(".github/workflows/post-deploy-warm.yml", "utf8")
+    expect(yml).toMatch(/"\$code" = "401" \] \|\| \[ "\$code" = "403"/)
+  })
+})
 
 describe(".github/workflows/post-deploy-warm.yml", () => {
   const yml = readFileSync(".github/workflows/post-deploy-warm.yml", "utf8")
