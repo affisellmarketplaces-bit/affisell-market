@@ -23,7 +23,9 @@ Une puce « Vidéo » / « **Vidéo IA** » est affichée dans la zone d'informa
 1. `supplier` — `ProductVariant.videoUrl` (vidéo attachée par le fournisseur à un SKU), au plus 3 lignes SKU *ayant* une vidéo, URL seule.
 2. `ai_generated` — `Product.videoAdUrl` quand `videoAdStatus = "ready"` (écrit uniquement par les flux Veo / Meta AI, après que le fournisseur l'a placée dans la galerie).
 
-## Interrupteur de déploiement `CATALOG_CARD_VIDEO_MODE` (lu à chaque requête, sans redéploiement de code)
+## Interrupteur `CATALOG_CARD_VIDEO_MODE`
+Lu côté serveur au moment où une fiche est sérialisée. **Sur Vercel, une variable est figée au déploiement** : changer sa valeur demande un redéploiement (sans modification de code), puis les caches du catalogue expirent (jusqu'à environ 4 min).
+
 - `off` — aucune vidéo dans les cartes ;
 - `supplier` — **par défaut** — vidéos fournisseur uniquement ;
 - `all` — vidéos fournisseur, puis la vidéo IA (étiquetée). **Décision du fondateur.**
