@@ -59,8 +59,20 @@ if (branch.stdout.trim() !== BRANCH) {
   console.warn(`[git-push-safe] Warning: on branch ${branch.stdout.trim()}, pushing ${BRANCH}`)
 }
 
-// 3. Fetch (bounded wait — no interactive prompt)
-const fetch = run("git", ["fetch", REMOTE, BRANCH, "--prune"], {
+// 3. Does the branch exist on the remote? `git ls-remote --exit-code` answers 2 when it does not: a NEW branch has
+//    nothing to fetch or rebase onto (`git fetch origin <new-branch>` used to fail with status 128 and stop the push).
+const remoteHead = run("git", ["ls-remote", "--exit-code", "--heads", REMOTE, BRANCH], {
+  timeoutMs: FETCH_TIMEOUT_MS,
+  label: `git ls-remote ${REMOTE} ${BRANCH}`,
+})
+const isNewBranch = remoteHead.status === 2
+if (remoteHead.status !== 0 && !isNewBranch) {
+  process.stderr.write(remoteHead.stderr || remoteHead.stdout || "")
+  die(`git ls-remote failed (status ${remoteHead.status})`)
+}
+
+// 4. Fetch (bounded wait — no interactive prompt) — existing branches only
+const fetch = isNewBranch ? { status: 0 } : run("git", ["fetch", REMOTE, BRANCH, "--prune"], {
   timeoutMs: FETCH_TIMEOUT_MS,
   label: `git fetch ${REMOTE} ${BRANCH}`,
 })
@@ -71,11 +83,13 @@ if (fetch.status !== 0) {
 
 const upstream = `${REMOTE}/${BRANCH}`
 
-// 4. Rebase only if behind remote
-const behind = run("git", ["rev-list", "--count", `HEAD..${upstream}`], { timeoutMs: 5_000 })
+// 5. Rebase only if behind remote (a new branch cannot be behind)
+const behind = isNewBranch ? { stdout: "0" } : run("git", ["rev-list", "--count", `HEAD..${upstream}`], { timeoutMs: 5_000 })
 const behindCount = Number.parseInt((behind.stdout || "0").trim(), 10) || 0
 
-if (behindCount > 0) {
+if (isNewBranch) {
+  console.log(`[git-push-safe] ${upstream} does not exist yet — first push (sets upstream)`)
+} else if (behindCount > 0) {
   console.log(`[git-push-safe] ${behindCount} commit(s) behind ${upstream} — rebasing…`)
   const pull = run("git", ["pull", "--rebase", REMOTE, BRANCH], {
     timeoutMs: FETCH_TIMEOUT_MS,
@@ -90,8 +104,8 @@ if (behindCount > 0) {
   console.log(`[git-push-safe] Already up to date with ${upstream}`)
 }
 
-// 5. Push
-const push = run("git", ["push", REMOTE, BRANCH], {
+// 6. Push
+const push = run("git", ["push", ...(isNewBranch ? ["-u"] : []), REMOTE, BRANCH], {
   timeoutMs: PUSH_TIMEOUT_MS,
   label: `git push ${REMOTE} ${BRANCH}`,
 })
