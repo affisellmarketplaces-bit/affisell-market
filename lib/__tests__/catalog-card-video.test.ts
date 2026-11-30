@@ -20,6 +20,7 @@ import {
 } from "@/lib/catalog-card-video"
 import {
   AUTO_PREVIEW_MAX_SECONDS,
+  AUTO_PREVIEW_START_TIMEOUT_MS,
   allowsCardVideoPreview,
   createPreviewStore,
   pickDwellCandidate,
@@ -169,6 +170,11 @@ describe("motion & data preferences", () => {
   it("an auto-started glimpse stays within WCAG 2.2.2 (≤ 5 s)", () => {
     expect(AUTO_PREVIEW_MAX_SECONDS).toBeLessThanOrEqual(5)
   })
+
+  it("an auto-started preview that shows nothing is abandoned quickly (bounded data on slow links)", () => {
+    expect(AUTO_PREVIEW_START_TIMEOUT_MS).toBeGreaterThan(0)
+    expect(AUTO_PREVIEW_START_TIMEOUT_MS).toBeLessThanOrEqual(3000)
+  })
 })
 
 describe("preview store", () => {
@@ -232,7 +238,10 @@ describe("ProductCard — server markup", () => {
     expect(html).toContain('data-testid="card-video-chip"')
     expect(html).toContain('data-source="ai_generated"')
     expect(html).toContain(fr.boutique.productCard.videoAi)
-    expect(html).toContain(fr.boutique.productCard.videoAiTitle)
+    // Disclosure: visible label (read inside the link) + explanation in the tooltip — no long hidden text that would
+    // bloat the card link's accessible name.
+    expect(html).toContain(`title="${fr.boutique.productCard.videoAiTitle}"`)
+    expect(html).not.toContain("sr-only")
     expect(html).toContain('data-card-video-state="idle"')
     expect(html).not.toContain("<video")
     expect(html).not.toContain(BLOB)

@@ -72,6 +72,13 @@ export function allowsCardVideoPreview(prefs: MotionDataPreferences): boolean {
  */
 export const AUTO_PREVIEW_MAX_SECONDS = 5
 
+/**
+ * An auto-started (touch dwell) preview that shows nothing within this delay is abandoned for this pass and its
+ * download is cancelled: on a slow link, a 5-second glimpse that needs 10 s to start is only data spent.
+ * (A hover/focus preview keeps loading while the pointer stays: the visitor is still asking for it.)
+ */
+export const AUTO_PREVIEW_START_TIMEOUT_MS = 3000
+
 export type PreviewStore = {
   getActive(): string | null
   /** Activates `id` (or clears with null). Returns true when the active card changed. */

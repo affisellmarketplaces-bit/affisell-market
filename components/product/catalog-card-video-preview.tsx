@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import type { CatalogCardVideo } from "@/lib/catalog-card-video"
 import {
   AUTO_PREVIEW_MAX_SECONDS,
+  AUTO_PREVIEW_START_TIMEOUT_MS,
   allowsCardVideoPreview,
   createPreviewStore,
   pickDwellCandidate,
@@ -61,9 +62,15 @@ let dwellObserver: IntersectionObserver | null = null
 let dwellTimer: ReturnType<typeof setTimeout> | null = null
 let dwellListening = false
 const DWELL_SETTLE_MS = 450
+/**
+ * Touch dwell needs a gesture first: a card that merely sits mid-screen when the page opens is not something the
+ * visitor "stopped on" (measured: a 4.5 MB video started at page load, before any interaction).
+ */
+let userHasScrolled = false
 
 function evaluateDwell() {
   dwellTimer = null
+  if (!userHasScrolled) return
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return
   const candidates: PreviewCandidate[] = []
   for (const [id, entry] of dwellEntries) {
@@ -85,6 +92,7 @@ function scheduleDwell() {
 }
 
 function onDwellScroll() {
+  userHasScrolled = true
   // Moving again: a dwell preview whose card is leaving stops at once; the next pick waits for the scroll to settle.
   const active = store.getActive()
   if (active && activationKind.get(active) === "dwell") {
@@ -148,6 +156,23 @@ function hookVisibility() {
 
 const INTENT_DELAY_MS = 220
 let previewSeq = 0
+
+/**
+ * Removing a <video> from the DOM does NOT stop its download (measured: 2.4 MB at pointer-leave, 4.5 MB 2.5 s later).
+ * Detaching the source and calling load() aborts the request. React 19 ref cleanup runs when the element unmounts.
+ */
+function abortOnDetach(el: HTMLVideoElement | null) {
+  if (!el) return
+  return () => {
+    try {
+      el.pause()
+      el.removeAttribute("src")
+      el.load()
+    } catch {
+      /* element already gone — nothing left to abort */
+    }
+  }
+}
 
 export function CatalogCardVideoPreview({ video, cardKey }: { video: CatalogCardVideo; cardKey: string }) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -235,6 +260,17 @@ export function CatalogCardVideoPreview({ video, cardKey }: { video: CatalogCard
     return () => clearTimeout(t)
   }, [active, isDwell, playing, id])
 
+  // Start timeout for auto-started previews: nothing on screen after AUTO_PREVIEW_START_TIMEOUT_MS → give up this pass.
+  useEffect(() => {
+    if (!active || !isDwell || playing) return
+    const t = setTimeout(() => {
+      const entry = dwellEntries.get(id)
+      if (entry) entry.exhausted = true
+      store.release(id)
+    }, AUTO_PREVIEW_START_TIMEOUT_MS)
+    return () => clearTimeout(t)
+  }, [active, isDwell, playing, id])
+
   return (
     <div
       ref={rootRef}
@@ -246,6 +282,7 @@ export function CatalogCardVideoPreview({ video, cardKey }: { video: CatalogCard
       {active && !failed ? (
         <>
           <video
+            ref={abortOnDetach}
             src={video.url}
             muted
             playsInline
@@ -288,7 +325,11 @@ export function CatalogCardVideoPreview({ video, cardKey }: { video: CatalogCard
   )
 }
 
-/** Chip in the card's info area (photo rule: nothing written on the photo). AI clips are always disclosed. */
+/**
+ * Chip in the card's info area (photo rule: nothing written on the photo). AI clips are always disclosed.
+ * The visible label ("Vidéo IA") is what assistive tech reads inside the card link; the longer explanation stays in
+ * the tooltip so the link's accessible name remains short (measured: 30+ words before the product title otherwise).
+ */
 export function CatalogCardVideoChip({ source }: { source: CatalogCardVideo["source"] }) {
   const t = useTranslations("boutique.productCard")
   const isAi = source === "ai_generated"
@@ -310,7 +351,6 @@ export function CatalogCardVideoChip({ source }: { source: CatalogCardVideo["sou
         <path d="M2 1.2v7.6L8.6 5z" fill="currentColor" />
       </svg>
       {isAi ? t("videoAi") : t("video")}
-      <span className="sr-only"> — {isAi ? t("videoAiTitle") : t("videoTitle")}</span>
     </span>
   )
 }
