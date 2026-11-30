@@ -1,6 +1,6 @@
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 
 import de from "@/messages/de.json"
 import en from "@/messages/en.json"
@@ -202,8 +202,16 @@ describe("i18n — the 4 chip strings exist in the 8 locales", () => {
   })
 })
 
+// Cold-importing the card and the listing query (hundreds of modules) can exceed Vitest's 5 s default on a busy runner:
+// load them ONCE, with an explicit budget, instead of inside each test.
+let ProductCard: typeof import("@/components/product/ProductCard").ProductCard
+let listingQuery: typeof import("@/lib/marketplace-listings-query")
+beforeAll(async () => {
+  ;({ ProductCard } = await import("@/components/product/ProductCard"))
+  listingQuery = await import("@/lib/marketplace-listings-query")
+}, 60_000)
+
 describe("ProductCard — server markup", () => {
-  afterEach(() => vi.resetModules())
 
   const product = {
     id: "lst_1",
@@ -215,7 +223,6 @@ describe("ProductCard — server markup", () => {
   }
 
   it("a card with a video: chip in the info area, and NO <video> in the HTML (zero bytes before intent)", async () => {
-    const { ProductCard } = await import("@/components/product/ProductCard")
     const html = renderToStaticMarkup(
       createElement(ProductCard, {
         product: { ...product, previewVideo: { url: BLOB, source: "ai_generated" } },
@@ -232,7 +239,6 @@ describe("ProductCard — server markup", () => {
   })
 
   it("a card without a (valid) video renders exactly as before: no chip, no overlay", async () => {
-    const { ProductCard } = await import("@/components/product/ProductCard")
     for (const previewVideo of [undefined, null, { url: "https://youtu.be/x", source: "supplier" }]) {
       const html = renderToStaticMarkup(
         createElement(ProductCard, { product: { ...product, previewVideo }, mode: "affiliate" })
@@ -275,7 +281,7 @@ describe("serializeMarketplaceListing → previewVideo", () => {
     }) as never
 
   it("lite row (home / catalog API): supplier SKU video, AI ad only in `all`", async () => {
-    const { serializeMarketplaceListing } = await import("@/lib/marketplace-listings-query")
+    const { serializeMarketplaceListing } = listingQuery
     const withSku = row({ productVariants: [{ videoUrl: MP4 }], videoAdUrl: BLOB, videoAdStatus: "ready" })
     expect(serializeMarketplaceListing(withSku, { lite: true, videoMode: "supplier" }).previewVideo).toEqual({
       url: MP4,
@@ -291,12 +297,12 @@ describe("serializeMarketplaceListing → previewVideo", () => {
   })
 
   it("a row selected without the video columns (older callers) simply has no preview", async () => {
-    const { serializeMarketplaceListing } = await import("@/lib/marketplace-listings-query")
+    const { serializeMarketplaceListing } = listingQuery
     expect(serializeMarketplaceListing(row({}), { lite: true, videoMode: "all" }).previewVideo).toBeNull()
   })
 
   it("the catalog select asks for the URL fields only — and at most 3 SKU rows that HAVE a video", async () => {
-    const { listingMarketplaceSelectLite } = await import("@/lib/marketplace-listings-query")
+    const { listingMarketplaceSelectLite } = listingQuery
     const p = listingMarketplaceSelectLite.product.select
     expect(p.videoAdUrl).toBe(true)
     expect(p.videoAdStatus).toBe(true)
