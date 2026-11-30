@@ -13,7 +13,8 @@ import {
 import { resolveBuyerCardImageHref, isListingCardImageProxyUrl } from "@/lib/listing-card-image-shared"
 import { isUsableProductImageUrl } from "@/lib/product-image-url"
 
-import { CatalogCardVideoChip, CatalogCardVideoPreview } from "@/components/product/catalog-card-video-preview"
+import { CatalogCardLivingPreview } from "@/components/product/catalog-card-living-preview"
+import { CatalogCardVideoChip } from "@/components/product/catalog-card-video-preview"
 import { ProductOfferBadge } from "@/components/product/product-offer-badge"
 import { ProductPriceOffer } from "@/components/product/product-price-offer"
 import { ProductSalesBadge } from "@/components/product/product-sales-badge"
@@ -25,6 +26,7 @@ import {
   klarnaInstallmentCents,
   MARKETPLACE_BNPL_INSTALLMENTS,
 } from "@/lib/marketplace-checkout-payment-methods"
+import { coerceCatalogCardGlimpsePhotos } from "@/lib/catalog-card-glimpse"
 import { coerceCatalogCardVideo, type CatalogCardVideo } from "@/lib/catalog-card-video"
 import { calcMarginCents } from "@/lib/product-card-margin"
 import { cn } from "@/lib/utils"
@@ -58,6 +60,8 @@ export type ProductCardProduct = {
   offerBadge?: { label: string; shortLabel: string; tone: string; icon: string } | null
   /** Living card preview (`lib/catalog-card-video.ts`); null/absent = photo only. */
   previewVideo?: CatalogCardVideo | null
+  /** Real-photo glimpse (`lib/catalog-card-glimpse.ts`): the listing's other real photos, cover excluded. */
+  previewPhotos?: string[]
 }
 
 /** True when a listing has enough data to paint a non-empty catalog card. */
@@ -174,6 +178,7 @@ function coerceProduct(p: ProductCardProps["product"]) {
     offerBadge:
       o.offerBadge && typeof o.offerBadge === "object" ? (o.offerBadge as ProductCardProduct["offerBadge"]) : null,
     previewVideo: coerceCatalogCardVideo(o.previewVideo),
+    previewPhotos: coerceCatalogCardGlimpsePhotos(o.previewPhotos),
   }
 }
 
@@ -368,8 +373,12 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
             </span>
           )}
         </div>
-        {p.previewVideo ? (
-          <CatalogCardVideoPreview video={p.previewVideo} cardKey={listingId || productIdStr} />
+        {p.previewVideo || p.previewPhotos.length > 0 ? (
+          <CatalogCardLivingPreview
+            video={p.previewVideo}
+            photos={p.previewPhotos}
+            cardKey={listingId || productIdStr}
+          />
         ) : null}
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URLs + placeholder */}
         <img

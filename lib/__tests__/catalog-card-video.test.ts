@@ -24,6 +24,7 @@ import {
   allowsCardVideoPreview,
   createPreviewStore,
   pickDwellCandidate,
+  prefersVideoMedium,
 } from "@/lib/catalog-card-video-coordinator"
 
 vi.mock("next-intl", () => ({
@@ -153,6 +154,43 @@ describe("one preview at a time — touch dwell pick", () => {
     ]
     expect(pickDwellCandidate(row, vh)).toBe("left")
     expect(pickDwellCandidate([...row, { id: "mid", top: 250, bottom: 550, ratio: 0.9 }], vh)).toBe("left")
+  })
+})
+
+describe("one preview at a time — tie between two cards of the same row", () => {
+  const vh = 800
+  it("the richer preview wins (video over photos), whatever the column", () => {
+    expect(
+      pickDwellCandidate(
+        [
+          { id: "a-left-photos", top: 250, bottom: 550, ratio: 1, priority: 1 },
+          { id: "b-right-video", top: 250, bottom: 550, ratio: 1, priority: 2 },
+        ],
+        vh
+      )
+    ).toBe("b-right-video")
+  })
+  it("a closer card still beats a richer one in another row", () => {
+    expect(
+      pickDwellCandidate(
+        [
+          { id: "centre-photos", top: 260, bottom: 540, ratio: 1, priority: 1 },
+          { id: "lower-video", top: 420, bottom: 720, ratio: 0.9, priority: 2 },
+        ],
+        vh
+      )
+    ).toBe("centre-photos")
+  })
+})
+
+describe("medium choice", () => {
+  it("video only on a link that can carry it (4g or unknown), never with Save-Data", () => {
+    expect(prefersVideoMedium({})).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: null })).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: "4g" })).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: "3g" })).toBe(false)
+    expect(prefersVideoMedium({ effectiveType: "2g" })).toBe(false)
+    expect(prefersVideoMedium({ effectiveType: "4g", saveData: true })).toBe(false)
   })
 })
 
