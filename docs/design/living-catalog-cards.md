@@ -40,5 +40,14 @@ Toute autre valeur revient au défaut : une faute de frappe n'active jamais les 
 ## Coût serveur
 Une sous-requête Prisma groupée de plus par page de catalogue (`ProductVariant` filtré sur `videoUrl IS NOT NULL`, `take 3`) et deux colonnes scalaires. La page d'accueil reste servie par le cache « last-good » existant.
 
+## Galerie vivante — photos réelles (PR empilée sur la vidéo)
+La plupart des fiches n'ont pas de vidéo, mais plusieurs **photos réelles**. À l'intention (mêmes règles, même magasin « une seule animation par page »), la carte fait défiler les autres photos du vendeur (au plus 3, dans l'ordre de sa galerie), puis revient à la couverture.
+- Rien n'est généré ni retouché : aucune mention à afficher.
+- 0 photo supplémentaire téléchargée avant l'intention ; seule une photo réellement décodée s'affiche ; les URL cassées sont sautées.
+- Indicateur à segments en bas de la photo, couleur `--brand` : un élément graphique, jamais du texte sur la photo.
+- Une vidéo a toujours la priorité sur la galerie (une seule animation par carte).
+- Interrupteur `CATALOG_CARD_PHOTO_GLIMPSE` = `on` (défaut) | `off`.
+- Fichiers : `lib/catalog-card-glimpse.ts`, `components/product/catalog-card-photo-glimpse.tsx` ; activation partagée : `components/product/card-preview-activation.tsx`.
+
 ## Hors périmètre de cette PR (constats)
 - **Fiche produit** : la vidéo IA (`videoAdUrl`) y est déjà montrée **sans mention IA** (`app/marketplace/[id]`). Non modifié ici, car le fichier est en cours de modification dans la PR #16. À corriger juste après la fusion de #16 (même puce et même infobulle).

@@ -31,6 +31,7 @@ import { DEFAULT_LOCALE, type AppLocale } from "@/lib/i18n-locale"
 import { resolveBinaryCopyLocale } from "@/lib/i18n-ui-locale"
 import { offerModeBadge, parseProductOfferMode } from "@/lib/product-offer-mode"
 import type { SponsorPlacementContext } from "@/lib/sponsor/sponsor-constants"
+import { catalogCardPhotoGlimpseEnabled, pickCatalogCardGlimpsePhotos } from "@/lib/catalog-card-glimpse"
 import {
   catalogCardVideoModeFromEnv,
   resolveCatalogCardVideo,
@@ -164,6 +165,8 @@ export function serializeMarketplaceListing(
     sales?: SalesStats
     /** Test seam — defaults to `CATALOG_CARD_VIDEO_MODE`. */
     videoMode?: CatalogCardVideoMode
+    /** Test seam — defaults to `CATALOG_CARD_PHOTO_GLIMPSE`. */
+    photoGlimpse?: boolean
   }
 ) {
   const p = row.product
@@ -190,6 +193,18 @@ export function serializeMarketplaceListing(
   const locale = (options?.locale ?? DEFAULT_LOCALE) as AppLocale
   const copyLocale = resolveBinaryCopyLocale(locale)
   const offerBadge = offerModeBadge(offerMode, copyLocale)
+
+  const previewVideo = resolveCatalogCardVideo(
+    {
+      variantVideoUrls:
+        "productVariants" in p && Array.isArray(p.productVariants)
+          ? p.productVariants.map((v) => v.videoUrl ?? null)
+          : null,
+      videoAdUrl: "videoAdUrl" in p ? p.videoAdUrl : null,
+      videoAdStatus: "videoAdStatus" in p ? p.videoAdStatus : null,
+    },
+    options?.videoMode ?? catalogCardVideoModeFromEnv()
+  )
 
   const base = {
     id: row.id,
@@ -229,17 +244,12 @@ export function serializeMarketplaceListing(
     soldCount: normalizeListingSalesCount(options?.sales?.units),
     isSponsored: false,
     sponsorPlacement: null as string | null,
-    previewVideo: resolveCatalogCardVideo(
-      {
-        variantVideoUrls:
-          "productVariants" in p && Array.isArray(p.productVariants)
-            ? p.productVariants.map((v) => v.videoUrl ?? null)
-            : null,
-        videoAdUrl: "videoAdUrl" in p ? p.videoAdUrl : null,
-        videoAdStatus: "videoAdStatus" in p ? p.videoAdStatus : null,
-      },
-      options?.videoMode ?? catalogCardVideoModeFromEnv()
-    ),
+    previewVideo,
+    // Real-photo glimpse: only when there is no video preview (one living preview per card).
+    previewPhotos:
+      previewVideo || !(options?.photoGlimpse ?? catalogCardPhotoGlimpseEnabled())
+        ? []
+        : pickCatalogCardGlimpsePhotos(gallery, pickListingCardImageUrl(row.customImages ?? [], p.images ?? [])),
   }
 
   if (options?.lite) {
