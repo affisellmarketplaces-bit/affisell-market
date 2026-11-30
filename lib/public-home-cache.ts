@@ -1,42 +1,79 @@
-import { unstable_cache } from "next/cache"
-
 import type { BuyerDiscoverCard } from "@/lib/buyer-premium-home-content"
 import { loadBuyerDiscoverCards } from "@/lib/buyer-premium-discover.server"
 import { loadBucketedOnce } from "@/lib/home-bucket-cache"
+import { createLastGoodLoader } from "@/lib/cache/last-good"
 import {
   loadHomeBestSellers7d,
+  loadHomeMarketplaceStats,
   type HomeMarketplaceStats,
   type HomeProductCard,
 } from "@/lib/home-marketplace-data"
-import {
-  loadFeaturedShopsSafe,
-  loadHomeBestSellers7dSafe,
-  loadHomeMarketplaceStatsSafe,
-} from "@/lib/public-home-data"
+import { loadFeaturedShops } from "@/lib/public-home-data"
 import type { PublicShopDirectoryEntry } from "@/lib/shop-storefront-data"
 
 const HOME_BENTO_REVALIDATE_SEC = 60
+/** Cards with prices: the last good set is shown for at most 15 min during an outage, then the block is hidden. */
+const HOME_BENTO_PRICED_MAX_STALE_SEC = 15 * 60
+/** Counts and shop lists carry no price: an hour-old figure during an outage misleads nobody. */
+const HOME_BENTO_UNPRICED_MAX_STALE_SEC = 60 * 60
 
-export const loadHomeMarketplaceStatsCached = unstable_cache(
-  loadHomeMarketplaceStatsSafe,
-  ["home-marketplace-stats"],
-  { revalidate: HOME_BENTO_REVALIDATE_SEC, tags: ["home-bento"] }
-)
-
-export function loadFeaturedShopsCached(limit = 6) {
-  return unstable_cache(
-    () => loadFeaturedShopsSafe(limit),
-    ["home-featured-shops", String(limit)],
-    { revalidate: HOME_BENTO_REVALIDATE_SEC, tags: ["home-bento"] }
-  )()
+const EMPTY_MARKETPLACE_STATS: HomeMarketplaceStats = {
+  productCount: 0,
+  avgCommissionPct: 0,
+  productCountLabel: "0",
+  avgCommissionLabel: "0 %",
 }
 
-export function loadHomeBestSellers7dCached(limit = 4) {
-  return unstable_cache(
-    () => loadHomeBestSellers7dSafe(limit),
-    ["home-best-sellers-7d", String(limit)],
-    { revalidate: HOME_BENTO_REVALIDATE_SEC, tags: ["home-bento"] }
-  )()
+/*
+ * The Bento loaders below used to cache their "Safe" variant: a database outage was caught INSIDE `unstable_cache` and
+ * its `[]` / zeros were stored and served for 60 s as if the marketplace were empty (seen on 2026-11-30 right after a
+ * deploy). They now cache the loader that throws, through the last-good cache (lib/cache/last-good.ts): during an outage
+ * the last good value is served for a bounded time, then the block is hidden — never an empty result passed off as
+ * real, never old prices passed off as current. Same tag and TTL as before; the keys are versioned because the stored
+ * shape changed.
+ */
+const statsLastGood = createLastGoodLoader<[], HomeMarketplaceStats>({
+  name: "home_marketplace_stats",
+  version: "v2",
+  revalidateSec: HOME_BENTO_REVALIDATE_SEC,
+  maxStaleSec: HOME_BENTO_UNPRICED_MAX_STALE_SEC,
+  tags: ["home-bento"],
+  load: loadHomeMarketplaceStats,
+  fallback: () => EMPTY_MARKETPLACE_STATS,
+})
+
+export async function loadHomeMarketplaceStatsCached(): Promise<HomeMarketplaceStats> {
+  return (await statsLastGood()).value
+}
+
+const featuredShopsLastGood = createLastGoodLoader<[number], PublicShopDirectoryEntry[]>({
+  name: "home_featured_shops",
+  version: "v2",
+  keyParts: (limit) => [String(limit)],
+  revalidateSec: HOME_BENTO_REVALIDATE_SEC,
+  maxStaleSec: HOME_BENTO_UNPRICED_MAX_STALE_SEC,
+  tags: ["home-bento"],
+  load: (limit) => loadFeaturedShops(limit),
+  fallback: () => [],
+})
+
+export async function loadFeaturedShopsCached(limit = 6): Promise<PublicShopDirectoryEntry[]> {
+  return (await featuredShopsLastGood(limit)).value
+}
+
+const bestSellersBentoLastGood = createLastGoodLoader<[number], HomeProductCard[]>({
+  name: "home_best_sellers_7d_bento",
+  version: "v2",
+  keyParts: (limit) => [String(limit)],
+  revalidateSec: HOME_BENTO_REVALIDATE_SEC,
+  maxStaleSec: HOME_BENTO_PRICED_MAX_STALE_SEC,
+  tags: ["home-bento"],
+  load: (limit) => loadHomeBestSellers7d(limit),
+  fallback: () => [],
+})
+
+export async function loadHomeBestSellers7dCached(limit = 4): Promise<HomeProductCard[]> {
+  return (await bestSellersBentoLastGood(limit)).value
 }
 
 const HOME_BEST_SELLERS_CACHE_VERSION = "home-best-sellers-v1"
@@ -75,10 +112,18 @@ export async function loadHomeBestSellers7dBucketedSafe(limit = 3): Promise<Home
   }
 }
 
-export const loadBuyerDiscoverCardsCached = unstable_cache(
-  loadBuyerDiscoverCards,
-  ["buyer-discover-cards"],
-  { revalidate: HOME_BENTO_REVALIDATE_SEC, tags: ["home-bento"] }
-)
+const discoverCardsLastGood = createLastGoodLoader<[], BuyerDiscoverCard[]>({
+  name: "buyer_discover_cards",
+  version: "v2",
+  revalidateSec: HOME_BENTO_REVALIDATE_SEC,
+  maxStaleSec: HOME_BENTO_PRICED_MAX_STALE_SEC,
+  tags: ["home-bento"],
+  load: loadBuyerDiscoverCards,
+  fallback: () => [],
+})
+
+export async function loadBuyerDiscoverCardsCached(): Promise<BuyerDiscoverCard[]> {
+  return (await discoverCardsLastGood()).value
+}
 
 export type { BuyerDiscoverCard, HomeMarketplaceStats, HomeProductCard, PublicShopDirectoryEntry }
