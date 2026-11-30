@@ -41,6 +41,7 @@ Il fonctionne en simulation (*dry run*) par défaut. `--apply` exécute une seul
 `supplier@affisell.io`) : existence, rôle, mot de passe présent, verrou, liens OAuth, jetons de réinitialisation valides,
 jetons d'extension et clés IA actifs avec leur dernière utilisation, puis le nombre d'admins ouverts. Aucun hash, jeton
 ou clé n'est affiché. À lancer en session lecture seule et à copier dans le journal des opérations avant et après.
+Variante en une seule requête `SELECT` pour un éditeur SQL web (console Neon) : `scripts/sql/r1-account-exposure-status.single.sql`. Procédure : `docs/R1-READ-ONLY-CHECK.md`.
 
 Trois portes que le préfixe seul ne fermait pas :
 - **réinitialisation du mot de passe** : depuis le 30/11, un compte verrouillé ne reçoit plus de jeton, et un jeton émis
