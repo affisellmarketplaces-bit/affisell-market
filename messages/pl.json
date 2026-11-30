@@ -4693,7 +4693,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Najczęstsze pytania dotyczące zamówień, wysyłki i zwrotów w {name}."
+          "body": "Najczęstsze pytania dotyczące zamówień, wysyłki i zwrotów w {name}.",
+          "metaDescription": "FAQ sklepu {name}: zamówienia, czas dostawy, płatności, zwroty i refundacje."
         },
         "returns": {
           "title": "Zwroty i refundacje",

@@ -4693,7 +4693,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Häufige Fragen zu Bestellungen, Versand und Rückgaben bei {name}."
+          "body": "Häufige Fragen zu Bestellungen, Versand und Rückgaben bei {name}.",
+          "metaDescription": "FAQ von {name}: Antworten zu Bestellung, Lieferzeiten, Zahlung, Rücksendungen und Rückerstattungen."
         },
         "returns": {
           "title": "Rückgaben & Erstattungen",

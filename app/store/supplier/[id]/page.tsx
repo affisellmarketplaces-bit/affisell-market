@@ -38,6 +38,7 @@ import {
 } from "@/lib/supplier-storefront-cache"
 
 import { getSiteUrl } from "@/lib/site-url"
+import { pickMetaDescription } from "@/lib/seo-meta-description"
 
 export const revalidate = 60
 
@@ -79,9 +80,11 @@ export async function generateMetadata({
   const id = decodeURIComponent(rawId)
   const store = await loadSupplierShopStoreCached(id)
   if (!store) return { title: "Boutique · Affisell" }
-  const desc =
-    store.description?.trim().slice(0, 155) ??
+  // `?? fallback` never applied to a cleared description ("" is not nullish): the page shipped an empty snippet.
+  const desc = pickMetaDescription(
+    store.description,
     `${store.name} — boutique fournisseur sur Affisell. Parcourez le catalogue et achetez en toute confiance.`
+  )
   return {
     title: `${store.name} · Boutique fournisseur`,
     description: desc,

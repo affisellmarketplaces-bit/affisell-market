@@ -4693,7 +4693,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Preguntas frecuentes sobre pedidos, envíos y devoluciones en {name}."
+          "body": "Preguntas frecuentes sobre pedidos, envíos y devoluciones en {name}.",
+          "metaDescription": "Preguntas frecuentes de {name}: pedidos, plazos de entrega, pago, devoluciones y reembolsos."
         },
         "returns": {
           "title": "Devoluciones y reembolsos",

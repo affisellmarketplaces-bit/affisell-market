@@ -36,11 +36,10 @@ const loaders = vi.hoisted(() => ({
   throwing: vi.fn(),
   safe: vi.fn(),
 }))
-vi.mock("@/lib/home-marketplace-data", () => ({ loadHomeBestSellers7d: loaders.throwing }))
+vi.mock("@/lib/home-marketplace-data", () => ({ loadHomeBestSellers7d: loaders.throwing, loadHomeMarketplaceStats: vi.fn() }))
 vi.mock("@/lib/public-home-data", () => ({
   loadHomeBestSellers7dSafe: loaders.safe,
-  loadFeaturedShopsSafe: vi.fn(),
-  loadHomeMarketplaceStatsSafe: vi.fn(),
+  loadFeaturedShops: vi.fn(),
 }))
 vi.mock("@/lib/buyer-premium-discover.server", () => ({ loadBuyerDiscoverCards: vi.fn() }))
 
@@ -174,32 +173,38 @@ describe("loadHomeBestSellers7dBucketedSafe", () => {
   })
 })
 
-describe("the other caches of lib/public-home-cache.ts are untouched", () => {
-  it("module-level caches keep their key, 60 s expiry and tag", () => {
-    expect(cachesCreatedAtImport).toEqual([
-      { keyParts: ["home-marketplace-stats"], options: { revalidate: 60, tags: ["home-bento"] } },
-      { keyParts: ["buyer-discover-cards"], options: { revalidate: 60, tags: ["home-bento"] } },
-    ])
+describe("the Bento caches of lib/public-home-cache.ts (last-good since 2026-11-30)", () => {
+  it("no cache is created at import any more: each one is built on its first call", () => {
+    expect(cachesCreatedAtImport).toEqual([])
   })
 
-  it("the Bento best-sellers cache still wraps the Safe loader under its own key", async () => {
-    loaders.safe.mockResolvedValue([])
+  it("the Bento best-sellers cache wraps the loader that THROWS (never the Safe one), under a versioned key", async () => {
+    loaders.throwing.mockResolvedValue([])
 
     await loadHomeBestSellers7dCached(4)
 
     expect(cacheFake.created).toEqual([
-      { keyParts: ["home-best-sellers-7d", "4"], options: { revalidate: 60, tags: ["home-bento"] } },
+      { keyParts: ["home_best_sellers_7d_bento", "v2", "4"], options: { revalidate: 60, tags: ["home-bento"] } },
     ])
-    expect(loaders.safe).toHaveBeenCalledWith(4)
-    expect(loaders.throwing).not.toHaveBeenCalled()
+    expect(loaders.throwing).toHaveBeenCalledWith(4)
+    expect(loaders.safe).not.toHaveBeenCalled()
   })
 
-  it("the Safe loader is referenced exactly where it was before (import + the Bento cache): no new use", () => {
+  it("an outage is NOT cached as an empty list: the next call asks the database again", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {})
+    loaders.throwing.mockRejectedValueOnce(Object.assign(new Error("unreachable"), { code: "P1001" }))
+    await expect(loadHomeBestSellers7dCached(4)).resolves.toEqual([]) // fallback shown, nothing stored
+    loaders.throwing.mockResolvedValueOnce([card("a")])
+    await expect(loadHomeBestSellers7dCached(4)).resolves.toEqual([card("a")])
+    expect(loaders.throwing).toHaveBeenCalledTimes(2)
+  })
+
+  it("the Safe best-sellers loader is no longer referenced by any cache of this file", () => {
     const source = readFileSync("lib/public-home-cache.ts", "utf8")
     const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
-
-    expect(code.match(/loadHomeBestSellers7dSafe/g)).toHaveLength(2)
-    expect(code).toMatch(/load:\s*\(\)\s*=>\s*loadHomeBestSellers7d\(limit\)/)
+    expect(code).not.toMatch(/Safe\b\s*[,)]/) // no Safe loader handed to a cache
+    expect(code).not.toMatch(/import[^;]*loadHomeBestSellers7dSafe/)
+    expect(code).toMatch(/load:\s*\(\)\s*=>\s*loadHomeBestSellers7d\(limit\)/) // the bucketed Tendances cache
     expect(code).not.toMatch(/\bafter\(/)
   })
 })
