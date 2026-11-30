@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -132,6 +132,19 @@ describe("scanner — parses code, does not grep it", () => {
 
   it("test files and dependencies are not scanned", () => {
     expect(presence.some((s) => /__tests__|node_modules|\.test\./.test(s.file))).toBe(false)
+  })
+
+  it("a local-only SQL proof harness is test code; the same writes without the local-host refusal are scanned", () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "mutation-scan-sql-"))
+    try {
+      mkdirSync(path.join(repo, "scripts/sql"), { recursive: true })
+      const write = 'psql(`DELETE FROM "AffiliateProduct" WHERE "id" LIKE \'x_%\'`)\n'
+      writeFileSync(path.join(repo, "scripts/sql/test-guarded.ts"), `console.error("refused: PGHOST must be a local socket dir or localhost")\n${write}`)
+      writeFileSync(path.join(repo, "scripts/sql/test-unguarded.ts"), write)
+      expect(scanListingMutations(repo, KNOWN).map((s) => s.file)).toEqual(["scripts/sql/test-unguarded.ts"])
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
   })
 
   it("cleanup", () => rmSync(dir, { recursive: true, force: true }))

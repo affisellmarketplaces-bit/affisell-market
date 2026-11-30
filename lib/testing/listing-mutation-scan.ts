@@ -41,13 +41,24 @@ export type MutationSite = {
   attribution: Attribution
 }
 
+/**
+ * Local PostgreSQL proof harnesses (`scripts/sql/test-*.ts`) seed and clean fixtures with psql: test code, like
+ * `*.test.ts`. Excluded ONLY when the file refuses every non-local host — one that does not is scanned like any script.
+ */
+const LOCAL_ONLY_REFUSAL = "PGHOST must be a local socket dir or localhost"
+function isLocalSqlProof(full: string, root: string): boolean {
+  const rel = path.relative(root, full).split(path.sep).join("/")
+  return /^scripts\/sql\/test-[^/]+\.ts$/.test(rel) && readFileSync(full, "utf8").includes(LOCAL_ONLY_REFUSAL)
+}
+
 function walk(dir: string, root: string, out: string[]) {
   for (const name of readdirSync(dir)) {
     if (SKIP_DIRS.has(name)) continue
     const full = path.join(dir, name)
     const st = statSync(full)
     if (st.isDirectory()) walk(full, root, out)
-    else if (EXT.test(name) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) && !name.endsWith(".d.ts")) out.push(full)
+    else if (EXT.test(name) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) && !name.endsWith(".d.ts") && !isLocalSqlProof(full, root))
+      out.push(full)
   }
 }
 
