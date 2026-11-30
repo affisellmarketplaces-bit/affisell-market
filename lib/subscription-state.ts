@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client"
 import type Stripe from "stripe"
 
 /**
@@ -69,4 +70,26 @@ export function logSubscriptionTransition(payload: {
     stale: payload.eventStatus !== null && payload.eventStatus !== currentStatus,
     transition: payload.transition,
   })
+}
+
+/**
+ * Another subscription of the same customer that still entitles to the plan `hasPlanPrice` recognises (active or
+ * trialing at Stripe now), or null. Pure: the caller lists the customer's subscriptions.
+ */
+export function otherEntitlingSubscription(
+  others: readonly Stripe.Subscription[],
+  hasPlanPrice: (s: Stripe.Subscription) => boolean,
+): Stripe.Subscription | null {
+  return others.find((s) => ENTITLING_SUBSCRIPTION_STATUSES.has(s.status) && hasPlanPrice(s)) ?? null
+}
+
+export const SUBSCRIPTION_LOCK_PREFIX = "stripe-subscription:"
+
+/**
+ * Transaction-scoped advisory lock on one subscription (same pattern as the checkout fulfilment lock): the read of the
+ * current Stripe state and the plan writes of two deliveries for the same subscription can no longer interleave.
+ */
+export async function lockSubscription(tx: Prisma.TransactionClient, subscriptionId: string): Promise<void> {
+  if (!subscriptionId) return
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${SUBSCRIPTION_LOCK_PREFIX}${subscriptionId}`}))`
 }
