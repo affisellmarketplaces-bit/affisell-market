@@ -1,61 +1,77 @@
 "use client"
 
-import { useRef } from "react"
 import { useTranslations } from "next-intl"
 
-import { GlimpseTimer, useCardPreviewActivation } from "@/components/product/card-preview-activation"
+import { GlimpseTimer } from "@/components/product/card-preview-activation"
 import type { CatalogCardVideo } from "@/lib/catalog-card-video"
 import { cn } from "@/lib/utils"
 
 /**
- * Living catalog card — a muted, looping glimpse of the product, layered over the card photo.
- *
- * - Zero network before intent: the <video> element only exists while the card is the active preview.
- * - Zero layout shift: absolute overlay inside the card's fixed-ratio media box; fades in on `playing` only
- *   (no black frame), and the photo underneath stays the LCP element and the fallback.
- * - Activation rules (one preview per page, hover/focus, touch dwell capped at 5 s, reduced motion / data
- *   respected) live in `card-preview-activation.tsx`, shared with the real-photo glimpse.
- * - Decorative (aria-hidden): the card's text + the chip rendered by the card carry the meaning.
+ * Removing a <video> from the DOM does NOT stop its download (measured: 2.4 MB at pointer-leave, 4.5 MB 2.5 s later).
+ * Detaching the source and calling load() aborts the request. React 19 ref cleanup runs when the element unmounts.
  */
-export function CatalogCardVideoPreview({ video, cardKey }: { video: CatalogCardVideo; cardKey: string }) {
-  const rootRef = useRef<HTMLDivElement>(null)
-  const { active, isDwell, started, markStarted, fail, failed } = useCardPreviewActivation(rootRef, cardKey)
+function abortOnDetach(el: HTMLVideoElement | null) {
+  if (!el) return
+  return () => {
+    try {
+      el.pause()
+      el.removeAttribute("src")
+      el.load()
+    } catch {
+      /* element already gone — nothing left to abort */
+    }
+  }
+}
 
+/**
+ * Video layer of a living card (see `catalog-card-living-preview.tsx`, which owns activation and the media choice).
+ * - Mounted only while the card is the active preview: zero bytes before intent.
+ * - Fades in on `playing` only (no black frame); the cover photo underneath stays the LCP element and the fallback.
+ * - Decorative (aria-hidden on the parent): the card text + the chip carry the meaning.
+ */
+export function CatalogCardVideoLayer({
+  video,
+  started,
+  showTimer,
+  onStarted,
+  onError,
+}: {
+  video: CatalogCardVideo
+  started: boolean
+  showTimer: boolean
+  onStarted: () => void
+  onError: () => void
+}) {
   return (
-    <div
-      ref={rootRef}
-      aria-hidden
-      className="pointer-events-none absolute inset-0 z-10"
-      data-card-video-source={video.source}
-      data-card-video-state={failed ? "failed" : active ? (started ? "playing" : "loading") : "idle"}
-    >
-      {active ? (
-        <>
-          <video
-            src={video.url}
-            muted
-            playsInline
-            loop
-            autoPlay
-            preload="auto"
-            disablePictureInPicture
-            disableRemotePlayback
-            tabIndex={-1}
-            className={cn(
-              "absolute inset-0 h-full w-full object-cover transition-opacity duration-300",
-              started ? "opacity-100" : "opacity-0"
-            )}
-            onPlaying={markStarted}
-            onError={fail}
-          />
-          {isDwell && started ? <GlimpseTimer /> : null}
-        </>
-      ) : null}
-    </div>
+    <>
+      <video
+        ref={abortOnDetach}
+        src={video.url}
+        muted
+        playsInline
+        loop
+        autoPlay
+        preload="auto"
+        disablePictureInPicture
+        disableRemotePlayback
+        tabIndex={-1}
+        className={cn(
+          "absolute inset-0 h-full w-full object-cover transition-opacity duration-300",
+          started ? "opacity-100" : "opacity-0"
+        )}
+        onPlaying={onStarted}
+        onError={onError}
+      />
+      {showTimer && started ? <GlimpseTimer /> : null}
+    </>
   )
 }
 
-/** Chip in the card's info area (photo rule: nothing written on the photo). AI clips are always disclosed. */
+/**
+ * Chip in the card's info area (photo rule: nothing written on the photo). AI clips are always disclosed.
+ * The visible label ("Vidéo IA") is what assistive tech reads inside the card link; the longer explanation stays in
+ * the tooltip so the link's accessible name remains short (measured: 30+ words before the product title otherwise).
+ */
 export function CatalogCardVideoChip({ source }: { source: CatalogCardVideo["source"] }) {
   const t = useTranslations("boutique.productCard")
   const isAi = source === "ai_generated"
@@ -77,7 +93,6 @@ export function CatalogCardVideoChip({ source }: { source: CatalogCardVideo["sou
         <path d="M2 1.2v7.6L8.6 5z" fill="currentColor" />
       </svg>
       {isAi ? t("videoAi") : t("video")}
-      <span className="sr-only"> — {isAi ? t("videoAiTitle") : t("videoTitle")}</span>
     </span>
   )
 }

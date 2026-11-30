@@ -245,9 +245,10 @@ export function serializeMarketplaceListing(
     isSponsored: false,
     sponsorPlacement: null as string | null,
     previewVideo,
-    // Real-photo glimpse: only when there is no video preview (one living preview per card).
+    // Real-photo glimpse: also sent when the card has a video — it is the lighter medium used on a slow link and the
+    // fallback when the video fails (≤ 3 URLs). The client picks one medium per activation.
     previewPhotos:
-      previewVideo || !(options?.photoGlimpse ?? catalogCardPhotoGlimpseEnabled())
+      !(options?.photoGlimpse ?? catalogCardPhotoGlimpseEnabled())
         ? []
         : pickCatalogCardGlimpsePhotos(gallery, pickListingCardImageUrl(row.customImages ?? [], p.images ?? [])),
   }

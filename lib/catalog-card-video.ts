@@ -9,7 +9,8 @@
  *   only once the supplier put it on the gallery). Always labelled as AI on the card — a buyer must never
  *   take a synthetic clip for footage of the real product.
  *
- * Rollout switch `CATALOG_CARD_VIDEO_MODE`, read per call (flip it on Vercel, no code deploy):
+ * Rollout switch `CATALOG_CARD_VIDEO_MODE`, read from process.env when a listing is serialized. On Vercel an env
+ * value is fixed per deployment: changing it needs a REDEPLOY (no code change), then catalog caches expire (~4 min).
  * - `off`       → no card video at all;
  * - `supplier`  → (DEFAULT) supplier videos only;
  * - `all`       → supplier videos first, then the labelled AI ad. Showing AI clips in the catalog is an owner decision.

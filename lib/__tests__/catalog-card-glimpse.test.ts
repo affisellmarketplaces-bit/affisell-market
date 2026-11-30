@@ -116,7 +116,7 @@ describe("ProductCard — server markup", () => {
     expect(html).not.toContain("card-video-chip")
   })
 
-  it("a video wins over photos (one living preview per card)", () => {
+  it("a card with BOTH media has ONE living preview (video first, real photos as the lighter / fallback medium)", () => {
     const html = renderToStaticMarkup(
       createElement(ProductCard, {
         product: {
@@ -127,8 +127,14 @@ describe("ProductCard — server markup", () => {
         mode: "affiliate",
       })
     )
-    expect(html).toContain("data-card-video-state")
-    expect(html).not.toContain("data-card-glimpse-state")
+    expect(html.match(/data-card-video-state=/g)?.length).toBe(1)
+    expect(html.match(/data-card-glimpse-state=/g)?.length).toBe(1)
+    expect(html).toContain('data-card-video-state="idle"')
+    expect(html).toContain('data-card-glimpse-state="idle"')
+    // One overlay root carries both states — never two competing previews.
+    expect(html.match(/aria-hidden="true" class="pointer-events-none absolute inset-0 z-10"/g)?.length).toBe(1)
+    expect(html).not.toContain("<video")
+    expect(html).not.toContain(B)
   })
 
   it("no photos → card unchanged", () => {
@@ -184,13 +190,13 @@ describe("serializeMarketplaceListing → previewPhotos", () => {
     ).toEqual([E])
   })
 
-  it("off switch → none; a video preview → none", () => {
+  it("off switch → none; a card with a video ALSO carries its photos (lighter medium / fallback)", () => {
     expect(listingQuery.serializeMarketplaceListing(row({}), { lite: true, photoGlimpse: false }).previewPhotos).toEqual(
       []
     )
     const withVideo = row({ product: { productVariants: [{ videoUrl: "https://cdn.example.com/v.mp4" }] } })
     const s = listingQuery.serializeMarketplaceListing(withVideo, { lite: true, photoGlimpse: true, videoMode: "supplier" })
     expect(s.previewVideo?.source).toBe("supplier")
-    expect(s.previewPhotos).toEqual([])
+    expect(s.previewPhotos).toEqual([B, C])
   })
 })

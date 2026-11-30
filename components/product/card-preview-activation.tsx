@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 
 import {
   AUTO_PREVIEW_MAX_SECONDS,
+  AUTO_PREVIEW_START_TIMEOUT_MS,
   allowsCardVideoPreview,
   createPreviewStore,
   pickDwellCandidate,
+  type MotionDataPreferences,
   type PreviewCandidate,
 } from "@/lib/catalog-card-video-coordinator"
 
@@ -15,8 +17,9 @@ import {
  *
  * One store for the whole page → at most ONE card preview is active, whatever its kind.
  * - fine pointer: hover / keyboard focus after a short intent delay; leaves → released;
- * - touch: scroll-dwell (most visible card in the middle band once scrolling settles), capped at
- *   AUTO_PREVIEW_MAX_SECONDS, not re-armed until the card has left the screen;
+ * - touch: scroll-dwell (most visible card in the middle band once scrolling settles; video before photos on a tie),
+ *   only after the visitor's first scroll, capped at AUTO_PREVIEW_MAX_SECONDS, abandoned when nothing shows within
+ *   AUTO_PREVIEW_START_TIMEOUT_MS, not re-armed until the card has left the screen;
  * - never for reduced motion / reduced data / Save-Data / 2G; released when the tab is hidden.
  */
 
@@ -25,7 +28,7 @@ const store = createPreviewStore()
 type ActivationKind = "intent" | "dwell"
 const activationKind = new Map<string, ActivationKind>()
 
-function currentPreferences() {
+export function currentPreviewPreferences(): MotionDataPreferences {
   if (typeof window === "undefined") return { prefersReducedMotion: true }
   const mm = (q: string) => {
     try {
@@ -44,28 +47,34 @@ function currentPreferences() {
 }
 
 function activate(id: string, kind: ActivationKind) {
-  if (!allowsCardVideoPreview(currentPreferences())) return
+  if (!allowsCardVideoPreview(currentPreviewPreferences())) return
   activationKind.set(id, kind)
   store.setActive(id)
 }
 
 /* ---------- touch: scroll-dwell engine (one observer + one scroll listener for the whole page) ---------- */
 
-type DwellEntry = { el: HTMLElement; ratio: number; exhausted: boolean }
+type DwellEntry = { el: HTMLElement; ratio: number; exhausted: boolean; priority: number }
 const dwellEntries = new Map<string, DwellEntry>()
 let dwellObserver: IntersectionObserver | null = null
 let dwellTimer: ReturnType<typeof setTimeout> | null = null
 let dwellListening = false
 const DWELL_SETTLE_MS = 450
+/**
+ * Touch dwell needs a gesture first: a card that merely sits mid-screen when the page opens is not something the
+ * visitor "stopped on" (measured: a 4.5 MB video started at page load, before any interaction).
+ */
+let userHasScrolled = false
 
 function evaluateDwell() {
   dwellTimer = null
+  if (!userHasScrolled) return
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return
   const candidates: PreviewCandidate[] = []
   for (const [id, entry] of dwellEntries) {
     if (entry.ratio <= 0 || entry.exhausted) continue
     const r = entry.el.getBoundingClientRect()
-    candidates.push({ id, top: r.top, bottom: r.bottom, ratio: entry.ratio })
+    candidates.push({ id, top: r.top, bottom: r.bottom, ratio: entry.ratio, priority: entry.priority })
   }
   const picked = pickDwellCandidate(candidates, window.innerHeight)
   if (picked) activate(picked, "dwell")
@@ -81,6 +90,7 @@ function scheduleDwell() {
 }
 
 function onDwellScroll() {
+  userHasScrolled = true
   const active = store.getActive()
   if (active && activationKind.get(active) === "dwell") {
     const entry = dwellEntries.get(active)
@@ -89,7 +99,7 @@ function onDwellScroll() {
   scheduleDwell()
 }
 
-function registerDwell(id: string, el: HTMLElement): () => void {
+function registerDwell(id: string, el: HTMLElement, priority: number): () => void {
   if (typeof IntersectionObserver === "undefined") return () => {}
   if (!dwellObserver) {
     dwellObserver = new IntersectionObserver(
@@ -112,7 +122,7 @@ function registerDwell(id: string, el: HTMLElement): () => void {
     dwellListening = true
   }
   el.dataset.cardPreviewId = id
-  dwellEntries.set(id, { el, ratio: 0, exhausted: false })
+  dwellEntries.set(id, { el, ratio: 0, exhausted: false, priority })
   dwellObserver.observe(el)
   return () => {
     dwellObserver?.unobserve(el)
@@ -127,6 +137,15 @@ function registerDwell(id: string, el: HTMLElement): () => void {
       dwellTimer = null
     }
   }
+}
+
+function exhaustAndRelease(id: string, handOver: boolean) {
+  const entry = dwellEntries.get(id)
+  if (entry) entry.exhausted = true
+  store.release(id)
+  // A card that showed NOTHING (no medium fits, nothing in time) hands over to the next best card (e.g. its row
+  // neighbour) at once. A card that DID show its glimpse does not: a still visitor must not get a chain of previews.
+  if (handOver && entry && userHasScrolled) scheduleDwell()
 }
 
 let visibilityHooked = false
@@ -144,20 +163,36 @@ let previewSeq = 0
 export type CardPreviewActivation = {
   /** True while this card is THE active preview of the page. */
   active: boolean
-  /** True when the activation came from touch dwell (capped, shows the glimpse timer). */
+  /** True when the activation came from touch dwell (capped and start-timed). */
   isDwell: boolean
   /** Call once the preview really shows something (video `playing`, first photo decoded): starts the dwell cap. */
   markStarted: () => void
   started: boolean
-  /** The preview cannot play (media error): released for good, the card stays a photo. */
+  /** The preview cannot play at all: released for good, the card stays a photo. */
   fail: () => void
   failed: boolean
+  /** Nothing to show for THIS activation (e.g. no medium fits the link): yield the slot now, not after a timeout. */
+  skip: () => void
 }
 
-export function useCardPreviewActivation(rootRef: RefObject<HTMLElement | null>, cardKey: string): CardPreviewActivation {
+export function useCardPreviewActivation(
+  rootRef: RefObject<HTMLElement | null>,
+  cardKey: string,
+  options: {
+    /** Dwell tie-break: 2 = video, 1 = photos. */
+    priority?: number
+    /** Called when an auto-started preview showed nothing in time (before it is released). */
+    onStartTimeout?: () => void
+  } = {}
+): CardPreviewActivation {
   const idRef = useRef<string>("")
   if (!idRef.current) idRef.current = `${cardKey || "card"}#${++previewSeq}`
   const id = idRef.current
+  const priority = options.priority ?? 0
+  const onStartTimeoutRef = useRef(options.onStartTimeout)
+  useEffect(() => {
+    onStartTimeoutRef.current = options.onStartTimeout
+  })
 
   const active = useSyncExternalStore(
     store.subscribe,
@@ -210,7 +245,7 @@ export function useCardPreviewActivation(rootRef: RefObject<HTMLElement | null>,
       card.addEventListener("pointerenter", onEnter)
       card.addEventListener("pointerleave", onLeave)
     } else {
-      unregisterDwell = registerDwell(id, root)
+      unregisterDwell = registerDwell(id, root, priority)
     }
     return () => {
       clearIntent()
@@ -221,21 +256,28 @@ export function useCardPreviewActivation(rootRef: RefObject<HTMLElement | null>,
       unregisterDwell()
       store.release(id)
     }
-  }, [id, failed, rootRef])
+  }, [id, failed, rootRef, priority])
 
   const isDwell = active && activationKind.get(id) === "dwell"
 
+  // Glimpse cap (auto-started previews only).
   useEffect(() => {
     if (!active) {
       setStarted(false)
       return
     }
     if (!isDwell || !started) return
+    const t = setTimeout(() => exhaustAndRelease(id, false), AUTO_PREVIEW_MAX_SECONDS * 1000)
+    return () => clearTimeout(t)
+  }, [active, isDwell, started, id])
+
+  // Start timeout (auto-started previews only): nothing on screen in time → give up this pass, download cancelled.
+  useEffect(() => {
+    if (!active || !isDwell || started) return
     const t = setTimeout(() => {
-      const entry = dwellEntries.get(id)
-      if (entry) entry.exhausted = true
-      store.release(id)
-    }, AUTO_PREVIEW_MAX_SECONDS * 1000)
+      onStartTimeoutRef.current?.()
+      exhaustAndRelease(id, true)
+    }, AUTO_PREVIEW_START_TIMEOUT_MS)
     return () => clearTimeout(t)
   }, [active, isDwell, started, id])
 
@@ -245,7 +287,9 @@ export function useCardPreviewActivation(rootRef: RefObject<HTMLElement | null>,
     store.release(id)
   }, [id])
 
-  return { active: active && !failed, isDwell, markStarted, started, fail, failed }
+  const skip = useCallback(() => exhaustAndRelease(id, true), [id])
+
+  return { active: active && !failed, isDwell, markStarted, started, fail, failed, skip }
 }
 
 /** Thin progress line shown during a capped (touch dwell) glimpse — a graphic, never text on the photo. */

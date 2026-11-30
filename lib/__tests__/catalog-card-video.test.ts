@@ -20,9 +20,11 @@ import {
 } from "@/lib/catalog-card-video"
 import {
   AUTO_PREVIEW_MAX_SECONDS,
+  AUTO_PREVIEW_START_TIMEOUT_MS,
   allowsCardVideoPreview,
   createPreviewStore,
   pickDwellCandidate,
+  prefersVideoMedium,
 } from "@/lib/catalog-card-video-coordinator"
 
 vi.mock("next-intl", () => ({
@@ -155,6 +157,43 @@ describe("one preview at a time — touch dwell pick", () => {
   })
 })
 
+describe("one preview at a time — tie between two cards of the same row", () => {
+  const vh = 800
+  it("the richer preview wins (video over photos), whatever the column", () => {
+    expect(
+      pickDwellCandidate(
+        [
+          { id: "a-left-photos", top: 250, bottom: 550, ratio: 1, priority: 1 },
+          { id: "b-right-video", top: 250, bottom: 550, ratio: 1, priority: 2 },
+        ],
+        vh
+      )
+    ).toBe("b-right-video")
+  })
+  it("a closer card still beats a richer one in another row", () => {
+    expect(
+      pickDwellCandidate(
+        [
+          { id: "centre-photos", top: 260, bottom: 540, ratio: 1, priority: 1 },
+          { id: "lower-video", top: 420, bottom: 720, ratio: 0.9, priority: 2 },
+        ],
+        vh
+      )
+    ).toBe("centre-photos")
+  })
+})
+
+describe("medium choice", () => {
+  it("video only on a link that can carry it (4g or unknown), never with Save-Data", () => {
+    expect(prefersVideoMedium({})).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: null })).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: "4g" })).toBe(true)
+    expect(prefersVideoMedium({ effectiveType: "3g" })).toBe(false)
+    expect(prefersVideoMedium({ effectiveType: "2g" })).toBe(false)
+    expect(prefersVideoMedium({ effectiveType: "4g", saveData: true })).toBe(false)
+  })
+})
+
 describe("motion & data preferences", () => {
   it("off for reduced motion, reduced data, Save-Data and 2G; on otherwise", () => {
     expect(allowsCardVideoPreview({})).toBe(true)
@@ -168,6 +207,11 @@ describe("motion & data preferences", () => {
 
   it("an auto-started glimpse stays within WCAG 2.2.2 (≤ 5 s)", () => {
     expect(AUTO_PREVIEW_MAX_SECONDS).toBeLessThanOrEqual(5)
+  })
+
+  it("an auto-started preview that shows nothing is abandoned quickly (bounded data on slow links)", () => {
+    expect(AUTO_PREVIEW_START_TIMEOUT_MS).toBeGreaterThan(0)
+    expect(AUTO_PREVIEW_START_TIMEOUT_MS).toBeLessThanOrEqual(3000)
   })
 })
 
@@ -232,7 +276,10 @@ describe("ProductCard — server markup", () => {
     expect(html).toContain('data-testid="card-video-chip"')
     expect(html).toContain('data-source="ai_generated"')
     expect(html).toContain(fr.boutique.productCard.videoAi)
-    expect(html).toContain(fr.boutique.productCard.videoAiTitle)
+    // Disclosure: visible label (read inside the link) + explanation in the tooltip — no long hidden text that would
+    // bloat the card link's accessible name.
+    expect(html).toContain(`title="${fr.boutique.productCard.videoAiTitle}"`)
+    expect(html).not.toContain("sr-only")
     expect(html).toContain('data-card-video-state="idle"')
     expect(html).not.toContain("<video")
     expect(html).not.toContain(BLOB)

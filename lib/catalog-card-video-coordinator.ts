@@ -18,6 +18,11 @@ export type PreviewCandidate = {
   bottom: number
   /** IntersectionObserver ratio (0..1). */
   ratio: number
+  /**
+   * Richer preview first when two cards tie (same row of a 2-column grid): 2 = video, 1 = real photos.
+   * The visitor's gaze is unknown, so the tie goes to what tells most about a product, then left to right.
+   */
+  priority?: number
 }
 
 export const DWELL_MIN_VISIBLE_RATIO = 0.7
@@ -32,18 +37,22 @@ export function pickDwellCandidate(
   if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return null
   const mid = viewportHeight / 2
   const halfBand = (viewportHeight * DWELL_CENTRE_BAND) / 2
-  let best: { id: string; distance: number; ratio: number } | null = null
+  let best: { id: string; distance: number; ratio: number; priority: number } | null = null
   for (const c of candidates) {
     if (!(c.ratio >= DWELL_MIN_VISIBLE_RATIO)) continue
     const centre = (c.top + c.bottom) / 2
     const distance = Math.abs(centre - mid)
     if (distance > halfBand) continue
+    const priority = c.priority ?? 0
+    const sameRow = best != null && Math.abs(distance - best.distance) <= 0.5
     if (
       !best ||
-      distance < best.distance - 0.5 ||
-      (Math.abs(distance - best.distance) <= 0.5 && (c.ratio > best.ratio || (c.ratio === best.ratio && c.id < best.id)))
+      (!sameRow && distance < best.distance) ||
+      (sameRow &&
+        (priority > best.priority ||
+          (priority === best.priority && (c.ratio > best.ratio || (c.ratio === best.ratio && c.id < best.id)))))
     ) {
-      best = { id: c.id, distance, ratio: c.ratio }
+      best = { id: c.id, distance, ratio: c.ratio, priority }
     }
   }
   return best?.id ?? null
@@ -67,10 +76,27 @@ export function allowsCardVideoPreview(prefs: MotionDataPreferences): boolean {
 }
 
 /**
+ * Which medium a card should use when it has both: the video only on a link that can carry it (Network Information
+ * API says 4g — or is unavailable, as in Safari/Firefox), otherwise the lighter real photos.
+ */
+export function prefersVideoMedium(prefs: Pick<MotionDataPreferences, "saveData" | "effectiveType">): boolean {
+  if (prefs.saveData) return false
+  const t = typeof prefs.effectiveType === "string" ? prefs.effectiveType.toLowerCase() : ""
+  return t === "" || t === "4g"
+}
+
+/**
  * Seconds a preview that started WITHOUT a gesture (touch dwell) may play before going back to the photo.
  * ≤ 5 s keeps auto-started motion within WCAG 2.2.2 (no pause control needed); a hover/focus preview follows the pointer.
  */
 export const AUTO_PREVIEW_MAX_SECONDS = 5
+
+/**
+ * An auto-started (touch dwell) preview that shows nothing within this delay is abandoned for this pass and its
+ * download is cancelled: on a slow link, a 5-second glimpse that needs 10 s to start is only data spent.
+ * (A hover/focus preview keeps loading while the pointer stays: the visitor is still asking for it.)
+ */
+export const AUTO_PREVIEW_START_TIMEOUT_MS = 3000
 
 export type PreviewStore = {
   getActive(): string | null

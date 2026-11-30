@@ -13,8 +13,8 @@ import {
 import { resolveBuyerCardImageHref, isListingCardImageProxyUrl } from "@/lib/listing-card-image-shared"
 import { isUsableProductImageUrl } from "@/lib/product-image-url"
 
-import { CatalogCardPhotoGlimpse } from "@/components/product/catalog-card-photo-glimpse"
-import { CatalogCardVideoChip, CatalogCardVideoPreview } from "@/components/product/catalog-card-video-preview"
+import { CatalogCardLivingPreview } from "@/components/product/catalog-card-living-preview"
+import { CatalogCardVideoChip } from "@/components/product/catalog-card-video-preview"
 import { ProductOfferBadge } from "@/components/product/product-offer-badge"
 import { ProductPriceOffer } from "@/components/product/product-price-offer"
 import { ProductSalesBadge } from "@/components/product/product-sales-badge"
@@ -373,10 +373,12 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
             </span>
           )}
         </div>
-        {p.previewVideo ? (
-          <CatalogCardVideoPreview video={p.previewVideo} cardKey={listingId || productIdStr} />
-        ) : p.previewPhotos.length > 0 ? (
-          <CatalogCardPhotoGlimpse photos={p.previewPhotos} cardKey={listingId || productIdStr} />
+        {p.previewVideo || p.previewPhotos.length > 0 ? (
+          <CatalogCardLivingPreview
+            video={p.previewVideo}
+            photos={p.previewPhotos}
+            cardKey={listingId || productIdStr}
+          />
         ) : null}
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URLs + placeholder */}
         <img

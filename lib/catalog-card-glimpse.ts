@@ -6,7 +6,8 @@
  * cover. Nothing is generated or retouched: only the seller's own gallery, in the seller's own order.
  *
  * Pure module (no Prisma, no DOM). Rollout switch `CATALOG_CARD_PHOTO_GLIMPSE` = `on` (DEFAULT) | `off`,
- * read per call; anything but exactly `off` is `on` (real photos only — nothing to disclose).
+ * read from process.env at serialization (on Vercel: change the value + redeploy, no code change); anything but
+ * exactly `off` is `on` (real photos only — nothing to disclose).
  *
  * URL rule: https only (no http → no mixed content, no relative/proxy paths), deduplicated, the cover
  * excluded, at most MAX extra photos (payload: ≤ 3 URLs per card).
