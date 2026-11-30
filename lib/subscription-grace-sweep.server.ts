@@ -10,9 +10,14 @@ import {
 } from "@/lib/subscription-grace"
 
 /**
- * Grace sweep: no Stripe event fires when a 7-day grace period ENDS, so this periodic job (every 30 min through
- * .github/workflows/scheduled-crons.yml → /api/cron/subscription-grace) lists the subscriptions that are `past_due` at
- * Stripe and reports their grace dates.
+ * Grace sweep: no Stripe event fires when a 7-day grace period ENDS, so this periodic job (every 30 min — the Vercel
+ * cron in vercel.json, minutes 7 and 37, is its ONLY scheduler → /api/cron/subscription-grace) lists the subscriptions
+ * that are `past_due` at Stripe and reports their grace dates.
+ *
+ * Why Vercel and not GitHub Actions: GitHub drops scheduled runs under load (28–30/11/2026: 6 to 12 runs a day for a
+ * 30-min schedule, none for 7 h after the #42 deploy), so the sweep never ran. One scheduler = no double trigger by
+ * design; a repeated or overlapping run is still harmless: `report` writes nothing, and `apply` re-decides each
+ * subscription from its CURRENT Stripe state under `lockSubscription`, sending a notice only on a real transition.
  *
  * `SUBSCRIPTION_GRACE_SWEEP` (lib/subscription-grace.ts `graceEnforcementMode`):
  *   report (DEFAULT) — report every past_due subscription (grace start / end, age, would-suspend); writes NOTHING.
@@ -24,8 +29,16 @@ import {
 export type GraceSweepMode = GraceEnforcementMode
 export const graceSweepMode = graceEnforcementMode
 
+/** Who called the sweep — logged so the first scheduled run can be told apart from a manual call. */
+export type GraceSweepTrigger = "vercel-cron" | "manual"
+
+export function cronTriggerOf(userAgent: string | null | undefined): GraceSweepTrigger {
+  return /^vercel-cron\//i.test(userAgent?.trim() ?? "") ? "vercel-cron" : "manual"
+}
+
 export type GraceSweepResult = {
   mode: GraceSweepMode
+  trigger: GraceSweepTrigger
   seen: number
   inGrace: number
   expired: number
@@ -44,11 +57,13 @@ export async function runSubscriptionGraceSweep(
     maxSubscriptions?: number
     budgetMs?: number
     nowMs?: () => number
+    trigger?: GraceSweepTrigger
   } = {},
 ): Promise<GraceSweepResult> {
   const mode = deps.mode ?? graceSweepMode(process.env.SUBSCRIPTION_GRACE_SWEEP)
   const result: GraceSweepResult = {
     mode,
+    trigger: deps.trigger ?? "manual",
     seen: 0,
     inGrace: 0,
     expired: 0,
@@ -57,7 +72,10 @@ export async function runSubscriptionGraceSweep(
     truncated: false,
     report: [],
   }
-  if (mode === "off") return result
+  if (mode === "off") {
+    console.log("[subscription-grace]", { ...result, report: undefined })
+    return result
+  }
   const now = deps.nowMs ?? Date.now
   const started = now()
   const max = deps.maxSubscriptions ?? 200

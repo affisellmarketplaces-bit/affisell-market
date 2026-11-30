@@ -48,7 +48,7 @@ const { applySubscriptionStateById, applySubscriptionEventFromCurrentState, hand
 const { entitlementFor, SUBSCRIPTION_GRACE_MS, asEntitledForSync, isNonPaymentRemoval } = await import(
   "@/lib/subscription-grace"
 )
-const { runSubscriptionGraceSweep } = await import("@/lib/subscription-grace-sweep.server")
+const { runSubscriptionGraceSweep, cronTriggerOf } = await import("@/lib/subscription-grace-sweep.server")
 const { graceEnforcementMode, graceReportRow } = await import("@/lib/subscription-grace")
 const { renderDunningEmail } = await import("@/lib/emails/send-subscription-dunning")
 
@@ -386,7 +386,76 @@ describe("grace sweep (/api/cron/subscription-grace)", () => {
     expect(src).toMatch(/if \(mode !== "apply"\) continue/)
     expect(src).toMatch(/await lockSubscription\(tx, subscriptionId\)\s*\n\s*await applySubscriptionStateById\(/)
     expect(readFileSync("app/api/cron/subscription-grace/route.ts", "utf8")).toMatch(/const denied = authorizeCronRequest\(req\)\s*\n\s*if \(denied\) return denied/)
-    expect(readFileSync(".github/workflows/scheduled-crons.yml", "utf8")).toContain('"/api/cron/subscription-grace"')
+  })
+
+  it("exactly ONE scheduler: the Vercel cron every 30 min with room for the 50 s budget; GitHub Actions no longer calls it", () => {
+    const vercel = JSON.parse(readFileSync("vercel.json", "utf8")) as {
+      crons: { path: string; schedule: string }[]
+      functions: Record<string, { maxDuration?: number }>
+    }
+    const crons = vercel.crons.filter((c) => c.path === "/api/cron/subscription-grace")
+    expect(crons).toHaveLength(1)
+    const minutes = crons[0].schedule.split(" ")[0].split(",").map(Number)
+    expect(crons[0].schedule.split(" ").slice(1).join(" ")).toBe("* * * *") // every hour…
+    expect(minutes).toHaveLength(2) // …twice: every 30 min
+    expect(Math.abs(minutes[1] - minutes[0])).toBe(30)
+    expect(minutes.every((m) => m !== 0 && m !== 30)).toBe(true) // off the :00/:30 peak
+    // the catch-all "app/api/**/*" is 10 s: the sweep needs its own entry ≥ its 50 s budget
+    expect(vercel.functions["app/api/cron/subscription-grace/route.ts"]?.maxDuration ?? 0).toBeGreaterThanOrEqual(55)
+    expect(readFileSync(".github/workflows/scheduled-crons.yml", "utf8")).not.toContain("subscription-grace")
+  })
+
+  it("the trigger is logged: Vercel's cron user agent → vercel-cron, anything else → manual", async () => {
+    expect(cronTriggerOf("vercel-cron/1.0")).toBe("vercel-cron")
+    expect(cronTriggerOf("  Vercel-Cron/2.1 ")).toBe("vercel-cron")
+    for (const ua of [null, undefined, "", "curl/8.5.0", "Mozilla/5.0 vercel-cron/1.0"]) expect(cronTriggerOf(ua)).toBe("manual")
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const r = await runSubscriptionGraceSweep({ listPastDue: list([]), trigger: "vercel-cron" })
+    expect(r).toMatchObject({ trigger: "vercel-cron", applied: 0 })
+    expect(log).toHaveBeenCalledWith("[subscription-grace]", expect.objectContaining({ trigger: "vercel-cron" }))
+    expect(readFileSync("app/api/cron/subscription-grace/route.ts", "utf8")).toMatch(
+      /runSubscriptionGraceSweep\(\{ trigger: cronTriggerOf\(req\.headers\.get\("user-agent"\)\) \}\)/,
+    )
+  })
+
+  it("a scheduled call with no variable set is REPORT: expired subscriptions listed, nothing applied", async () => {
+    const prev = process.env.SUBSCRIPTION_GRACE_SWEEP
+    delete process.env.SUBSCRIPTION_GRACE_SWEEP
+    try {
+      const applyOne = vi.fn(async () => {})
+      vi.spyOn(console, "log").mockImplementation(() => {})
+      const r = await runSubscriptionGraceSweep({ listPastDue: list([expired, expired]), applyOne, nowMs: () => T0 + DAY, trigger: "vercel-cron" })
+      expect(r).toMatchObject({ mode: "report", trigger: "vercel-cron", expired: 2, applied: 0 })
+      expect(applyOne).not.toHaveBeenCalled()
+    } finally {
+      if (prev === undefined) delete process.env.SUBSCRIPTION_GRACE_SWEEP
+      else process.env.SUBSCRIPTION_GRACE_SWEEP = prev
+    }
+  })
+
+  it("two overlapping runs in apply cannot apply one subscription twice concurrently — the per-subscription lock serialises them", async () => {
+    let inside = 0
+    let maxInside = 0
+    const held = new Map<string, Promise<void>>()
+    // model of lockSubscription: pg_advisory_xact_lock serialises callers on the same subscription id
+    const applyOne = async (id: string) => {
+      const prevHold = held.get(id) ?? Promise.resolve()
+      let release!: () => void
+      held.set(id, prevHold.then(() => new Promise<void>((r) => (release = r))))
+      await prevHold
+      inside++
+      maxInside = Math.max(maxInside, inside)
+      await new Promise((r) => setTimeout(r, 5))
+      inside--
+      release()
+    }
+    vi.spyOn(console, "log").mockImplementation(() => {})
+    const run = () => runSubscriptionGraceSweep({ mode: "apply", listPastDue: list([expired]), applyOne, nowMs: () => T0 + DAY })
+    const [a, b] = await Promise.all([run(), run()])
+    expect(a.applied + b.applied).toBe(2)
+    expect(maxInside).toBe(1)
+    // and the real sweep takes that lock before deciding (asserted on the source above)
+    expect(readFileSync("lib/subscription-grace-sweep.server.ts", "utf8")).toMatch(/await lockSubscription\(tx, subscriptionId\)/)
   })
 })
 
