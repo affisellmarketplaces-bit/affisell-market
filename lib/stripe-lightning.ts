@@ -1,11 +1,12 @@
+import { findExistingTransfers } from "@/lib/transfers/payable-after-refunds"
+import { isLightningLocked } from "@/lib/payouts/lightning-lock"
 import type { Prisma } from "@prisma/client"
 import type Stripe from "stripe"
 
+import { hasOpenDisputeHold } from "@/lib/orders/dispute-hold.server"
+import { isOrderClosedForPayout, isOrderPayoutHeldForDispute } from "@/lib/orders/payment-state"
 import { prisma } from "@/lib/prisma"
-import {
-  recordStripePayoutSettlement,
-  supersedePendingTransferAttempt,
-} from "@/lib/payout-settlement"
+import { recordStripePayoutSettlement } from "@/lib/payout-settlement"
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
 import { assertTransfersActive } from "@/lib/stripe-marketplace-commission-split"
 import { getStripeClient } from "@/lib/stripe"
@@ -19,6 +20,8 @@ const orderSelect = {
   supplierId: true,
   affiliateId: true,
   productId: true,
+  status: true,
+  paymentSettlementStatus: true,
   payoutStatus: true,
   supplierPayoutCents: true,
   affiliatePayoutCents: true,
@@ -27,10 +30,6 @@ const orderSelect = {
   currency: true,
   product: { select: { name: true } },
 } as const
-
-function lightningIdempotencyKey(orderId: string, role: "supplier" | "affiliate"): string {
-  return `lightning_${orderId}_${role}`
-}
 
 function resolveLatestChargeId(
   paymentIntent: Stripe.PaymentIntent,
@@ -77,11 +76,83 @@ async function upsertLightningTransferAttempt(
   })
 }
 
+/** Same key as process-transfers (`transfer_<order>_<ROLE>`): one key per leg, whatever the rail. */
+function sharedLegIdempotencyKey(orderId: string, role: "SUPPLIER" | "AFFILIATE"): string {
+  return `transfer_${orderId}_${role}`
+}
+
+/**
+ * Any trace that a leg of this order was (or may have been) paid: a SUCCESS attempt or one carrying a transfer id, a
+ * ledger payout with a transfer id, the order's own transfer references. Lightning pays nothing when one exists.
+ */
+export async function paidLegEvidence(orderId: string): Promise<string | null> {
+  const [attempts, ledger, order] = await Promise.all([
+    prisma.transferAttempt.count({
+      where: { orderId, OR: [{ status: "SUCCESS" }, { stripeTransferId: { not: null } }] },
+    }),
+    prisma.merchantPayoutLedger.count({
+      where: { orderId, entryType: "PAYOUT", stripeTransferId: { not: null } },
+    }),
+    prisma.order.findUnique({ where: { id: orderId }, select: { stripeTransferId: true, payoutTransferIds: true } }),
+  ])
+  if (attempts > 0) return "transfer_attempt"
+  if (ledger > 0) return "payout_ledger"
+  if (order?.stripeTransferId) return "order_transfer_reference"
+  if (Array.isArray(order?.payoutTransferIds) && order.payoutTransferIds.length > 0) return "order_payout_transfer_ids"
+  return null
+}
+
+/** Only errors that PROVE Stripe created nothing: a 4xx refusal (not 409, not an idempotency error) or a 429. */
+export function isProvenNotCreated(err: unknown): boolean {
+  const e = (err ?? {}) as { type?: unknown; statusCode?: unknown; rawType?: unknown }
+  const type = typeof e.type === "string" ? e.type : ""
+  const status = typeof e.statusCode === "number" ? e.statusCode : null
+  if (type === "StripeIdempotencyError" || e.rawType === "idempotency_error") return false
+  if (type === "StripeRateLimitError" || status === 429) return true
+  if (status === null || status === 409 || status < 400 || status >= 500) return false
+  return ["StripeInvalidRequestError", "StripeCardError", "StripePermissionError", "StripeAuthenticationError"].includes(type)
+}
+
+function stripeErrorCode(err: unknown): string {
+  const e = (err ?? {}) as { code?: unknown; type?: unknown }
+  return String((typeof e.code === "string" && e.code) || (typeof e.type === "string" && e.type) || "unknown").slice(0, 80)
+}
+
+function errMessage(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, 300)
+}
+
+async function releaseClaim(orderId: string): Promise<void> {
+  await prisma.order.updateMany({ where: { id: orderId, payoutStatus: "PROCESSING" }, data: { payoutStatus: "PENDING" } })
+}
+
+async function alertInDoubt(orderId: string, detail: string): Promise<void> {
+  console.error("[stripe-lightning]", { orderId, result: "in_doubt_order_kept_processing", detail })
+  try {
+    const { opsWebhookAlert } = await import("@/lib/ops-webhook")
+    await opsWebhookAlert(
+      `⚠️ Lightning payout IN DOUBT — order ${orderId} kept PROCESSING (no rail will pay it). ${detail}. ` +
+        "Check Stripe transfers of transfer_group=" + orderId + " before any manual action."
+    )
+  } catch {
+    /* the log line above is the fallback */
+  }
+}
+
 /**
  * Instant Connect payout when supplier trust + Lightning flag qualify.
  * Writes the same settlement artifacts as the standard Connect job (TransferAttempt + ledger).
+ * A3 hotfix (2026-11-25): refuses an order whose legs show any payment trace, claims the order BEFORE Stripe, shares the
+ * standard job's idempotency key per leg, records each leg as soon as it is paid, and keeps an uncertain order PROCESSING.
  */
 export async function triggerLightningPayout(orderId: string): Promise<LightningPayoutResult> {
+  // Temporary lock (lib/payouts/lightning-lock.ts): nothing is read, claimed or paid while locked;
+  // the order stays PENDING and is paid by the normal process-transfers flow.
+  if (isLightningLocked()) {
+    return { success: false, reason: "lightning_locked" }
+  }
+  let claimed = false
+  let stripeCalled = false
   try {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
@@ -93,6 +164,19 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
 
     if (order.payoutStatus !== "PENDING") {
       return { success: false, reason: `payout_status_${order.payoutStatus.toLowerCase()}` }
+    }
+
+    // A refunded / cancelled order pays nothing — a lost dispute ends as REFUNDED / REFUND_PENDING_CLAWBACK, and its
+    // `payoutStatus` is still PENDING, so the AfterShip "delivered" webhook would otherwise pay it out of the lost charge
+    // (finalisation review #8). Same rule as `process-transfers`.
+    if (isOrderClosedForPayout(order)) {
+      return { success: false, reason: "order_closed" }
+    }
+
+    // A dispute (chargeback) is open on the charge: nothing leaves until it is decided (finalisation master doc, D7).
+    // A ledger read error ends in the catch below as a refusal, never as a payout.
+    if (isOrderPayoutHeldForDispute(order, await hasOpenDisputeHold(orderId))) {
+      return { success: false, reason: "dispute_open" }
     }
 
     const [supplierProfile, supplierUser, affiliateUser] = await Promise.all([
@@ -156,105 +240,135 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
       transfer_group: orderId,
       ...(sourceTransaction ? { source_transaction: sourceTransaction } : {}),
     }
-
-    const supplierTransfer = await stripe.transfers.create(
-      {
-        ...transferBase,
-        amount: supplierAmountCents,
-        destination: supplierDestination,
-        metadata: { orderId, role: "supplier", lightning: "true" },
-      },
-      { idempotencyKey: lightningIdempotencyKey(orderId, "supplier") }
-    )
-
-    const affiliateTransfer = await stripe.transfers.create(
-      {
-        ...transferBase,
-        amount: affiliateAmountCents,
-        destination: affiliateDestination,
-        metadata: { orderId, role: "affiliate", lightning: "true" },
-      },
-      { idempotencyKey: lightningIdempotencyKey(orderId, "affiliate") }
-    )
-
-    const paidAt = new Date()
     const productName = order.product?.name ?? null
 
-    const updated = await prisma.$transaction(async (tx) => {
-      const claim = await tx.order.updateMany({
-        where: { id: orderId, payoutStatus: "PENDING" },
-        data: { payoutStatus: "PROCESSING" },
-      })
-      if (claim.count === 0) return 0
+    // A3 guard (2026-11-25): never pay a leg the standard job — or an earlier Lightning run — may already have paid.
+    const evidence = await paidLegEvidence(orderId)
+    if (evidence) {
+      return { success: false, reason: `leg_already_paid:${evidence}` }
+    }
 
-      await supersedePendingTransferAttempt(tx, orderId, "SUPPLIER", "SUPERSEDED_BY_LIGHTNING")
-      await supersedePendingTransferAttempt(tx, orderId, "AFFILIATE", "SUPERSEDED_BY_LIGHTNING")
+    // …and what Stripe itself holds: a legacy path may have paid without any row here (Test order
+    // cmpjs9s0m0007th1idac73yny, 24/05/2026). Same rule as the job (findExistingTransfers: destination + role whatever
+    // its case, or none). A search that fails or is not exhaustive pays nothing.
+    try {
+      const page = await stripe.transfers.list({ transfer_group: orderId, limit: 100 })
+      const legs = [
+        { role: "SUPPLIER", destination: supplierDestination },
+        { role: "AFFILIATE", destination: affiliateDestination },
+      ]
+      if (legs.some((leg) => findExistingTransfers(page.data, leg).length > 0)) {
+        return { success: false, reason: "leg_already_paid:stripe_transfer" }
+      }
+      if ((page as { has_more?: boolean }).has_more) {
+        return { success: false, reason: "stripe_transfer_search_incomplete" }
+      }
+    } catch (searchErr) {
+      return { success: false, reason: `stripe_transfer_search_failed:${stripeErrorCode(searchErr)}` }
+    }
 
-      await upsertLightningTransferAttempt(tx, {
-        orderId,
-        role: "SUPPLIER",
-        amountCents: supplierAmountCents,
-        destination: supplierDestination,
-        stripeTransferId: supplierTransfer.id,
-        paidAt,
-      })
-      await upsertLightningTransferAttempt(tx, {
-        orderId,
-        role: "AFFILIATE",
-        amountCents: affiliateAmountCents,
-        destination: affiliateDestination,
-        stripeTransferId: affiliateTransfer.id,
-        paidAt,
-      })
-
-      await recordStripePayoutSettlement(tx, {
-        orderId,
-        beneficiaryRole: "SUPPLIER",
-        userId: order.supplierId,
-        amountCents: supplierAmountCents,
-        stripeTransferId: supplierTransfer.id,
-        payoutRail: "lightning",
-        productName,
-        paidAt,
-      })
-      await recordStripePayoutSettlement(tx, {
-        orderId,
-        beneficiaryRole: "AFFILIATE",
-        userId: order.affiliateId,
-        amountCents: affiliateAmountCents,
-        stripeTransferId: affiliateTransfer.id,
-        payoutRail: "lightning",
-        productName,
-        paidAt,
-      })
-
-      const attempts = await tx.transferAttempt.findMany({ where: { orderId } })
-      const splitStatus = computeSplitStatusFromAttempts(attempts)
-      const payoutTransferIds: Prisma.InputJsonValue = [supplierTransfer.id, affiliateTransfer.id]
-
-      await tx.order.update({
-        where: { id: orderId },
-        data: {
-          payoutStatus: "PAID",
-          payoutTransferIds,
-          supplierPayoutAt: paidAt,
-          affiliatePayoutAt: paidAt,
-          splitStatus,
-          paymentSettlementStatus: splitStatus === "SUCCESS" ? "SETTLED" : undefined,
-        },
-      })
-
-      return 1
+    // Claim BEFORE any Stripe call; process-transfers skips a PROCESSING order (lib/transfers/process-transfers.ts).
+    const claim = await prisma.order.updateMany({
+      where: { id: orderId, payoutStatus: "PENDING" },
+      data: { payoutStatus: "PROCESSING" },
     })
-
-    if (updated === 0) {
+    if (claim.count === 0) {
       return { success: false, reason: "payout_already_processed" }
     }
+    claimed = true
+    // A standard run may have recorded a transfer between the first read and the claim.
+    const late = await paidLegEvidence(orderId)
+    if (late) {
+      await releaseClaim(orderId)
+      claimed = false
+      return { success: false, reason: `leg_already_paid:${late}` }
+    }
+
+    const legs = [
+      { role: "SUPPLIER" as const, amountCents: supplierAmountCents, destination: supplierDestination, userId: order.supplierId },
+      { role: "AFFILIATE" as const, amountCents: affiliateAmountCents, destination: affiliateDestination, userId: order.affiliateId },
+    ]
+    const transferIds: string[] = []
+    for (const leg of legs) {
+      let transferId: string
+      try {
+        stripeCalled = true
+        const transfer = await stripe.transfers.create(
+          {
+            ...transferBase,
+            amount: leg.amountCents,
+            destination: leg.destination,
+            metadata: { orderId, role: leg.role.toLowerCase(), lightning: "true" },
+          },
+          // The SAME key as process-transfers for this leg: two rails racing on one leg are refused by Stripe
+          // (same key, other parameters = idempotency error) instead of paying it twice.
+          { idempotencyKey: sharedLegIdempotencyKey(orderId, leg.role) }
+        )
+        transferId = transfer.id
+      } catch (err) {
+        if (isProvenNotCreated(err)) {
+          // Nothing was created for this leg; legs paid before it are already recorded SUCCESS, so the standard job
+          // will not pay them again. Hand the order back to it.
+          await releaseClaim(orderId)
+          claimed = false
+          return { success: false, reason: `lightning_${leg.role.toLowerCase()}_refused:${stripeErrorCode(err)}` }
+        }
+        // A transfer MAY exist: keep the order PROCESSING (no rail pays it) and alert — a person checks Stripe.
+        await alertInDoubt(orderId, `${leg.role} transfer outcome unknown (${stripeErrorCode(err)})`)
+        return { success: false, reason: `lightning_outcome_uncertain:${leg.role.toLowerCase()}` }
+      }
+
+      // Record THIS leg now, not after both: a later failure must never leave a paid leg unrecorded.
+      try {
+        const paidAt = new Date()
+        await prisma.$transaction(async (tx) => {
+          await upsertLightningTransferAttempt(tx, {
+            orderId,
+            role: leg.role,
+            amountCents: leg.amountCents,
+            destination: leg.destination,
+            stripeTransferId: transferId,
+            paidAt,
+          })
+          await recordStripePayoutSettlement(tx, {
+            orderId,
+            beneficiaryRole: leg.role,
+            userId: leg.userId,
+            amountCents: leg.amountCents,
+            stripeTransferId: transferId,
+            payoutRail: "lightning",
+            productName,
+            paidAt,
+          })
+        })
+      } catch (err) {
+        await alertInDoubt(orderId, `${leg.role} transfer ${transferId} created but NOT recorded: ${errMessage(err)}`)
+        return { success: false, reason: `lightning_record_failed:${leg.role.toLowerCase()}` }
+      }
+      transferIds.push(transferId)
+    }
+
+    const paidAt = new Date()
+    const attempts = await prisma.transferAttempt.findMany({ where: { orderId } })
+    const splitStatus = computeSplitStatusFromAttempts(attempts)
+    const payoutTransferIds: Prisma.InputJsonValue = transferIds
+    await prisma.order.update({
+      where: { id: orderId },
+      data: {
+        payoutStatus: "PAID",
+        payoutTransferIds,
+        supplierPayoutAt: paidAt,
+        affiliatePayoutAt: paidAt,
+        splitStatus,
+        paymentSettlementStatus: splitStatus === "SUCCESS" ? "SETTLED" : undefined,
+      },
+    })
+    claimed = false
 
     console.log("[stripe-lightning]", {
       orderId,
-      supplierTransferId: supplierTransfer.id,
-      affiliateTransferId: affiliateTransfer.id,
+      supplierTransferId: transferIds[0],
+      affiliateTransferId: transferIds[1],
       supplierAmountCents,
       affiliateAmountCents,
       result: "paid",
@@ -273,10 +387,12 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
 
     return { success: true }
   } catch (error) {
-    await prisma.order.updateMany({
-      where: { id: orderId, payoutStatus: "PROCESSING" },
-      data: { payoutStatus: "PENDING" },
-    })
+    if (claimed && stripeCalled) {
+      // A Stripe call was made: a transfer may exist. Never hand the order back blindly (A3, 2026-11-25).
+      await alertInDoubt(orderId, `unexpected error after a Stripe call: ${errMessage(error)}`)
+    } else if (claimed) {
+      await releaseClaim(orderId)
+    }
     const reason =
       error instanceof Error ? error.message : "unknown_lightning_payout_error"
     console.log("[stripe-lightning]", { orderId, result: "error", reason })

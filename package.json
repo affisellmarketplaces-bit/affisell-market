@@ -1,6 +1,12 @@
 {
   "name": "affisell-market",
   "version": "0.1.0",
+  "imports": {
+    "#i18n-catalog": {
+      "browser": "./lib/i18n-catalog-source.browser.ts",
+      "default": "./lib/i18n-catalog-source.ts"
+    }
+  },
   "private": true,
   "engines": {
     "node": ">=24.0.0"
@@ -107,6 +113,11 @@
     "verify:security": "npm run verify:no-secrets && vitest run lib/__tests__/security-hardening.test.ts lib/__tests__/api-rate-limit.test.ts lib/__tests__/require-production-secret.test.ts",
     "verify:security-ops": "node scripts/verify-security-ops-ready.mjs",
     "stripe:ensure-radar": "tsx scripts/ensure-stripe-radar-prices.ts",
+    "preflight:payouts": "tsx scripts/preflight-payouts.ts",
+    "report:money-invariants": "tsx scripts/report-money-invariants.ts",
+    "report:subscription-grace": "tsx scripts/report-subscription-grace.ts",
+    "report:stripe-duplicates": "tsx scripts/report-stripe-transfer-duplicates.ts",
+    "verify:stripe-webhooks": "tsx scripts/verify-stripe-webhook-events.ts",
     "verify:video-paywall": "node scripts/verify-video-paywall-ready.mjs",
     "verify:video-paywall:prod": "VIDEO_PAYWALL_PAUSED=0 node scripts/verify-video-paywall-ready.mjs",
     "verify:growth-pricing": "node scripts/verify-growth-pricing-ready.mjs",
