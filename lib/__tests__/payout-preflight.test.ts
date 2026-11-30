@@ -384,6 +384,28 @@ describe("gatherPayoutPreflight → evaluatePayoutPreflight (integration)", () =
     expect(c.evidence).toEqual(["re_2 (o1, 300)"])
   })
 
+  it("a refund still waiting on the customer (requires_action) or of unknown status counts; failed / canceled do not", async () => {
+    const r = await run(
+      stripe({
+        refunds: [
+          { id: "re_ra", amount: 400, charge: "ch_o1", status: "requires_action" },
+          { id: "re_new", amount: 200, charge: "ch_o1", status: "some_future_status" },
+          { id: "re_c", amount: 100, charge: "ch_o1", status: "canceled" },
+          { id: "re_f", amount: 100, charge: "ch_o1", status: "failed" },
+        ],
+      }),
+      { orders: [{ id: "o1", charge: "ch_o1" }], refundsRecorded: [], lastWebhookAt: fresh },
+    )
+    const c = r.checks.find((x) => x.id === "stripe_refunds_recorded")!
+    expect(c.status).toBe("BLOCKED")
+    expect(c.evidence).toEqual(["re_ra (o1, 400)", "re_new (o1, 200)"])
+    const clean = await run(
+      stripe({ refunds: [{ id: "re_c", amount: 100, charge: "ch_o1", status: "canceled" }] }),
+      { orders: [{ id: "o1", charge: "ch_o1" }], refundsRecorded: [], lastWebhookAt: fresh },
+    )
+    expect(clean.checks.find((x) => x.id === "stripe_refunds_recorded")?.status).toBe("PASS")
+  })
+
   it("an open Stripe dispute without its D7 hold (missed charge.dispute.created) → BLOCKED", async () => {
     const r = await run(stripe({ disputes: [{ id: "dp_1", status: "needs_response", charge: "ch_o1" }] }), {
       orders: [{ id: "o1", charge: "ch_o1" }],
