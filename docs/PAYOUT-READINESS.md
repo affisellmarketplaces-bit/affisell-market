@@ -130,7 +130,7 @@ or deleted. Preflight before and after each scenario: `npm run preflight:payouts
 
 | # | Scenario | How | Expected | Observed |
 |---|---|---|---|---|
-| C15 | Beneficiary with several historical transfers for one order | `transfers.list` adoption sees 2 transfers same group + destination + role | attempt held `EXISTING_TRANSFERS_SEVERAL`, no `transfers.create`; preflight BLOCKED `stripe_duplicates` | unit-tested (#33, #34); not run on Stripe Test |
+| C15 | Beneficiary with several historical transfers for one order | `transfers.list` adoption sees 2 transfers same group + destination + role | attempt held `EXISTING_TRANSFERS_SEVERAL`, no `transfers.create`; preflight BLOCKED `stripe_duplicates` + WARNING `held_transfers` (the held leg, until a person decides) | unit-tested (#33, #34); `held_transfers` SQL-tested on local PostgreSQL; not run on Stripe Test |
 | C16 | Legacy lowercase role | existing transfer `metadata.role=supplier` | adopted, no second transfer | unit-tested (#33) |
 | C17 | Transfer list incomplete | `has_more=true`, none matching | held `EXISTING_TRANSFERS_UNLISTED` | unit-tested (#33) |
 | C18 | Stripe list error during Lightning | `transfers.list` throws | no claim, `payoutStatus` stays `PENDING` | unit-tested (#33) |

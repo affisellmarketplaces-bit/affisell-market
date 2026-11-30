@@ -8,6 +8,7 @@ import {
   preflightExitCode,
   REQUIRED_PREFLIGHT_CHECKS,
   finalizePreflight,
+  HELD_TRANSFER_CODES,
   type PreflightInput,
 } from "@/lib/finance/payout-preflight"
 import { gatherPayoutPreflight, stripeKeyMode, type PreflightStripe } from "@/lib/finance/payout-preflight.server"
@@ -23,6 +24,7 @@ const clean = (): PreflightInput => ({
   refunds: { checked: 3, unrecorded: [] },
   disputes: { seen: 0, decisions: [] },
   freshness: { latestChargeAt: "2026-11-27T10:00:00.000Z", latestWebhookAt: "2026-11-27T10:00:05.000Z" },
+  heldTransfers: [],
 })
 const statusOf = (r: ReturnType<typeof evaluatePayoutPreflight>, id: string) =>
   r.checks.find((c) => c.id === id)?.status
@@ -44,6 +46,7 @@ describe("evaluatePayoutPreflight — verdicts", () => {
       "refunds",
       "disputes",
       "freshness",
+      "heldTransfers",
     ] as const) {
       const r = evaluatePayoutPreflight({ ...clean(), [k]: null, errors: { [k]: "boom" } })
       expect(r.verdict, k).toBe("BLOCKED")
@@ -171,6 +174,8 @@ type FakeWorld = {
   lastWebhookAt?: string | null
   /** paymentRef values recorded on supplier-purchase claims; undefined = the table does not exist. */
   claimTable?: string[]
+  /** PENDING attempts held by process-transfers (#33). */
+  held?: Array<{ orderId: string; role: string; errorCode: string; errorMessage: string | null }>
 }
 
 /** Answers the gatherer's real SQL from an in-memory world (the SQL itself runs on PostgreSQL in scripts/sql/). */
@@ -190,6 +195,8 @@ function fakeDb(w: FakeWorld): RawQueryable {
         return out(w.orders.filter((o) => o.charge && arr.includes(o.charge)).map((o) => ({ charge: o.charge })))
       if (sql.includes('FROM "MerchantPayoutLedger"') && sql.includes("CLAWBACK")) return out(w.clawbacks ?? [])
       if (sql.includes('FROM "MerchantPayoutLedger"')) return out((w.ledger ?? []).filter((l) => arr.includes(l.id)))
+      if (sql.includes('FROM "TransferAttempt"') && sql.includes('"errorCode" = ANY'))
+        return out((w.held ?? []).filter((h) => arr.includes(h.errorCode)))
       if (sql.includes('FROM "TransferAttempt"')) return out((w.attempts ?? []).filter((a) => arr.includes(a.id)))
       if (sql.includes('FROM "User"'))
         return out((w.accounts ?? []).filter((a) => arr.includes(a)).map((acct) => ({ acct })))
@@ -416,6 +423,61 @@ describe("gatherPayoutPreflight → evaluatePayoutPreflight (integration)", () =
       await gatherPayoutPreflight({ stripe: null, db: null, keyMode: null, sinceDays: 30 }),
     )
     expect(r.checks.every((c) => c.status === "BLOCKED")).toBe(true)
+  })
+})
+
+describe("held_transfers — legs the job refuses to pay (#33)", () => {
+  const held = (errorCode: string) => ({ orderId: "cmpjs9", role: "SUPPLIER", errorCode, errorMessage: "already paid 4x" })
+
+  it("no held leg → PASS; held legs → WARNING with the order, role and code; unknown → BLOCKED", () => {
+    expect(statusOf(evaluatePayoutPreflight(clean()), "held_transfers")).toBe("PASS")
+    const r = evaluatePayoutPreflight({ ...clean(), heldTransfers: [held("EXISTING_TRANSFERS_SEVERAL")] })
+    expect(r.verdict).toBe("WARNING")
+    const c = r.checks.find((x) => x.id === "held_transfers")!
+    expect(c.status).toBe("WARNING")
+    expect(c.evidence[0]).toContain("cmpjs9 SUPPLIER EXISTING_TRANSFERS_SEVERAL")
+    expect(c.recommendation).toMatch(/Never re-run/)
+    expect(statusOf(evaluatePayoutPreflight({ ...clean(), heldTransfers: null }), "held_transfers")).toBe("BLOCKED")
+    // an input from before this check (field absent) must not read as "nothing held"
+    const { heldTransfers: _omit, ...legacy } = clean()
+    expect(evaluatePayoutPreflight(legacy as PreflightInput).verdict).toBe("BLOCKED")
+  })
+
+  it("the gatherer asks for exactly the held codes and reports what the database returns", async () => {
+    let seen: string[] = []
+    const db: RawQueryable = {
+      async $queryRawUnsafe<T>(sql: string, ...v: unknown[]): Promise<T> {
+        if (sql.includes('"errorCode" = ANY')) {
+          seen = v[0] as string[]
+          expect(sql).toContain(`"status" = 'PENDING'`)
+          return [held("EXISTING_TRANSFER_REVERSED")] as T
+        }
+        return fakeDb({ orders: [] }).$queryRawUnsafe<T>(sql, ...v)
+      },
+    }
+    const input = await gatherPayoutPreflight({ stripe: null, db, keyMode: "test", sinceDays: 30 })
+    expect([...seen].sort()).toEqual([...HELD_TRANSFER_CODES].sort())
+    expect(input.heldTransfers).toEqual([held("EXISTING_TRANSFER_REVERSED")])
+  })
+
+  it("a failing query → BLOCKED with the error, not PASS", async () => {
+    const db: RawQueryable = {
+      async $queryRawUnsafe<T>(sql: string, ...v: unknown[]): Promise<T> {
+        if (sql.includes('"errorCode" = ANY')) throw new Error('relation "TransferAttempt" does not exist')
+        return fakeDb({ orders: [] }).$queryRawUnsafe<T>(sql, ...v)
+      },
+    }
+    const r = evaluatePayoutPreflight(await gatherPayoutPreflight({ stripe: null, db, keyMode: "test", sinceDays: 30 }))
+    const c = r.checks.find((x) => x.id === "held_transfers")!
+    expect(c.status).toBe("BLOCKED")
+    expect(c.evidence.join(" ")).toContain("does not exist")
+  })
+
+  it("stays in sync with the codes process-transfers writes", async () => {
+    const fs = await import("node:fs")
+    const src = fs.readFileSync(new URL("../transfers/process-transfers.ts", import.meta.url), "utf8")
+    const written = [...new Set([...src.matchAll(/"(EXISTING_TRANSFERS?_[A-Z_]+)"/g)].map((m) => m[1]))].sort()
+    expect(written).toEqual([...HELD_TRANSFER_CODES].sort())
   })
 })
 

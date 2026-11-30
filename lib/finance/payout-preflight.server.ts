@@ -2,7 +2,7 @@ import { planDisputeReconciliation, type StripeDisputeLite } from "@/lib/finance
 import { evaluateOrderMoneyInvariants, summarizeMoneyInvariants } from "@/lib/finance/money-invariants"
 import type { MoneyInvariantViolation } from "@/lib/finance/money-invariants"
 import { loadOrderMoneySnapshots, type RawQueryable } from "@/lib/finance/money-invariants.server"
-import type { PreflightInput } from "@/lib/finance/payout-preflight"
+import { HELD_TRANSFER_CODES, type PreflightInput } from "@/lib/finance/payout-preflight"
 import { findStripeTransferDuplicates, type StripeTransferLite } from "@/lib/finance/stripe-transfer-duplicates"
 import { checkEndpointSubscription, type WebhookEndpointLike } from "@/lib/stripe-webhook-required-events"
 
@@ -68,6 +68,7 @@ export async function gatherPayoutPreflight(args: {
     refunds: null,
     disputes: null,
     freshness: null,
+    heldTransfers: null,
     errors: {},
   }
   const errors = input.errors!
@@ -116,12 +117,23 @@ export async function gatherPayoutPreflight(args: {
 
   const db = args.db
   if (!db) {
-    for (const k of ["invariants", "consistency", "refunds", "disputes", "freshness"] as const) {
+    for (const k of ["invariants", "consistency", "refunds", "disputes", "freshness", "heldTransfers"] as const) {
       errors[k] ??= "no database URL"
     }
     return input
   }
   const q = <T>(sql: string, ...values: unknown[]) => db.$queryRawUnsafe<T>(sql, ...values)
+
+  // Held legs (#33): not windowed — a leg held months ago is still unpaid and still undecided.
+  try {
+    input.heldTransfers = await q<Array<{ orderId: string; role: string; errorCode: string; errorMessage: string | null }>>(
+      `SELECT "orderId", "role"::text AS "role", "errorCode", "errorMessage" FROM "TransferAttempt"
+        WHERE "status" = 'PENDING' AND "errorCode" = ANY($1::text[]) ORDER BY "createdAt" ASC LIMIT 500`,
+      [...HELD_TRANSFER_CODES],
+    )
+  } catch (e) {
+    errors.heldTransfers = errText(e)
+  }
 
   try {
     const violations: MoneyInvariantViolation[] = []

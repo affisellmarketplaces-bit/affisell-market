@@ -181,6 +181,17 @@ async function main() {
         r,
       )
     }
+    r = await status(stripe({}), "held_transfers")
+    check("no held leg for this order → not listed", !r.evidence.join(" ").includes(`${P}_o`), r)
+    psql(
+      `INSERT INTO "TransferAttempt"("id","orderId","role","amountCents","destination","status","errorCode","errorMessage") VALUES ('${P}_h','${P}_o','AFFILIATE',500,'acct_${P}_aff','PENDING','EXISTING_TRANSFERS_SEVERAL','already paid 2x')`,
+    )
+    r = await status(stripe({}), "held_transfers")
+    check(
+      "leg held by process-transfers (#33) → WARNING, listed with role and code",
+      r.status === "WARNING" && r.evidence.join(" ").includes(`${P}_o AFFILIATE EXISTING_TRANSFERS_SEVERAL`),
+      r,
+    )
     r = await status(stripe({}), "webhook_freshness")
     check("recent webhook → PASS", r.status === "PASS", r)
     psql(`UPDATE "ProcessedWebhook" SET "createdAt" = now() - interval '5 hours' WHERE "id" = 'evt_${P}'`)

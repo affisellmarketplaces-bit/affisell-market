@@ -20,6 +20,7 @@ export type PreflightCheckId =
   | "stripe_refunds_recorded"
   | "dispute_holds"
   | "webhook_freshness"
+  | "held_transfers"
 
 /** Every check must be present for a PASS: a result missing one (a future refactor, a skipped gatherer) is BLOCKED. */
 export const REQUIRED_PREFLIGHT_CHECKS: readonly PreflightCheckId[] = [
@@ -31,7 +32,18 @@ export const REQUIRED_PREFLIGHT_CHECKS: readonly PreflightCheckId[] = [
   "stripe_refunds_recorded",
   "dispute_holds",
   "webhook_freshness",
+  "held_transfers",
 ]
+
+/**
+ * Codes process-transfers writes when it REFUSES to pay a leg because Stripe already shows money for it (#33): the
+ * attempt stays PENDING forever and only a person can release it. Keep in sync with lib/transfers/process-transfers.ts.
+ */
+export const HELD_TRANSFER_CODES = [
+  "EXISTING_TRANSFERS_SEVERAL",
+  "EXISTING_TRANSFERS_UNLISTED",
+  "EXISTING_TRANSFER_REVERSED",
+] as const
 
 export type PreflightCheck = {
   id: PreflightCheckId
@@ -72,8 +84,13 @@ export type PreflightInput = {
   disputes: { seen: number; decisions: DisputeReconcileDecision[] } | null
   /** Are webhooks still arriving? Latest Stripe charge vs latest processed webhook. */
   freshness: { latestChargeAt: string | null; latestWebhookAt: string | null } | null
+  /** PENDING transfer attempts the job holds on purpose (`HELD_TRANSFER_CODES`): a person must decide each one. */
+  heldTransfers?: Array<{ orderId: string; role: string; errorCode: string; errorMessage: string | null }> | null
   errors?: Partial<
-    Record<"webhooks" | "invariants" | "duplicates" | "consistency" | "refunds" | "disputes" | "freshness", string>
+    Record<
+      "webhooks" | "invariants" | "duplicates" | "consistency" | "refunds" | "disputes" | "freshness" | "heldTransfers",
+      string
+    >
   >
 }
 
@@ -288,6 +305,27 @@ export function evaluatePayoutPreflight(input: PreflightInput, now: Date = new D
       recommendation: late
         ? "Check the endpoint (URL, signing secret, deliveries in the Stripe dashboard) before paying."
         : null,
+    })
+  }
+
+  // 9. Legs the transfer job refuses to pay because Stripe already shows money for them (#33). They pay nothing on
+  // their own, so the cycle may run (WARNING) — but each is a past double payment, a reversed payout or an unprovable
+  // history, and it stays stuck until a person decides. Not knowing (no data) blocks, like every other check.
+  if (!input.heldTransfers) checks.push(notRun("held_transfers", "Held transfer attempts", input.errors?.heldTransfers))
+  else {
+    const held = input.heldTransfers
+    checks.push({
+      id: "held_transfers",
+      status: held.length > 0 ? "WARNING" : "PASS",
+      summary:
+        held.length > 0
+          ? `${held.length} payout leg(s) held: Stripe already shows money for them, a person must decide`
+          : "No payout leg held for an existing Stripe transfer",
+      evidence: held.slice(0, 10).map((h) => `${h.orderId} ${h.role} ${h.errorCode}${h.errorMessage ? ` — ${h.errorMessage}` : ""}`),
+      recommendation:
+        held.length > 0
+          ? "Review each order in Stripe (transfers of its transfer_group): reverse the extra transfer(s) or record the leg as paid. Never re-run the payout to unblock it."
+          : null,
     })
   }
 
