@@ -6,12 +6,12 @@ import {
 import type { HomeProductCard } from "@/lib/home-marketplace-cards"
 import { resolveBuyerCardImageHref } from "@/lib/listing-card-image-shared"
 import {
-  loadHomeBestSellers7dSafe,
-  loadHomeNewArrivalsSafe,
-  loadHomeNewArrivalsCount7dSafe,
-  loadHomeTopRatedSafe,
-  loadHomeTrustedProductsSafe,
-} from "@/lib/public-home-data"
+  loadHomeBestSellers7d,
+  loadHomeNewArrivals,
+  loadHomeNewArrivalsCount7d,
+  loadHomeTopRated,
+  loadHomeTrustedProducts,
+} from "@/lib/home-marketplace-data"
 
 const TILES_PER_CARD = 3
 /** Oversample — skip listings without a displayable thumb so Discover never ships empty tiles. */
@@ -56,13 +56,18 @@ function buildCard(
   return { ...meta, subtitleKey, subtitleValues, images }
 }
 
+/**
+ * THROWS when any query fails (it used to swallow each failure into an empty list, and that degraded set of cards was
+ * then cached for 60 s as if the catalogue were empty). Callers go through `loadBuyerDiscoverCardsCached`
+ * (lib/public-home-cache.ts), which keeps the last good cards for a bounded time and hides the grid otherwise.
+ */
 export async function loadBuyerDiscoverCards(): Promise<BuyerDiscoverCard[]> {
   const [trending, recommended, trusted, newArrivals, newCount7d] = await Promise.all([
-    loadHomeBestSellers7dSafe(FETCH_POOL),
-    loadHomeTopRatedSafe(FETCH_POOL),
-    loadHomeTrustedProductsSafe(FETCH_POOL),
-    loadHomeNewArrivalsSafe(FETCH_POOL),
-    loadHomeNewArrivalsCount7dSafe(),
+    loadHomeBestSellers7d(FETCH_POOL),
+    loadHomeTopRated(FETCH_POOL),
+    loadHomeTrustedProducts(FETCH_POOL),
+    loadHomeNewArrivals(FETCH_POOL),
+    loadHomeNewArrivalsCount7d(),
   ])
 
   const sold7d = trending.reduce((sum, p) => sum + p.soldCount, 0)

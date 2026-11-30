@@ -4691,7 +4691,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Common questions about orders, shipping, and returns at {name}."
+          "body": "Common questions about orders, shipping, and returns at {name}.",
+          "metaDescription": "FAQ for {name}: answers on ordering, delivery times, payment, returns and refunds — before you buy."
         },
         "returns": {
           "title": "Returns & refunds",

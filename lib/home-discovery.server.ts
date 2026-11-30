@@ -1,6 +1,6 @@
 import "server-only"
 
-import { unstable_cache } from "next/cache"
+import { createLastGoodLoader } from "@/lib/cache/last-good"
 
 import {
   listingPrimaryImageUrl,
@@ -157,15 +157,22 @@ async function loadDirectory(locale: AppLocale): Promise<DirectoryGroup[]> {
   })
 }
 
-const loadCached = (locale: AppLocale) =>
-  unstable_cache(
-    async (): Promise<HomeDiscoveryPayload> => {
-      const [collections, directory] = await Promise.all([loadCollections(locale), loadDirectory(locale)])
-      return { collections, directory }
-    },
-    ["home-discovery-v1", locale],
-    { revalidate: 120, tags: ["home", "marketplace-listing-counts"] }
-  )()
+/** Collections and counts, no price: during an outage the last good payload is kept for an hour at most. */
+const discoveryLastGood = createLastGoodLoader<[AppLocale], HomeDiscoveryPayload>({
+  name: "home_discovery",
+  version: "v2",
+  keyParts: (locale) => [locale],
+  revalidateSec: 120,
+  maxStaleSec: 60 * 60,
+  tags: ["home", "marketplace-listing-counts"],
+  load: async (locale) => {
+    const [collections, directory] = await Promise.all([loadCollections(locale), loadDirectory(locale)])
+    return { collections, directory }
+  },
+  fallback: () => EMPTY,
+})
+
+const loadCached = async (locale: AppLocale): Promise<HomeDiscoveryPayload> => (await discoveryLastGood(locale)).value
 
 /** Never throws and never delays the home more than `timeoutMs` — an empty payload simply hides the section. */
 export async function loadHomeDiscoverySafe(locale: AppLocale, timeoutMs = 3000): Promise<HomeDiscoveryPayload> {
