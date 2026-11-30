@@ -118,3 +118,49 @@ export function subscriptionIdOfInvoice(invoice: Stripe.Invoice): string | null 
   const s = parent.subscription_details?.subscription
   return typeof s === "string" ? s : (s?.id ?? null)
 }
+
+/**
+ * Who may SUSPEND for an expired grace (`SUBSCRIPTION_GRACE_SWEEP`, read per request):
+ *   report (DEFAULT) — decide, log and report what would be suspended; never remove a plan for an expired grace.
+ *   apply            — suspend (sweep and webhooks alike). Owner decision required before switching it on.
+ *   off              — the sweep does nothing; webhooks still never suspend for an expired grace.
+ * Anything other than exactly "apply" or "off" is "report" (fail safe: a typo never suspends anyone).
+ * This governs ONLY grace-based suspensions (`grace_expired`, `grace_unknown_start`): an `unpaid` subscription or one
+ * Stripe cancelled (voluntarily, for non-payment, for a dispute) is removed as before.
+ */
+export type GraceEnforcementMode = "apply" | "report" | "off"
+
+export function graceEnforcementMode(raw: string | undefined): GraceEnforcementMode {
+  return raw === "apply" || raw === "off" ? raw : "report"
+}
+
+/** Removals the grace period itself decides — the only ones `report` / `off` hold back. */
+export function isGraceSuspension(reason: EntitlementReason): boolean {
+  return reason === "grace_expired" || reason === "grace_unknown_start"
+}
+
+export type GraceReportRow = {
+  subscriptionId: string
+  reason: EntitlementReason
+  /** Unpaid invoice creation (start of the grace) and end of the grace, ISO; null when undatable. */
+  graceStart: string | null
+  graceEnd: string | null
+  /** Days since the grace started (1 decimal); null when undatable. */
+  ageDays: number | null
+  /** Whether `apply` would suspend it now. */
+  wouldSuspend: boolean
+}
+
+/** Pure report line for one `past_due` subscription — no customer data, only the subscription id and dates. */
+export function graceReportRow(sub: Stripe.Subscription, nowMs: number): GraceReportRow {
+  const ent = entitlementFor(sub, nowMs)
+  const start = graceStartMs(sub)
+  return {
+    subscriptionId: sub.id,
+    reason: ent.reason,
+    graceStart: start === null ? null : new Date(start).toISOString(),
+    graceEnd: start === null ? null : new Date(start + SUBSCRIPTION_GRACE_MS).toISOString(),
+    ageDays: start === null ? null : Math.round(((nowMs - start) / 86_400_000) * 10) / 10,
+    wouldSuspend: !ent.entitled && isGraceSuspension(ent.reason),
+  }
+}

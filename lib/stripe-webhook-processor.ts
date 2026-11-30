@@ -484,9 +484,17 @@ export type SubscriptionStateDeps = {
   listByCustomer?: (customerId: string) => Promise<Stripe.Subscription[]>
   nowMs?: number
   /** Dunning notices (lib/emails/send-subscription-dunning.ts); tests replace it. */
-  notify?: (n: { notice: "suspended"; customerId: string; subscriptionId: string; graceEndsAtMs: number; invoiceUrl: string | null }) => Promise<void>
-  /** Whether the customer currently holds a paid plan (decides the "suspended" notice); tests replace it. */
+  notify?: (n: {
+    notice: "suspended" | "reactivated"
+    customerId: string
+    subscriptionId: string
+    graceEndsAtMs: number
+    invoiceUrl: string | null
+  }) => Promise<void>
+  /** Whether the customer currently holds a paid plan (decides the "suspended" / "reactivated" notices); tests replace it. */
   hasPaidPlan?: (customerId: string) => Promise<boolean>
+  /** Grace suspension switch; default `SUBSCRIPTION_GRACE_SWEEP` (report unless exactly "apply"). */
+  enforcement?: "apply" | "report" | "off"
 }
 
 /** See lib/subscription-state.ts. Exported for tests (`retrieve` / `listByCustomer` replace the Stripe calls). */
@@ -495,7 +503,7 @@ export async function applySubscriptionEventFromCurrentState(
   retrieve?: (id: string) => Promise<Stripe.Subscription>,
   listByCustomer?: (customerId: string) => Promise<Stripe.Subscription[]>,
   deps: Omit<SubscriptionStateDeps, "retrieve" | "listByCustomer"> = {},
-): Promise<"grant_or_refresh" | "remove"> {
+): Promise<"grant_or_refresh" | "remove" | "suspension_held"> {
   const eventSub = event.data.object as Stripe.Subscription
   return applySubscriptionStateById({
     subscriptionId: eventSub.id,
@@ -517,12 +525,13 @@ export async function applySubscriptionStateById(args: {
   eventId?: string
   eventType: string
   deps?: SubscriptionStateDeps
-}): Promise<"grant_or_refresh" | "remove"> {
+}): Promise<"grant_or_refresh" | "remove" | "suspension_held"> {
   const deps = args.deps ?? {}
   const nowMs = deps.nowMs ?? Date.now()
   const { decideSubscriptionTransition, logSubscriptionTransition, readCurrentSubscription, otherEntitlingSubscription } =
     await import("@/lib/subscription-state")
-  const { asEntitledForSync, isNonPaymentRemoval, unpaidInvoiceOf } = await import("@/lib/subscription-grace")
+  const { asEntitledForSync, isNonPaymentRemoval, unpaidInvoiceOf, graceEnforcementMode, isGraceSuspension } =
+    await import("@/lib/subscription-grace")
   const read =
     deps.retrieve ?? ((id: string) => getStripeClient().subscriptions.retrieve(id, { expand: ["latest_invoice"] }))
   const list =
@@ -556,14 +565,56 @@ export async function applySubscriptionStateById(args: {
     "@/lib/stripe-growth"
   )
   const { subscriptionHasProPrice } = await import("@/lib/stripe-pro")
+  const notify = deps.notify ?? notifyDunning
+  const customerOf = (x: Stripe.Subscription) =>
+    typeof x.customer === "string" ? x.customer : (x.customer?.id ?? null)
+
   if (transition === "grant_or_refresh" && current.kind === "current") {
+    // "Reactivated" notice: a renewal invoice is PAID now and the customer held no paid plan just before — i.e. access
+    // comes back after a suspension. Never on a first subscription (billing_reason subscription_create), never on an
+    // ordinary renewal (the plan was held), never twice (once granted, the plan is held). Checked BEFORE the grant.
+    const paidInvoice = current.subscription.latest_invoice
+    const cus = customerOf(current.subscription)
+    const reactivation =
+      cus &&
+      current.entitlement.reason === "active" &&
+      paidInvoice &&
+      typeof paidInvoice !== "string" &&
+      paidInvoice.status === "paid" &&
+      paidInvoice.billing_reason === "subscription_cycle"
+        ? !(await (deps.hasPaidPlan ?? customerHasPaidPlan)(cus).catch(() => true))
+        : false
     // During the grace period the subscription is `past_due`: the plan syncs only grant on active/trialing, so they get
     // a copy marked entitled — the decision was taken from Stripe's real state just above.
     const sub = asEntitledForSync(current.subscription)
     await syncRadarFromSubscription(sub)
     await syncGrowthFromSubscription(sub)
     await syncProFromSubscriptionUpdate(sub)
+    if (reactivation && cus) {
+      await notify({
+        notice: "reactivated",
+        customerId: cus,
+        subscriptionId: current.subscription.id,
+        graceEndsAtMs: nowMs,
+        invoiceUrl: null,
+      }).catch(() => {})
+    }
     return transition
+  }
+
+  // Grace suspensions are held back unless the owner switched SUBSCRIPTION_GRACE_SWEEP to "apply": the plan is left as
+  // it is (kept), and the decision is only logged. `unpaid` / cancelled subscriptions are not affected by this switch.
+  const enforcement = deps.enforcement ?? graceEnforcementMode(process.env.SUBSCRIPTION_GRACE_SWEEP)
+  if (current.kind === "current" && isGraceSuspension(current.entitlement.reason) && enforcement !== "apply") {
+    console.log("[subscription-state]", {
+      eventId: args.eventId ?? null,
+      subscriptionId: args.subscriptionId,
+      result: "suspension_held",
+      reason: current.entitlement.reason,
+      enforcement,
+      graceEndsAt: current.entitlement.graceEndsAtMs ? new Date(current.entitlement.graceEndsAtMs).toISOString() : null,
+    })
+    return "suspension_held"
   }
 
   // Removal uses the freshest copy available (price ids identify which plan to remove). The deactivators match a user
@@ -574,7 +625,7 @@ export async function applySubscriptionStateById(args: {
   // lookup throws (webhook failed, Stripe retries): removing a paid plan on a guess is worse than acting later.
   const sub = current.kind === "current" ? current.subscription : args.eventSub
   if (!sub) return transition
-  const customerId = typeof sub.customer === "string" ? sub.customer : (sub.customer?.id ?? null)
+  const customerId = customerOf(sub)
   const families = [
     { name: "radar", has: subscriptionHasRadarPrice, off: deactivateRadarFromSubscription, on: syncRadarFromSubscription },
     { name: "growth", has: subscriptionHasGrowthPrice, off: deactivateGrowthFromSubscription, on: syncGrowthFromSubscription },
@@ -610,7 +661,6 @@ export async function applySubscriptionStateById(args: {
 
   if (nonPayment && hadPaidPlan && removed && customerId && current.kind === "current") {
     const invoice = unpaidInvoiceOf(current.subscription)
-    const notify = deps.notify ?? notifyDunning
     await notify({
       notice: "suspended",
       customerId,
@@ -631,7 +681,7 @@ async function customerHasPaidPlan(customerId: string): Promise<boolean> {
 }
 
 async function notifyDunning(n: {
-  notice: "grace_started" | "suspended"
+  notice: "grace_started" | "suspended" | "reactivated"
   customerId: string
   subscriptionId: string
   graceEndsAtMs: number

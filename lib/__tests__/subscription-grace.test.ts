@@ -49,6 +49,7 @@ const { entitlementFor, SUBSCRIPTION_GRACE_MS, asEntitledForSync, isNonPaymentRe
   "@/lib/subscription-grace"
 )
 const { runSubscriptionGraceSweep } = await import("@/lib/subscription-grace-sweep.server")
+const { graceEnforcementMode, graceReportRow } = await import("@/lib/subscription-grace")
 const { renderDunningEmail } = await import("@/lib/emails/send-subscription-dunning")
 
 const DAY = 24 * 60 * 60 * 1000
@@ -84,11 +85,11 @@ const notify = vi.fn(async (n: { notice: string; graceEndsAtMs: number; invoiceU
   notices.push(n)
 })
 const hasPaidPlan = vi.fn(async () => plan.held)
-const apply = (nowMs: number, eventType = "grace_sweep") =>
+const apply = (nowMs: number, eventType = "grace_sweep", enforcement: "apply" | "report" | "off" = "apply") =>
   applySubscriptionStateById({
     subscriptionId: "sub_1",
     eventType,
-    deps: { retrieve, listByCustomer: listNone, nowMs, notify: notify as never, hasPaidPlan },
+    deps: { retrieve, listByCustomer: listNone, nowMs, notify: notify as never, hasPaidPlan, enforcement },
   })
 
 beforeEach(() => {
@@ -194,7 +195,7 @@ describe("grace period — lifecycle", () => {
   it("late / out-of-order event: an old 'updated: past_due' after the payment changes nothing", async () => {
     stripeNow = sub("active")
     const stale = { id: "evt_old", type: "customer.subscription.updated", data: { object: sub("past_due") } } as unknown as Stripe.Event
-    expect(await applySubscriptionEventFromCurrentState(stale, retrieve, listNone, { nowMs: T0 + 20 * DAY, notify: notify as never, hasPaidPlan })).toBe(
+    expect(await applySubscriptionEventFromCurrentState(stale, retrieve, listNone, { nowMs: T0 + 20 * DAY, notify: notify as never, hasPaidPlan, enforcement: "apply" })).toBe(
       "grant_or_refresh",
     )
     expect(notices).toEqual([])
@@ -231,7 +232,7 @@ describe("grace period — lifecycle", () => {
     await applySubscriptionStateById({
       subscriptionId: "sub_1",
       eventType: "customer.subscription.deleted",
-      deps: { retrieve, listByCustomer: async () => [other], nowMs: T0 + 8 * DAY, notify: notify as never, hasPaidPlan },
+      deps: { retrieve, listByCustomer: async () => [other], nowMs: T0 + 8 * DAY, notify: notify as never, hasPaidPlan, enforcement: "apply" },
     })
     expect(calls).toContain("pro-sync:active") // sub_2 re-applied, as entitled
     expect(calls).not.toContain("pro-off:canceled")
@@ -273,6 +274,60 @@ describe("invoice.payment_failed → 'grace started' notice", () => {
   })
 })
 
+describe("SUBSCRIPTION_GRACE_SWEEP — report by default: no suspension unless the owner sets exactly 'apply'", () => {
+  it.each([
+    [undefined, "report"],
+    ["", "report"],
+    ["report", "report"],
+    ["APPLY", "report"], // a typo never suspends anyone
+    ["apply ", "report"],
+    ["true", "report"],
+    ["off", "off"],
+    ["apply", "apply"],
+  ])("%j → %s", (raw, mode) => {
+    expect(graceEnforcementMode(raw as string | undefined)).toBe(mode)
+  })
+
+  it.each(["report", "off"] as const)("%s: an expired grace is HELD on the webhook path — plan kept, no notice", async (mode) => {
+    stripeNow = sub("past_due")
+    expect(await apply(T0 + 30 * DAY, "customer.subscription.updated", mode)).toBe("suspension_held")
+    expect(calls.some((c) => c.includes("-off"))).toBe(false)
+    expect(plan.held).toBe(true)
+    expect(notices).toEqual([])
+  })
+
+  it.each(["report", "off"] as const)("%s: an undatable past_due is held too (no suspension by the grace logic)", async (mode) => {
+    stripeNow = sub("past_due", { latest_invoice: "in_1" })
+    expect(await apply(T0, "customer.subscription.updated", mode)).toBe("suspension_held")
+    expect(calls.some((c) => c.includes("-off"))).toBe(false)
+  })
+
+  it("the env variable decides when no mode is injected (unset → report → held)", async () => {
+    const before = process.env.SUBSCRIPTION_GRACE_SWEEP
+    delete process.env.SUBSCRIPTION_GRACE_SWEEP
+    try {
+      stripeNow = sub("past_due")
+      const r = await applySubscriptionStateById({
+        subscriptionId: "sub_1",
+        eventType: "customer.subscription.updated",
+        deps: { retrieve, listByCustomer: listNone, nowMs: T0 + 30 * DAY, notify: notify as never, hasPaidPlan },
+      })
+      expect(r).toBe("suspension_held")
+      expect(calls.some((c) => c.includes("-off"))).toBe(false)
+    } finally {
+      if (before === undefined) delete process.env.SUBSCRIPTION_GRACE_SWEEP
+      else process.env.SUBSCRIPTION_GRACE_SWEEP = before
+    }
+  })
+
+  it("report/off never hold back what is NOT a grace decision: unpaid and Stripe cancellations are removed as before", async () => {
+    stripeNow = sub("unpaid")
+    expect(await apply(T0 + 30 * DAY, "customer.subscription.updated", "report")).toBe("remove")
+    stripeNow = sub("canceled", { cancellation_details: { reason: "cancellation_requested" } })
+    expect(await apply(T0 + 30 * DAY, "customer.subscription.deleted", "off")).toBe("remove")
+  })
+})
+
 describe("grace sweep (/api/cron/subscription-grace)", () => {
   const list = (subs: Stripe.Subscription[]) => () =>
     ({
@@ -282,19 +337,31 @@ describe("grace sweep (/api/cron/subscription-grace)", () => {
     }) as AsyncIterable<Stripe.Subscription>
   const inGrace = sub("past_due", { id: "sub_in" })
   const expired = sub("past_due", { id: "sub_exp", latest_invoice: invoice({ created: (T0 - 10 * DAY) / 1000 }) })
+  const undatable = sub("past_due", { id: "sub_undated", latest_invoice: "in_x" })
+
+  it("report (default): every past_due subscription listed with grace start, end and age — and NOTHING written", async () => {
+    const applyOne = vi.fn(async () => {})
+    const r = await runSubscriptionGraceSweep({ listPastDue: list([inGrace, expired, undatable]), applyOne, nowMs: () => T0 + DAY })
+    expect(r.mode).toBe("report")
+    expect(applyOne).not.toHaveBeenCalled()
+    expect(r).toMatchObject({ seen: 3, inGrace: 1, expired: 2, applied: 0 })
+    expect(r.report).toEqual([
+      { subscriptionId: "sub_in", reason: "grace", graceStart: "2026-12-01T09:00:00.000Z", graceEnd: "2026-12-08T09:00:00.000Z", ageDays: 1, wouldSuspend: false },
+      { subscriptionId: "sub_exp", reason: "grace_expired", graceStart: "2026-11-21T09:00:00.000Z", graceEnd: "2026-11-28T09:00:00.000Z", ageDays: 11, wouldSuspend: true },
+      { subscriptionId: "sub_undated", reason: "grace_unknown_start", graceStart: null, graceEnd: null, ageDays: null, wouldSuspend: true },
+    ])
+  })
+
+  it("report lines carry no customer data (ids and dates only)", () => {
+    const row = graceReportRow(sub("past_due", { customer: "cus_secret", metadata: { email: "a@b.c" } }), T0)
+    expect(JSON.stringify(row)).not.toMatch(/cus_secret|a@b\.c/)
+  })
 
   it("apply: only expired graces are written; subscriptions still in grace are left alone", async () => {
     const applyOne = vi.fn(async () => {})
     const r = await runSubscriptionGraceSweep({ mode: "apply", listPastDue: list([inGrace, expired]), applyOne, nowMs: () => T0 + DAY })
     expect(applyOne.mock.calls).toEqual([["sub_exp"]])
     expect(r).toMatchObject({ seen: 2, applied: 1, failed: 0, truncated: false })
-  })
-
-  it("report: decides and lists, writes nothing", async () => {
-    const applyOne = vi.fn(async () => {})
-    const r = await runSubscriptionGraceSweep({ mode: "report", listPastDue: list([inGrace, expired]), applyOne, nowMs: () => T0 + DAY })
-    expect(applyOne).not.toHaveBeenCalled()
-    expect(r.wouldApply).toEqual([{ subscriptionId: "sub_exp", reason: "grace_expired" }])
   })
 
   it("off: does not even list", async () => {
@@ -314,11 +381,51 @@ describe("grace sweep (/api/cron/subscription-grace)", () => {
     expect(r).toMatchObject({ seen: 3, applied: 2, failed: 1, truncated: true })
   })
 
-  it("the sweep writes through the same decision, under the same lock, and the cron is scheduled and protected", () => {
+  it("the sweep writes only in apply, through the same decision and lock; the cron is scheduled and protected", () => {
     const src = readFileSync("lib/subscription-grace-sweep.server.ts", "utf8")
+    expect(src).toMatch(/if \(mode !== "apply"\) continue/)
     expect(src).toMatch(/await lockSubscription\(tx, subscriptionId\)\s*\n\s*await applySubscriptionStateById\(/)
     expect(readFileSync("app/api/cron/subscription-grace/route.ts", "utf8")).toMatch(/const denied = authorizeCronRequest\(req\)\s*\n\s*if \(denied\) return denied/)
     expect(readFileSync(".github/workflows/scheduled-crons.yml", "utf8")).toContain('"/api/cron/subscription-grace"')
+  })
+})
+
+describe("reactivation after payment — confirmation e-mail", () => {
+  const paid = (o: Record<string, unknown> = {}) =>
+    sub("active", { latest_invoice: invoice({ status: "paid", billing_reason: "subscription_cycle", ...o }) })
+
+  it("paid renewal after a suspension (plan not held) → plan granted + ONE 'reactivated' notice", async () => {
+    plan.held = false
+    stripeNow = paid()
+    await apply(T0 + 9 * DAY, "customer.subscription.updated")
+    await apply(T0 + 9 * DAY, "customer.subscription.updated") // duplicate delivery
+    expect(plan.held).toBe(true)
+    expect(notices.filter((n) => n.notice === "reactivated")).toHaveLength(1)
+  })
+
+  it("ordinary renewal (plan held) → no notice; recovery DURING the grace (plan kept) → no notice", async () => {
+    stripeNow = paid()
+    await apply(T0 + 30 * DAY, "customer.subscription.updated")
+    expect(notices).toEqual([])
+  })
+
+  it("first subscription (billing_reason subscription_create) → never a 'reactivated' notice", async () => {
+    plan.held = false
+    stripeNow = paid({ billing_reason: "subscription_create" })
+    await apply(T0, "customer.subscription.updated")
+    expect(notices).toEqual([])
+  })
+
+  it("plan lookup failure → no notice (never a wrong 'welcome back'), plan still granted", async () => {
+    plan.held = false
+    stripeNow = paid()
+    await applySubscriptionStateById({
+      subscriptionId: "sub_1",
+      eventType: "customer.subscription.updated",
+      deps: { retrieve, listByCustomer: listNone, nowMs: T0, notify: notify as never, hasPaidPlan: async () => Promise.reject(new Error("db")) },
+    })
+    expect(notices).toEqual([])
+    expect(plan.held).toBe(true)
   })
 })
 
@@ -332,5 +439,19 @@ describe("notices — content", () => {
     expect(en.subject).toMatch(/suspended/)
     expect(en.html).not.toContain("evil.example") // never a non-Stripe link
     expect(en.html).not.toMatch(/<a /)
+  })
+
+  it("all three notices exist in French and English, with no unfilled placeholder", () => {
+    for (const notice of ["grace_started", "suspended", "reactivated"] as const) {
+      for (const locale of ["fr", "en"]) {
+        const r = renderDunningEmail({ notice, locale, graceEndsAtMs: T0, invoiceUrl: "https://invoice.stripe.com/i/x" })
+        expect(r.subject.length, `${notice}/${locale}`).toBeGreaterThan(20)
+        expect(r.html).not.toMatch(/undefined|\$\{|\{d\}/)
+      }
+    }
+    const fr = renderDunningEmail({ notice: "reactivated", locale: "fr", graceEndsAtMs: T0, invoiceUrl: null })
+    expect(fr.subject).toMatch(/réactivées/)
+    expect(fr.html).not.toMatch(/<a /) // nothing to pay, no button
+    expect(renderDunningEmail({ notice: "reactivated", locale: "en", graceEndsAtMs: T0, invoiceUrl: null }).subject).toMatch(/active again/)
   })
 })

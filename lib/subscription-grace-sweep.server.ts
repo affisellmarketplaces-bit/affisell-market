@@ -2,30 +2,38 @@ import type Stripe from "stripe"
 
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
+import {
+  graceEnforcementMode,
+  graceReportRow,
+  type GraceEnforcementMode,
+  type GraceReportRow,
+} from "@/lib/subscription-grace"
 
 /**
  * Grace sweep: no Stripe event fires when a 7-day grace period ENDS, so this periodic job (every 30 min through
  * .github/workflows/scheduled-crons.yml → /api/cron/subscription-grace) lists the subscriptions that are `past_due` at
- * Stripe and re-applies each one through the same decision as the webhooks (`applySubscriptionStateById`), under the
- * same per-subscription lock: an expired grace suspends the paid plan (and sends the notice once); a subscription
- * paid in the meantime is simply re-granted. Idempotent: running it twice changes nothing more.
+ * Stripe and reports their grace dates.
  *
- * `SUBSCRIPTION_GRACE_SWEEP` = apply (default) | report (decide and log, write nothing) | off.
+ * `SUBSCRIPTION_GRACE_SWEEP` (lib/subscription-grace.ts `graceEnforcementMode`):
+ *   report (DEFAULT) — report every past_due subscription (grace start / end, age, would-suspend); writes NOTHING.
+ *   apply            — additionally re-applies each expired one through the webhooks' decision
+ *                      (`applySubscriptionStateById`, under the same per-subscription lock): suspension + notice once.
+ *   off              — does nothing.
  * Bounded: at most `maxSubscriptions` (200) per run and a 50 s budget; the rest waits for the next run.
  */
-export type GraceSweepMode = "apply" | "report" | "off"
-
-export function graceSweepMode(raw: string | undefined): GraceSweepMode {
-  return raw === "off" || raw === "report" ? raw : "apply"
-}
+export type GraceSweepMode = GraceEnforcementMode
+export const graceSweepMode = graceEnforcementMode
 
 export type GraceSweepResult = {
   mode: GraceSweepMode
   seen: number
+  inGrace: number
+  expired: number
   applied: number
-  wouldApply: Array<{ subscriptionId: string; reason: string }>
   failed: number
   truncated: boolean
+  /** One line per past_due subscription seen (ids and dates only — no customer data). */
+  report: GraceReportRow[]
 }
 
 export async function runSubscriptionGraceSweep(
@@ -33,25 +41,35 @@ export async function runSubscriptionGraceSweep(
     mode?: GraceSweepMode
     listPastDue?: () => AsyncIterable<Stripe.Subscription>
     applyOne?: (subscriptionId: string) => Promise<void>
-    decide?: (sub: Stripe.Subscription) => { entitled: boolean; reason: string }
     maxSubscriptions?: number
     budgetMs?: number
     nowMs?: () => number
   } = {},
 ): Promise<GraceSweepResult> {
   const mode = deps.mode ?? graceSweepMode(process.env.SUBSCRIPTION_GRACE_SWEEP)
-  const result: GraceSweepResult = { mode, seen: 0, applied: 0, wouldApply: [], failed: 0, truncated: false }
+  const result: GraceSweepResult = {
+    mode,
+    seen: 0,
+    inGrace: 0,
+    expired: 0,
+    applied: 0,
+    failed: 0,
+    truncated: false,
+    report: [],
+  }
   if (mode === "off") return result
   const now = deps.nowMs ?? Date.now
   const started = now()
   const max = deps.maxSubscriptions ?? 200
   const budget = deps.budgetMs ?? 50_000
-  const { entitlementFor } = await import("@/lib/subscription-grace")
-  const decide = deps.decide ?? ((s: Stripe.Subscription) => entitlementFor(s, now()))
   const list =
     deps.listPastDue ??
     (() =>
-      getStripeClient().subscriptions.list({ status: "past_due", limit: 100, expand: ["data.latest_invoice"] }) as unknown as AsyncIterable<Stripe.Subscription>)
+      getStripeClient().subscriptions.list({
+        status: "past_due",
+        limit: 100,
+        expand: ["data.latest_invoice"],
+      }) as unknown as AsyncIterable<Stripe.Subscription>)
   const applyOne =
     deps.applyOne ??
     (async (subscriptionId: string) => {
@@ -60,7 +78,7 @@ export async function runSubscriptionGraceSweep(
       await prisma.$transaction(
         async (tx) => {
           await lockSubscription(tx, subscriptionId)
-          await applySubscriptionStateById({ subscriptionId, eventType: "grace_sweep" })
+          await applySubscriptionStateById({ subscriptionId, eventType: "grace_sweep", deps: { enforcement: "apply" } })
         },
         { timeout: 25_000 },
       )
@@ -72,13 +90,14 @@ export async function runSubscriptionGraceSweep(
       break
     }
     result.seen++
-    const d = decide(sub)
-    // In grace and still entitled: nothing to change (the plan was kept). Only an expired grace needs a write.
-    if (d.entitled) continue
-    if (mode === "report") {
-      result.wouldApply.push({ subscriptionId: sub.id, reason: d.reason })
+    const row = graceReportRow(sub, now())
+    result.report.push(row)
+    if (!row.wouldSuspend) {
+      result.inGrace++
       continue
     }
+    result.expired++
+    if (mode !== "apply") continue // report: decided and listed, nothing written
     try {
       await applyOne(sub.id)
       result.applied++
@@ -87,6 +106,6 @@ export async function runSubscriptionGraceSweep(
       console.error("[subscription-grace]", { subscriptionId: sub.id, error: e instanceof Error ? e.name : "unknown" })
     }
   }
-  console.log("[subscription-grace]", { ...result, wouldApply: result.wouldApply.length })
+  console.log("[subscription-grace]", { ...result, report: undefined })
   return result
 }

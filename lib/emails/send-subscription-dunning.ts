@@ -5,12 +5,13 @@ import { readResendDeliveryConfig, sendResendEmail } from "@/lib/emails/resend-d
  *  - "grace_started": the renewal payment failed; access is KEPT until {date}; pay the invoice (Stripe's hosted page,
  *    which also lets the customer change card) — Stripe keeps retrying on its own schedule meanwhile.
  *  - "suspended": the grace ended unpaid; paid features are suspended and come back automatically once paid.
+ *  - "reactivated": the invoice was paid after a suspension; paid features are active again (no link, no date).
  *
  * Never throws (a mail failure must not fail the webhook: Stripe would redeliver and the plan logic is idempotent, but
  * the customer would get the notice twice). French by default, English otherwise. Only the recipient, the end date and
  * Stripe's hosted invoice URL go into the message — no amount computed here, no card detail.
  */
-export type DunningNotice = "grace_started" | "suspended"
+export type DunningNotice = "grace_started" | "suspended" | "reactivated"
 
 type Copy = { subject: string; title: string; body: (date: string) => string; cta: string; footer: string }
 
@@ -32,6 +33,14 @@ const COPY: Record<"fr" | "en", Record<DunningNotice, Copy>> = {
       cta: "Régler et réactiver",
       footer: "Une question ? Répondez simplement à cet e-mail.",
     },
+    reactivated: {
+      subject: "Paiement reçu — vos fonctionnalités Affisell sont réactivées",
+      title: "Merci, votre abonnement est réactivé",
+      body: () =>
+        "Nous avons bien reçu votre paiement. Vos fonctionnalités payantes sont de nouveau actives, sans aucune action de votre part.",
+      cta: "",
+      footer: "Une question ? Répondez simplement à cet e-mail.",
+    },
   },
   en: {
     grace_started: {
@@ -48,6 +57,13 @@ const COPY: Record<"fr" | "en", Record<DunningNotice, Copy>> = {
       body: (d) =>
         `The grace period ended on ${d} without payment. Your account and data are untouched: your paid features come back automatically as soon as the invoice is paid.`,
       cta: "Pay and reactivate",
+      footer: "Any question? Just reply to this email.",
+    },
+    reactivated: {
+      subject: "Payment received — your Affisell features are active again",
+      title: "Thank you, your subscription is active again",
+      body: () => "We have received your payment. Your paid features are active again — nothing else to do on your side.",
+      cta: "",
       footer: "Any question? Just reply to this email.",
     },
   },
@@ -72,7 +88,7 @@ export function renderDunningEmail(args: {
     timeZone: "Europe/Paris",
   }).format(new Date(args.graceEndsAtMs))
   const url = args.invoiceUrl && /^https:\/\/([a-z0-9-]+\.)*stripe\.com\//i.test(args.invoiceUrl) ? args.invoiceUrl : null
-  const button = url
+  const button = url && c.cta
     ? `<p style="margin:24px 0"><a href="${esc(url)}" style="background:#7c3aed;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:600">${esc(c.cta)}</a></p>`
     : ""
   const html = `<!doctype html><html><body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#18181b;max-width:560px;margin:0 auto;padding:24px"><h1 style="font-size:20px">${esc(c.title)}</h1><p style="line-height:1.6">${esc(c.body(date))}</p>${button}<p style="color:#71717a;font-size:13px">${esc(c.footer)}</p></body></html>`

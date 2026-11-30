@@ -7,7 +7,7 @@ export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
 
-/** Ends expired 7-day grace periods (lib/subscription-grace-sweep.server.ts). CRON_SECRET required. No personal data out. */
+/** 7-day grace report (default) or enforcement (`SUBSCRIPTION_GRACE_SWEEP=apply` only) — lib/subscription-grace-sweep.server.ts. CRON_SECRET required. Ids and dates only, no personal data. */
 export async function GET(req: NextRequest) {
   const denied = authorizeCronRequest(req)
   if (denied) return denied
