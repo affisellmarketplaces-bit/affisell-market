@@ -3,6 +3,7 @@ import { getTranslations } from "next-intl/server"
 
 import { StorefrontStaticPageView } from "@/components/storefront/storefront-static-page-view"
 import { resolveStoreStaticPage } from "@/lib/storefront-static-page-route"
+import { pickMetaDescription } from "@/lib/seo-meta-description"
 
 export const revalidate = 60
 
@@ -17,7 +18,7 @@ export async function generateMetadata({
   const title = page.title?.trim() || t("defaults.faq.title", { name: store.name })
   return {
     title: `${title} · ${store.name}`,
-    description: t("defaults.faq.metaDescription", { name: store.name }),
+    description: pickMetaDescription(t("defaults.faq.metaDescription", { name: store.name })),
     robots: { index: true, follow: true },
   }
 }
