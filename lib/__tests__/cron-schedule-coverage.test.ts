@@ -37,6 +37,7 @@ const MONEY_CRONS = [
   "/api/cron/reconcile-checkout-orders",
   "/api/cron/reconcile",
   "/api/cron/stripe-health",
+  "/api/cron/reconcile-disputes",
   "/api/cron/enforce-supplier-ship-sla",
   "/api/cron/replay-failed-stripe-webhooks",
 ]

@@ -29,7 +29,8 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/stripe", () => ({
   getStripeClient: () => ({
     paymentIntents: { retrieve: async () => ({ status: "succeeded", latest_charge: "ch_1" }) },
-    transfers: { create: (...a: unknown[]) => transfersCreate(...a) },
+    // Lightning first asks Stripe what already exists for the order: nothing in these cases.
+    transfers: { create: (...a: unknown[]) => transfersCreate(...a), list: async () => ({ data: [] }) },
   }),
 }))
 vi.mock("@/lib/stripe-marketplace-commission-split", () => ({ assertTransfersActive: async () => {} }))

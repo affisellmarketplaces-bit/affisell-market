@@ -167,7 +167,8 @@ jobs:
         run: |
           bash scripts/ci/run-crons.sh strict \
             "/api/cron/reconcile" \
-            "/api/cron/stripe-health"
+            "/api/cron/stripe-health" \
+            "/api/cron/reconcile-disputes"
       - name: Alert on failure
         if: failure()
         env:
