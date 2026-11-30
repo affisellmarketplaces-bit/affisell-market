@@ -4858,7 +4858,11 @@
       "freeShipping": "Consegna gratuita",
       "warrantyYears": "{count, plural, one {# anno di garanzia} other {# anni di garanzia}}",
       "warrantyMonths": "{count, plural, one {# mese di garanzia} other {# mesi di garanzia}}",
-      "klarnaTitle": "Paga in {count} rate da {amount} con Klarna"
+      "klarnaTitle": "Paga in {count} rate da {amount} con Klarna",
+      "video": "Video",
+      "videoTitle": "Video fornito dal venditore",
+      "videoAi": "Video IA",
+      "videoAiTitle": "Video generato dall'IA a partire dalle foto del prodotto: un'illustrazione, non una ripresa reale"
     },
     "merchantHeader": {
       "aria": "Navigazione boutique del rivenditore",

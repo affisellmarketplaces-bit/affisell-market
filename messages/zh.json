@@ -4858,7 +4858,11 @@
       "freeShipping": "免运费",
       "warrantyYears": "{count}年质保",
       "warrantyMonths": "{count}个月质保",
-      "klarnaTitle": "使用 Klarna 分 {count} 期支付，每期 {amount}"
+      "klarnaTitle": "使用 Klarna 分 {count} 期支付，每期 {amount}",
+      "video": "视频",
+      "videoTitle": "卖家提供的视频",
+      "videoAi": "AI 视频",
+      "videoAiTitle": "根据商品照片由 AI 生成的视频——仅为示意，并非实拍"
     },
     "merchantHeader": {
       "aria": "分销商精品店导航",

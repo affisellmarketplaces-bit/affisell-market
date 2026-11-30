@@ -4858,7 +4858,11 @@
       "freeShipping": "Gratis levering",
       "warrantyYears": "{count, plural, one {# jaar garantie} other {# jaar garantie}}",
       "warrantyMonths": "{count, plural, one {# maand garantie} other {# maanden garantie}}",
-      "klarnaTitle": "Betaal in {count} termijnen van {amount} met Klarna"
+      "klarnaTitle": "Betaal in {count} termijnen van {amount} met Klarna",
+      "video": "Video",
+      "videoTitle": "Video aangeleverd door de verkoper",
+      "videoAi": "AI-video",
+      "videoAiTitle": "Met AI gegenereerde video op basis van de productfoto's – een illustratie, geen echte opname"
     },
     "merchantHeader": {
       "aria": "Reseller-boutique navigatie",
