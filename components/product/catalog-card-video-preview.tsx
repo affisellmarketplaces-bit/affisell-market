@@ -299,9 +299,11 @@ export function CatalogCardVideoChip({ source }: { source: CatalogCardVideo["sou
       title={isAi ? t("videoAiTitle") : t("videoTitle")}
       className={cn(
         "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-semibold sm:px-2 sm:text-[10px]",
+        // Brand tokens (`app/globals.css`): `--ai` marks AI-made media everywhere in Affisell; `--brand` the seller's own.
+        // Text colours chosen for WCAG AA on the muted fills (raw #06b6d4 on --ai-muted is only ~2.3:1).
         isAi
-          ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-          : "bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-100"
+          ? "border border-ai/40 bg-ai-muted text-cyan-900 dark:border-ai/50 dark:bg-ai/15 dark:text-cyan-100"
+          : "border border-brand/20 bg-brand-muted text-brand dark:border-brand-light/30 dark:bg-brand/20 dark:text-brand-light"
       )}
     >
       <svg viewBox="0 0 10 10" className="size-2" aria-hidden>
