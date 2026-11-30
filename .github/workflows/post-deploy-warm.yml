@@ -3,7 +3,7 @@ name: Post-deploy database warm-up
 # Vercel reports each deployment to GitHub; when a PRODUCTION deployment succeeds, wake the database and prime the home
 # page before most visitors arrive (2026-11-30, 17:57: the first request of a fresh deployment found Neon unreachable).
 #
-# Read-only by construction: GET /api/health/warm runs `SELECT 1` only (lib/db-warmup.ts), and the page requests are
+# Read-only by construction: GET /api/cron/warm-db runs `SELECT 1` only (lib/db-warmup.ts), and the page requests are
 # plain anonymous GETs. This job can never block or roll back a deployment: it runs after the deployment is live, every
 # step tolerates failure, and the job itself is `continue-on-error`.
 on:
@@ -33,13 +33,20 @@ jobs:
             exit 0
           fi
           BASE="${VERCEL_APP_URL%/}"
-          # The route already retries 4× inside ≈ 27 s; the outer loop only covers a cold function or a network blip.
+          # /api/cron/* is exempt from the bot shield (a curl UA on /api/health/warm got 403 on 2026-11-30) and the route
+          # checks CRON_SECRET itself. It already retries 4× inside ≈ 27 s; this loop only covers a cold function or a blip.
+          # A 401/403 will not fix itself: stop at once instead of retrying.
           for i in 1 2 3; do
             code=$(curl -sS -o warm.json -w '%{http_code}' --max-time 40 \
-              -H "Authorization: Bearer ${CRON_SECRET}" "${BASE}/api/health/warm" || echo "000")
+              -H "Authorization: Bearer ${CRON_SECRET}" "${BASE}/api/cron/warm-db" || echo "000")
             echo "attempt $i → HTTP $code $(head -c 600 warm.json 2>/dev/null)"
             if [ "$code" = "200" ]; then
               echo "### Database warm-up: OK (attempt $i)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+              echo "::warning::Warm-up refused (HTTP $code): check the CRON_SECRET secret and the route's shield exemption"
+              echo "### Database warm-up: REFUSED HTTP $code (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep $((i * 5))
