@@ -3,6 +3,7 @@ import "server-only"
 import { forceRefreshAndPersistAliExpressTokens, isTransientAliExpressFailure } from "@/lib/aliexpress-oauth"
 import { AliExpressApiError } from "@/lib/aliexpress-open-api"
 import { alertAdminsAliExpressSession } from "@/lib/aliexpress-session-alert.server"
+import { isRevokedAliExpressRefresh, storedRefreshIsExpired } from "@/lib/aliexpress-session-health"
 import { loadAliExpressTokenState } from "@/lib/aliexpress-token-store"
 
 /**
@@ -17,7 +18,20 @@ const FRESH_ACCESS_WINDOW_MS = 21 * 60 * 60 * 1000
 /**
  * Shared by every refresh trigger (GitHub Actions every 3h, Vercel cron, manual): refresh, verify it was
  * persisted, and alert BEFORE the session dies. Idempotent — redundant triggers are safe and cheap.
+ *
+ * A DEAD session (stored refresh expiry past, or AliExpress rejecting the refresh token as invalid/expired) is answered
+ * `reconnect_required` with HTTP 200 — nothing a retry can fix, so no 5x curl retry and no failed-job e-mail — and ONE
+ * admin alert per week (lib/aliexpress-session-health.ts). Nothing is written to the credential; the first run after a
+ * reconnection refreshes normally. `?force=1` always calls AliExpress.
  */
+function reconnectRequired(label: string, reason: "refresh_expired" | "refresh_rejected", detail: Record<string, unknown>) {
+  console.warn(label, { result: "reconnect_required", reason, ...detail })
+  return {
+    status: 200,
+    body: { ok: false, reconnect_required: true, reason, reconnect_path: "/api/aliexpress/oauth/start", ...detail },
+  }
+}
+
 export async function runAliExpressRefreshJob(
   label: string,
   opts?: { force?: boolean }
@@ -25,6 +39,11 @@ export async function runAliExpressRefreshJob(
   try {
     if (!opts?.force) {
       const state = await loadAliExpressTokenState()
+      if (state.status === "ok" && storedRefreshIsExpired(state.tokens.refreshExpiresAt, Date.now())) {
+        const refreshExpiredAt = state.tokens.refreshExpiresAt?.toISOString() ?? null
+        await alertAdminsAliExpressSession("reconnect_required", `jeton expiré le ${refreshExpiredAt?.slice(0, 10)}`)
+        return reconnectRequired(label, "refresh_expired", { refresh_expired_at: refreshExpiredAt })
+      }
       if (
         state.status === "ok" &&
         state.tokens.accessExpiresAt &&
@@ -68,6 +87,10 @@ export async function runAliExpressRefreshJob(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    if (!isTransientAliExpressFailure(err) && isRevokedAliExpressRefresh(err)) {
+      await alertAdminsAliExpressSession("reconnect_required", message)
+      return reconnectRequired(label, "refresh_rejected", { error: message.slice(0, 200) })
+    }
     console.error(label, { result: "error", message })
     // A blip (network, DB) is retried by the next run; only a genuinely rejected session needs a human.
     if (!isTransientAliExpressFailure(err)) await alertAdminsAliExpressSession("refresh_failed", message)
