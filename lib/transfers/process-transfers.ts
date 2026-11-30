@@ -4,10 +4,23 @@ import Stripe from "stripe"
 import {
   checkTransferBudget,
   moneyGuardMode,
+  orderChargedTotalCents,
   orderTransferCeilingCents,
   PAYOUT_EXCEEDS_LINE_ERROR,
 } from "@/lib/money/split-guard"
 import { evaluateTransferReleaseForRole } from "@/lib/order-transfer-gating"
+import { hasOpenDisputeHold } from "@/lib/orders/dispute-hold.server"
+import { verifyReleaseWithStripe } from "@/lib/transfers/stripe-release-check.server"
+import {
+  isOrderClosedForPayout,
+  isOrderPayoutHeldForDispute,
+  settlementAfterTransfersSucceeded,
+} from "@/lib/orders/payment-state"
+import {
+  findExistingTransfers,
+  payableAfterRefunds,
+  type ExistingTransfer,
+} from "@/lib/transfers/payable-after-refunds"
 import {
   marketplaceRoleAlreadySettled,
   recordStripePayoutSettlement,
@@ -21,6 +34,8 @@ import { getStripeClient } from "@/lib/stripe"
 import * as Sentry from "@sentry/nextjs"
 
 const MAX_ATTEMPTS = 3
+/** A run owns an attempt for this long (far above the Stripe client's own timeouts); a crashed run's lease expires. */
+export const TRANSFER_LEASE_MS = 5 * 60 * 1000
 
 export type ProcessTransfersResult = {
   processed: number
@@ -76,7 +91,8 @@ async function applyOrderSettlement(orderId: string) {
     }
   }
   if (splitStatus === "SUCCESS") {
-    data.paymentSettlementStatus = "SETTLED"
+    // Never overwrite a refund state with SETTLED (a charge refunded after the payouts left is owned by the clawback pipeline).
+    data.paymentSettlementStatus = settlementAfterTransfersSucceeded(order.paymentSettlementStatus)
     if (order.payoutStatus === "PENDING") {
       data.payoutStatus = "PAID"
     }
@@ -119,6 +135,54 @@ async function notifyTerminalFailure(args: {
   })
 }
 
+/** Never throws: a failure here is alerted and left to the reconciliation, the transfer itself already happened. */
+async function clawBackRefundsDuringTransfer(orderId: string, role: string, seenRefundIds: ReadonlySet<string>) {
+  try {
+    const after = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        status: true,
+        paymentSettlementStatus: true,
+        totalCents: true,
+        subtotalCents: true,
+        sellingPriceCents: true,
+        taxCents: true,
+        stripeRefunds: { select: { stripeRefundId: true, amountCents: true } },
+      },
+    })
+    const late = (after?.stripeRefunds ?? []).filter((r) => !seenRefundIds.has(r.stripeRefundId))
+    if (!after || late.length === 0) return
+    logStripeWebhookError({
+      level: "error",
+      metric: "refund_during_transfer",
+      orderId,
+      role,
+      amount: late.reduce((n, r) => n + r.amountCents, 0),
+    })
+    const { clawbackOrderPayoutsOnPartialRefund, clawbackOrderPayoutsOnRefund } = await import("@/lib/order-payout")
+    if (isOrderClosedForPayout(after)) {
+      await clawbackOrderPayoutsOnRefund(orderId)
+      return
+    }
+    const total = orderChargedTotalCents(after)
+    for (const r of late) {
+      await clawbackOrderPayoutsOnPartialRefund(orderId, {
+        stripeRefundId: r.stripeRefundId,
+        refundAmountCents: r.amountCents,
+        orderTotalCents: total,
+      })
+    }
+  } catch (err) {
+    logStripeWebhookError({
+      level: "error",
+      metric: "refund_during_transfer_clawback_failed",
+      orderId,
+      role,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
 async function processOneAttempt(
   attemptId: string
 ): Promise<"success" | "failed" | "skipped" | "held"> {
@@ -150,6 +214,47 @@ async function processOneAttempt(
       reason: "already_paid_via_lightning",
     })
     return "skipped"
+  }
+
+  // Lightning holds the order (in flight, or kept PROCESSING because a transfer's outcome is unknown): never pay
+  // alongside it — the attempt stays PENDING, no counter consumed (A3 hotfix, 2026-11-25).
+  if (attempt.order.payoutStatus === "PROCESSING") {
+    console.log("[transfer-gating]", {
+      orderId: attempt.orderId,
+      role: attempt.role,
+      reason: "lightning_processing",
+    })
+    return "skipped"
+  }
+
+  // A refunded / cancelled order must not release a transfer: cancel the pending attempt instead of paying out of a
+  // charge that went back to the buyer (finalisation master doc, D1/D3).
+  if (isOrderClosedForPayout(attempt.order)) {
+    console.log("[transfer-gating]", {
+      orderId: attempt.orderId,
+      role: attempt.role,
+      reason: "order_closed",
+      status: attempt.order.status,
+      settlementStatus: attempt.order.paymentSettlementStatus,
+    })
+    await prisma.$transaction(async (tx) => {
+      await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
+    })
+    return "skipped"
+  }
+
+  // A dispute (chargeback) is open on the charge: the buyer's bank already pulled the money from the platform balance, so
+  // nothing may be released until it is decided. The attempt stays PENDING (not cancelled, attempts not consumed): it is
+  // released after a won dispute and superseded as ORDER_CLOSED after a lost one (finalisation master doc, D7). The ledger
+  // is asked, not only `Order.status`: another writer can overwrite "disputed" with "shipped" while the dispute is open.
+  if (isOrderPayoutHeldForDispute(attempt.order, await hasOpenDisputeHold(attempt.orderId))) {
+    console.log("[transfer-gating]", {
+      orderId: attempt.orderId,
+      role: attempt.role,
+      reason: "dispute_open",
+      status: attempt.order.status,
+    })
+    return "held"
   }
 
   const beneficiaryRole = attempt.role as "SUPPLIER" | "AFFILIATE"
@@ -186,6 +291,25 @@ async function processOneAttempt(
       reason: gate.reason,
     })
     return "held"
+  }
+
+  // ── Claim the attempt (one run at a time) ────────────────────────────────────────────────────────────────────
+  // The cron and the webhook-triggered release can run the same attempt at once. Both would call Stripe (the shared
+  // idempotency key prevents a second transfer only if both requests are IDENTICAL), and the loser's error path could
+  // overwrite a SUCCESS. A conditional update takes a short lease on the row: only the run whose update matches goes on.
+  // Attempts are not consumed (a held attempt must stay retryable); the lease expires by itself.
+  const leaseNow = new Date()
+  const claimed = await prisma.transferAttempt.updateMany({
+    where: {
+      id: attempt.id,
+      status: "PENDING",
+      OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lt: new Date(leaseNow.getTime() - TRANSFER_LEASE_MS) } }],
+    },
+    data: { lastAttemptAt: leaseNow },
+  })
+  if (claimed.count !== 1) {
+    console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "claimed_by_another_run" })
+    return "skipped"
   }
 
   const stripe = getStripeClient()
@@ -260,21 +384,196 @@ async function processOneAttempt(
       }
     }
 
-    const sourceTransaction = attempt.order.stripeChargeId ?? undefined
-    const transfer = await stripe.transfers.create(
-      {
-        amount: attempt.amountCents,
-        currency: "eur",
-        destination: attempt.destination,
-        transfer_group: attempt.orderId,
-        ...(sourceTransaction ? { source_transaction: sourceTransaction } : {}),
-        metadata: {
+    // ── Last read before money leaves ──────────────────────────────────────────────────────────────────────────
+    // The attempt and its order were read at the start of this run, BEFORE the Stripe account call: a refund, a
+    // cancellation or a Lightning payout may have landed since. Re-read the order and its refunds now, as late as
+    // possible, and pay only what is still owed.
+    const fresh = await prisma.order.findUnique({
+      where: { id: attempt.orderId },
+      select: {
+        status: true,
+        paymentSettlementStatus: true,
+        payoutStatus: true,
+        totalCents: true,
+        subtotalCents: true,
+        sellingPriceCents: true,
+        taxCents: true,
+        currency: true,
+        stripeChargeId: true,
+        stripePaymentIntentId: true,
+        stripeSessionId: true,
+        stripeRefunds: { select: { stripeRefundId: true, amountCents: true } },
+      },
+    })
+    if (!fresh) return "held"
+    if (fresh.payoutStatus === "PAID" || fresh.payoutStatus === "PROCESSING") {
+      console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "lightning_at_release" })
+      return "skipped"
+    }
+    if (isOrderClosedForPayout(fresh)) {
+      console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "order_closed_at_release" })
+      await prisma.$transaction(async (tx) => {
+        await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
+      })
+      return "skipped"
+    }
+    // A dispute opened since the attempt was loaded (D7): held, attempt kept PENDING.
+    if (isOrderPayoutHeldForDispute(fresh, await hasOpenDisputeHold(attempt.orderId))) {
+      console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "dispute_open_at_release" })
+      return "held"
+    }
+
+    // ── Stripe itself must agree with our rows (a refund whose webhook never arrived, a dispute we did not record) ──
+    const stripeCheck = await verifyReleaseWithStripe(
+      stripe,
+      { id: attempt.orderId, ...fresh },
+      fresh.stripeRefunds,
+    )
+    if (!stripeCheck.ok) {
+      logStripeWebhookError({
+        level: "error",
+        metric: "transfer_held_stripe_check",
+        orderId: attempt.orderId,
+        role: attempt.role,
+        reason: stripeCheck.reason,
+        detail: stripeCheck.detail,
+      })
+      // Explainable trace on the attempt itself; it stays PENDING and its attempts are not consumed.
+      await prisma.transferAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          errorCode: `STRIPE_CHECK_${stripeCheck.reason.toUpperCase()}`,
+          errorMessage: stripeCheck.detail.slice(0, 500),
+        },
+      })
+      return "held"
+    }
+
+    const refundsAtRelease = fresh.stripeRefunds
+    const { payableCents, refundShareCents } = payableAfterRefunds({
+      scheduledCents: attempt.amountCents,
+      refundCents: refundsAtRelease.map((r) => r.amountCents),
+      orderChargedTotalCents: orderChargedTotalCents(fresh),
+    })
+    if (payableCents < 1) {
+      await prisma.$transaction(async (tx) => {
+        await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "REFUNDED_SHARE")
+      })
+      return "skipped"
+    }
+
+    // ── A transfer this attempt already created? (crash between the Stripe call and its record) ────────────────
+    // The idempotency key protects a replay for ~24 h only; after that a second call would pay twice. Stripe's list
+    // is searched first; if the search itself fails, nothing is created (held, retried on the next run).
+    let existing: ExistingTransfer | null
+    let several: ExistingTransfer[] = []
+    let unlisted = false
+    try {
+      const page = await stripe.transfers.list({ transfer_group: attempt.orderId, limit: 100 })
+      const found = findExistingTransfers(page.data, { role: attempt.role, destination: attempt.destination })
+      existing = found.length === 1 ? found[0]! : null
+      if (found.length > 1) several = found
+      // More than 100 transfers in one order's group: the search is not exhaustive, so "none found" proves nothing.
+      unlisted = Boolean((page as { has_more?: boolean }).has_more) && found.length === 0
+    } catch (searchErr) {
+      logStripeWebhookError({
+        level: "error",
+        metric: "transfer_search_failed",
+        orderId: attempt.orderId,
+        role: attempt.role,
+        error: searchErr instanceof Error ? searchErr.message : String(searchErr),
+      })
+      return "held"
+    }
+    const reversedOnly = Boolean(existing?.reversed)
+    if (several.length > 0 || unlisted || reversedOnly) {
+      // This beneficiary was ALREADY paid more than once for this order (a past double payment, possibly from another
+      // rail or a legacy path), or Stripe's list is incomplete. Never adopt one at random, never pay again: a person
+      // decides. The attempt stays PENDING with an explainable trace; its attempts are not consumed.
+      // reversedOnly: this leg WAS paid, then the transfer was fully reversed — paying again or calling it paid are both
+      // decisions about money that left and came back; a person makes them.
+      const code =
+        several.length > 0
+          ? "EXISTING_TRANSFERS_SEVERAL"
+          : reversedOnly
+            ? "EXISTING_TRANSFER_REVERSED"
+            : "EXISTING_TRANSFERS_UNLISTED"
+      logStripeWebhookError({
+        level: "error",
+        metric: "transfer_held_existing_transfers",
+        orderId: attempt.orderId,
+        role: attempt.role,
+        reason: code,
+        transferIds: several.map((t) => t.id).join(","),
+      })
+      await prisma.transferAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          errorCode: code,
+          errorMessage: several.length
+            ? `already paid ${several.length}x: ${several.map((t) => `${t.id}=${t.amount}`).join(", ")}`.slice(0, 500)
+            : reversedOnly
+              ? `paid by ${existing!.id} then fully reversed`
+              : "transfer group has more than 100 transfers; existing payment not provable",
+        },
+      })
+      return "held"
+    }
+    if (existing && existing.amount > payableCents) {
+      // Money already left above what is owed now (a refund landed after the lost call): record the truth, alert.
+      logStripeWebhookError({
+        level: "error",
+        metric: "adopted_transfer_exceeds_payable",
+        orderId: attempt.orderId,
+        role: attempt.role,
+        amount: existing.amount,
+        excessCents: existing.amount - payableCents,
+      })
+    }
+
+    // ── Still ours? (fencing) ────────────────────────────────────────────────────────────────────────────────────
+    // Each Stripe call above may take up to ~240 s (SDK defaults: 80 s timeout, 2 network retries), so a run can outlive
+    // its 5-minute lease and another worker can claim the attempt meanwhile. Right before money leaves, renew the lease
+    // ONLY if it is still the one this run took; otherwise stop without creating anything. The renewed lease covers the
+    // create call itself (≤ ~240 s < 5 min). Two concurrent creates would still share the idempotency key, but this run
+    // no longer relies on that alone.
+    if (!existing) {
+      const renewed = await prisma.transferAttempt.updateMany({
+        where: { id: attempt.id, status: "PENDING", lastAttemptAt: leaseNow },
+        data: { lastAttemptAt: new Date() },
+      })
+      if (renewed.count !== 1) {
+        logStripeWebhookError({
+          level: "error",
+          metric: "transfer_lease_lost_before_create",
           orderId: attempt.orderId,
           role: attempt.role,
-        },
-      },
-      { idempotencyKey: idempotencyKey(attempt.orderId, attempt.role) }
-    )
+        })
+        return "skipped"
+      }
+    }
+
+    const sourceTransaction = attempt.order.stripeChargeId ?? undefined
+    const transfer = existing
+      ? { id: existing.id, amount: existing.amount }
+      : await stripe.transfers.create(
+          {
+            amount: payableCents,
+            currency: "eur",
+            destination: attempt.destination,
+            transfer_group: attempt.orderId,
+            ...(sourceTransaction ? { source_transaction: sourceTransaction } : {}),
+            metadata: {
+              orderId: attempt.orderId,
+              role: attempt.role,
+              scheduledCents: String(attempt.amountCents),
+              refundShareCents: String(refundShareCents),
+              stripeCheckedRefundCents: String(stripeCheck.stripeRefundCents),
+            },
+          },
+          { idempotencyKey: idempotencyKey(attempt.orderId, attempt.role) },
+        )
+    const transferredCents = existing ? existing.amount : payableCents
 
     const paidAt = new Date()
     const beneficiaryRole = attempt.role as "SUPPLIER" | "AFFILIATE"
@@ -298,13 +597,19 @@ async function processOneAttempt(
         orderId: attempt.orderId,
         beneficiaryRole,
         userId,
-        amountCents: attempt.amountCents,
+        // What really moved (after refunds), not the scheduled share: the ledger explains every cent.
+        amountCents: transferredCents,
         stripeTransferId: transfer.id,
         payoutRail: "connect",
         productName: attempt.order.product?.name ?? null,
         paidAt,
       })
     })
+
+    // ── A refund that landed WHILE the transfer was in flight ────────────────────────────────────────────────────
+    // Its webhook ran when this role was not yet recorded as paid, so its clawback found nothing to take back. Now that
+    // the transfer is recorded, apply that clawback (same functions, idempotent ledger keys per refund).
+    await clawBackRefundsDuringTransfer(attempt.orderId, attempt.role, new Set(refundsAtRelease.map((r) => r.stripeRefundId)))
 
     logStripeWebhookInfo({
       level: "info",
@@ -350,8 +655,11 @@ async function processOneAttempt(
 
     const terminal = nextAttempts >= MAX_ATTEMPTS
 
-    await prisma.transferAttempt.update({
-      where: { id: attempt.id },
+    // Conditional — two reasons, one rule: (1) a racing rail (Lightning, A3 hotfix #13) may have recorded this leg SUCCESS
+    // while our Stripe call failed (shared idempotency key, other parameters = idempotency error); (2) another run of this
+    // job (lease outlived, #28) may have recorded a SUCCESS meanwhile. A failure never overwrites a SUCCESS.
+    await prisma.transferAttempt.updateMany({
+      where: { id: attempt.id, status: "PENDING" },
       data: {
         status: terminal ? "FAILED" : "PENDING",
         errorCode,

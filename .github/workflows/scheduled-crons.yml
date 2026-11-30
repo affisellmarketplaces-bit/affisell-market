@@ -45,6 +45,7 @@ jobs:
           AUTH="Authorization: Bearer ${CRON_SECRET}"
           for path in \
             "/api/cron/sentinel-scan" \
+            "/api/cron/subscription-grace" \
             "/api/cron/enforce-supplier-ship-sla" \
             "/api/cron/sync-supplier-orders" \
             "/api/cron/expire-sponsor-campaigns" \
@@ -81,6 +82,7 @@ jobs:
           AUTH="Authorization: Bearer ${CRON_SECRET}"
           for path in \
             "/api/cron/migrate" \
+            "/api/cron/reconcile-disputes" \
             "/api/cron/review-early-nudge" \
             "/api/cron/review-reminder" \
             "/api/cron/repurchase-reminder" \

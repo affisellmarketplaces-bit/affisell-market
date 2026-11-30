@@ -4691,7 +4691,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Veelgestelde vragen over bestellingen, verzending en retouren bij {name}."
+          "body": "Veelgestelde vragen over bestellingen, verzending en retouren bij {name}.",
+          "metaDescription": "Veelgestelde vragen van {name}: bestellen, levertijden, betalen, retourneren en terugbetalingen."
         },
         "returns": {
           "title": "Retourneren & terugbetalingen",

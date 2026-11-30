@@ -14,6 +14,7 @@ import {
   loadAffiliateStorefrontTrustCached,
 } from "@/lib/shop-storefront-cache"
 import { isCustomDomainHeaders } from "@/lib/storefront-request-headers"
+import { pickMetaDescription } from "@/lib/seo-meta-description"
 import {
   e2eFlashSaleShopFixture,
   shouldUseE2eStorefrontFlashSaleFixtures,
@@ -34,8 +35,8 @@ export async function generateMetadata({
   const niche = tDiscovery(`niches.${store.nicheLabel}`)
   return {
     title: t("storeMetaTitle", { name: store.name, niche }),
-    description:
-      store.description?.slice(0, 160) ?? t("storeMetaDescription", { name: store.name, niche }),
+    // `?? fallback` never applied to a cleared description ("" is not nullish): the page shipped an empty snippet.
+    description: pickMetaDescription(store.description, t("storeMetaDescription", { name: store.name, niche })),
     robots: { index: true, follow: true },
   }
 }
