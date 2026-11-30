@@ -1,6 +1,8 @@
 import type { Prisma } from "@prisma/client"
 import type Stripe from "stripe"
 
+import { entitlementFor, type Entitlement } from "@/lib/subscription-grace"
+
 /**
  * Subscription state guard — a plan (Pro, Radar, Growth) is granted or removed from the subscription's CURRENT state at
  * Stripe, never from the copy inside a webhook event.
@@ -16,7 +18,7 @@ import type Stripe from "stripe"
 export const ENTITLING_SUBSCRIPTION_STATUSES: ReadonlySet<Stripe.Subscription.Status> = new Set(["active", "trialing"])
 
 export type CurrentSubscription =
-  | { kind: "current"; subscription: Stripe.Subscription; entitled: boolean }
+  | { kind: "current"; subscription: Stripe.Subscription; entitled: boolean; entitlement: Entitlement }
   /** Stripe no longer knows the subscription (deleted): never entitling. */
   | { kind: "gone" }
 
@@ -29,13 +31,19 @@ function isResourceMissing(e: unknown): boolean {
   )
 }
 
+/**
+ * Entitlement includes the 7-day grace period on a failed renewal (lib/subscription-grace.ts): `retrieve` must expand
+ * `latest_invoice` so a `past_due` subscription can be dated; without it, `past_due` gets no grace (pre-grace rule).
+ */
 export async function readCurrentSubscription(
   id: string,
   retrieve: SubscriptionRetriever,
+  nowMs: number = Date.now(),
 ): Promise<CurrentSubscription> {
   try {
     const subscription = await retrieve(id)
-    return { kind: "current", subscription, entitled: ENTITLING_SUBSCRIPTION_STATUSES.has(subscription.status) }
+    const entitlement = entitlementFor(subscription, nowMs)
+    return { kind: "current", subscription, entitled: entitlement.entitled, entitlement }
   } catch (e) {
     if (isResourceMissing(e)) return { kind: "gone" }
     throw e
@@ -61,7 +69,10 @@ export function logSubscriptionTransition(payload: {
   transition: SubscriptionTransition
 }): void {
   const currentStatus = payload.current.kind === "current" ? payload.current.subscription.status : "gone"
+  const ent = payload.current.kind === "current" ? payload.current.entitlement : null
   console.log("[subscription-state]", {
+    reason: ent?.reason ?? "gone",
+    graceEndsAt: ent?.graceEndsAtMs ? new Date(ent.graceEndsAtMs).toISOString() : null,
     eventId: payload.eventId ?? null,
     eventType: payload.eventType,
     subscriptionId: payload.subscriptionId,
@@ -79,8 +90,10 @@ export function logSubscriptionTransition(payload: {
 export function otherEntitlingSubscription(
   others: readonly Stripe.Subscription[],
   hasPlanPrice: (s: Stripe.Subscription) => boolean,
+  nowMs: number = Date.now(),
 ): Stripe.Subscription | null {
-  return others.find((s) => ENTITLING_SUBSCRIPTION_STATUSES.has(s.status) && hasPlanPrice(s)) ?? null
+  // Same rule as the subscription itself, grace included (the listing expands `latest_invoice`).
+  return others.find((s) => entitlementFor(s, nowMs).entitled && hasPlanPrice(s)) ?? null
 }
 
 export const SUBSCRIPTION_LOCK_PREFIX = "stripe-subscription:"

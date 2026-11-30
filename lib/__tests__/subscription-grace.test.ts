@@ -1,0 +1,336 @@
+import { readFileSync } from "node:fs"
+
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type Stripe from "stripe"
+
+/**
+ * 7-day grace period on a failed renewal (owner decision 2026-11-30). Each scenario keeps a simulated "Stripe" and a
+ * simulated customer plan state, replays what Stripe can really do (late, duplicated, concurrent, out of order events,
+ * payment during / after the grace) and checks the plan actions and the notices.
+ */
+const calls: string[] = []
+const plan = { held: true } // does the customer currently hold a paid plan (what the deactivators / syncs change)
+const rec = (name: string, effect?: "on" | "off") => (sub: Stripe.Subscription) => {
+  calls.push(`${name}:${sub.status}`)
+  if (effect === "on") plan.held = true
+  if (effect === "off") plan.held = false
+  return Promise.resolve({})
+}
+
+vi.mock("@/lib/prisma", () => ({ prisma: {} }))
+vi.mock("@/lib/stripe-pro", () => ({
+  subscriptionHasProPrice: () => true,
+  activateProFromCheckoutSession: vi.fn(),
+  deactivateProFromSubscription: rec("pro-off", "off"),
+  syncProFromSubscriptionUpdate: rec("pro-sync", "on"),
+}))
+vi.mock("@/lib/stripe-radar", () => ({
+  subscriptionHasRadarPrice: () => false,
+  syncRadarFromSubscription: rec("radar-sync"),
+  deactivateRadarFromSubscription: rec("radar-off"),
+}))
+vi.mock("@/lib/stripe-growth", () => ({
+  subscriptionHasGrowthPrice: () => false,
+  syncGrowthFromSubscription: rec("growth-sync"),
+  deactivateGrowthFromSubscription: rec("growth-off"),
+}))
+vi.mock("@/lib/marketplace-checkout-fulfill", () => ({
+  ensureMarketplaceCheckoutFulfilled: vi.fn(),
+  marketplaceCheckoutNeedsFulfillment: vi.fn(),
+}))
+vi.mock("@/lib/transfers/schedule-from-checkout", () => ({ scheduleMarketplaceTransferAttempts: vi.fn() }))
+vi.mock("@/lib/stripe-invoice-payment-failed", () => ({ handleStripeInvoicePaymentFailed: vi.fn() }))
+vi.mock("@/lib/stripe-charge-refunded", () => ({ handleStripeChargeRefunded: vi.fn() }))
+vi.mock("@/inngest/client", () => ({ inngest: { send: vi.fn() } }))
+
+const { applySubscriptionStateById, applySubscriptionEventFromCurrentState, handleSubscriptionRenewalFailed } =
+  await import("@/lib/stripe-webhook-processor")
+const { entitlementFor, SUBSCRIPTION_GRACE_MS, asEntitledForSync, isNonPaymentRemoval } = await import(
+  "@/lib/subscription-grace"
+)
+const { runSubscriptionGraceSweep } = await import("@/lib/subscription-grace-sweep.server")
+const { renderDunningEmail } = await import("@/lib/emails/send-subscription-dunning")
+
+const DAY = 24 * 60 * 60 * 1000
+const T0 = Date.parse("2026-12-01T09:00:00Z") // renewal invoice created (first failure)
+
+function invoice(o: Partial<Stripe.Invoice> = {}): Stripe.Invoice {
+  return {
+    id: "in_1",
+    status: "open",
+    created: T0 / 1000,
+    hosted_invoice_url: "https://invoice.stripe.com/i/acct_x/test_123",
+    ...o,
+  } as Stripe.Invoice
+}
+function sub(status: Stripe.Subscription.Status, o: Record<string, unknown> = {}): Stripe.Subscription {
+  return {
+    id: "sub_1",
+    status,
+    customer: "cus_1",
+    items: { data: [] },
+    metadata: {},
+    latest_invoice: status === "past_due" ? invoice() : null,
+    cancellation_details: null,
+    ...o,
+  } as unknown as Stripe.Subscription
+}
+
+let stripeNow: Stripe.Subscription
+const retrieve = vi.fn(async () => stripeNow)
+const listNone = vi.fn(async () => [] as Stripe.Subscription[])
+const notices: Array<{ notice: string; graceEndsAtMs: number; invoiceUrl: string | null }> = []
+const notify = vi.fn(async (n: { notice: string; graceEndsAtMs: number; invoiceUrl: string | null }) => {
+  notices.push(n)
+})
+const hasPaidPlan = vi.fn(async () => plan.held)
+const apply = (nowMs: number, eventType = "grace_sweep") =>
+  applySubscriptionStateById({
+    subscriptionId: "sub_1",
+    eventType,
+    deps: { retrieve, listByCustomer: listNone, nowMs, notify: notify as never, hasPaidPlan },
+  })
+
+beforeEach(() => {
+  calls.length = 0
+  notices.length = 0
+  plan.held = true
+  notify.mockClear()
+  retrieve.mockClear()
+})
+
+describe("entitlementFor — the rule", () => {
+  it.each([
+    ["active", undefined, true, "active"],
+    ["trialing", undefined, true, "trialing"],
+    ["unpaid", undefined, false, "unpaid"],
+    ["incomplete", undefined, false, "incomplete"],
+    ["incomplete_expired", undefined, false, "incomplete_expired"],
+    ["paused", undefined, false, "paused"],
+  ] as const)("%s → entitled=%s", (status, _x, entitled, reason) => {
+    expect(entitlementFor(sub(status))).toMatchObject({ entitled, reason })
+  })
+
+  it("past_due: entitled during 7 days from the unpaid invoice, then not (boundary exact)", () => {
+    expect(entitlementFor(sub("past_due"), T0)).toMatchObject({ entitled: true, reason: "grace", graceEndsAtMs: T0 + 7 * DAY })
+    expect(entitlementFor(sub("past_due"), T0 + 7 * DAY - 1).entitled).toBe(true)
+    expect(entitlementFor(sub("past_due"), T0 + 7 * DAY)).toMatchObject({ entitled: false, reason: "grace_expired" })
+    expect(SUBSCRIPTION_GRACE_MS).toBe(7 * DAY)
+  })
+
+  it("past_due without a datable invoice → no grace (never an open-ended one)", () => {
+    expect(entitlementFor(sub("past_due", { latest_invoice: "in_1" }), T0)).toMatchObject({ entitled: false, reason: "grace_unknown_start" })
+    expect(entitlementFor(sub("past_due", { latest_invoice: invoice({ status: "paid" }) }), T0).entitled).toBe(false)
+  })
+
+  it("cancellation: voluntary, non-payment and dispute are told apart; only non-payment is a 'suspension'", () => {
+    const c = (reason: string | null) => entitlementFor(sub("canceled", { cancellation_details: { reason } }))
+    expect(c("cancellation_requested").reason).toBe("canceled_voluntary")
+    expect(c("payment_failed").reason).toBe("canceled_nonpayment")
+    expect(c("payment_disputed").reason).toBe("canceled_dispute")
+    expect(c(null).reason).toBe("canceled_other")
+    expect(isNonPaymentRemoval("canceled_nonpayment")).toBe(true)
+    expect(isNonPaymentRemoval("grace_expired")).toBe(true)
+    expect(isNonPaymentRemoval("unpaid")).toBe(true)
+    expect(isNonPaymentRemoval("canceled_voluntary")).toBe(false)
+    expect(isNonPaymentRemoval("canceled_dispute")).toBe(false)
+  })
+
+  it("a refund does not change access: the decision reads the subscription status only", () => {
+    // A refunded invoice leaves the subscription `active` at Stripe — still entitled.
+    expect(entitlementFor(sub("active", { latest_invoice: invoice({ status: "paid" }) })).entitled).toBe(true)
+    const src = readFileSync("lib/stripe-webhook-processor.ts", "utf8")
+    const refunded = src.slice(src.indexOf('case "charge.refunded": {'), src.indexOf('case "charge.refunded": {') + 250)
+    expect(refunded).not.toMatch(/applySubscription|deactivate|lockSubscription/)
+  })
+
+  it("asEntitledForSync only relabels past_due (nothing else changes)", () => {
+    const s = sub("past_due")
+    expect(asEntitledForSync(s)).toMatchObject({ status: "active", id: "sub_1", latest_invoice: s.latest_invoice })
+    expect(asEntitledForSync(sub("canceled")).status).toBe("canceled")
+  })
+})
+
+describe("grace period — lifecycle", () => {
+  it("day 0–6: the plan is KEPT (synced as entitled), nothing removed, no suspension notice", async () => {
+    stripeNow = sub("past_due")
+    for (const d of [0, 3, 6.9]) await apply(T0 + d * DAY)
+    expect(calls.every((c) => c === "pro-sync:active" || c.startsWith("radar-sync") || c.startsWith("growth-sync"))).toBe(true)
+    expect(calls.some((c) => c.includes("-off"))).toBe(false)
+    expect(notices).toEqual([])
+  })
+
+  it("day 7 unpaid: paid features suspended, ONE notice with the pay link, even if run again", async () => {
+    stripeNow = sub("past_due")
+    expect(await apply(T0 + 7 * DAY)).toBe("remove")
+    expect(calls).toContain("pro-off:past_due")
+    expect(notices).toEqual([
+      { notice: "suspended", customerId: "cus_1", subscriptionId: "sub_1", graceEndsAtMs: T0 + 7 * DAY, invoiceUrl: invoice().hosted_invoice_url },
+    ])
+    await apply(T0 + 7.1 * DAY) // next sweep
+    await apply(T0 + 8 * DAY) // a late event
+    expect(notices).toHaveLength(1)
+  })
+
+  it("payment during the grace: re-granted, never suspended", async () => {
+    stripeNow = sub("past_due")
+    await apply(T0 + 2 * DAY)
+    stripeNow = sub("active") // the customer paid
+    await apply(T0 + 8 * DAY)
+    expect(calls.some((c) => c.includes("-off"))).toBe(false)
+    expect(notices).toEqual([])
+  })
+
+  it("payment AFTER the suspension: reactivated automatically", async () => {
+    stripeNow = sub("past_due")
+    await apply(T0 + 7 * DAY)
+    expect(plan.held).toBe(false)
+    stripeNow = sub("active")
+    await apply(T0 + 9 * DAY, "customer.subscription.updated")
+    expect(plan.held).toBe(true)
+    expect(calls.at(-1)).toBe("pro-sync:active")
+  })
+
+  it("late / out-of-order event: an old 'updated: past_due' after the payment changes nothing", async () => {
+    stripeNow = sub("active")
+    const stale = { id: "evt_old", type: "customer.subscription.updated", data: { object: sub("past_due") } } as unknown as Stripe.Event
+    expect(await applySubscriptionEventFromCurrentState(stale, retrieve, listNone, { nowMs: T0 + 20 * DAY, notify: notify as never, hasPaidPlan })).toBe(
+      "grant_or_refresh",
+    )
+    expect(notices).toEqual([])
+  })
+
+  it("voluntary cancellation during the grace: removed, but NO suspension notice", async () => {
+    stripeNow = sub("canceled", { cancellation_details: { reason: "cancellation_requested" } })
+    await apply(T0 + 2 * DAY, "customer.subscription.deleted")
+    expect(calls).toContain("pro-off:canceled")
+    expect(notices).toEqual([])
+  })
+
+  it("Stripe ends the dunning (canceled for non-payment): removed with ONE notice if the plan was still held", async () => {
+    stripeNow = sub("canceled", { cancellation_details: { reason: "payment_failed" } })
+    await apply(T0 + 21 * DAY, "customer.subscription.deleted")
+    expect(notices).toHaveLength(1)
+  })
+
+  it("duplicated + concurrent deliveries at expiry, serialised by the per-subscription lock: one suspension, one notice", async () => {
+    stripeNow = sub("past_due")
+    let chain = Promise.resolve() as Promise<unknown>
+    const locked = <T>(f: () => Promise<T>): Promise<T> => {
+      const run = chain.then(f)
+      chain = run.catch(() => {})
+      return run
+    } // models pg_advisory_xact_lock on the subscription
+    await Promise.all([1, 2, 3, 4].map(() => locked(() => apply(T0 + 7 * DAY))))
+    expect(notices).toHaveLength(1)
+  })
+
+  it("another subscription of the customer still in ITS grace keeps the plan", async () => {
+    stripeNow = sub("canceled", { cancellation_details: { reason: "payment_failed" } })
+    const other = sub("past_due", { id: "sub_2", latest_invoice: invoice({ created: (T0 + 5 * DAY) / 1000 }) })
+    await applySubscriptionStateById({
+      subscriptionId: "sub_1",
+      eventType: "customer.subscription.deleted",
+      deps: { retrieve, listByCustomer: async () => [other], nowMs: T0 + 8 * DAY, notify: notify as never, hasPaidPlan },
+    })
+    expect(calls).toContain("pro-sync:active") // sub_2 re-applied, as entitled
+    expect(calls).not.toContain("pro-off:canceled")
+  })
+})
+
+describe("invoice.payment_failed → 'grace started' notice", () => {
+  const inv = (o: Record<string, unknown>) =>
+    ({
+      id: "in_1",
+      created: T0 / 1000,
+      customer: "cus_1",
+      billing_reason: "subscription_cycle",
+      attempt_count: 1,
+      hosted_invoice_url: "https://invoice.stripe.com/i/x",
+      parent: { type: "subscription_details", subscription_details: { subscription: "sub_1" } },
+      ...o,
+    }) as unknown as Stripe.Invoice
+
+  it("first failed renewal attempt → one notice with the grace end date", async () => {
+    const n = vi.fn(async () => {})
+    expect(await handleSubscriptionRenewalFailed(inv({}), { notify: n })).toBe("notified")
+    expect(n).toHaveBeenCalledWith(expect.objectContaining({ notice: "grace_started", graceEndsAtMs: T0 + 7 * DAY }))
+  })
+
+  it.each([
+    ["a retry (attempt 2)", { attempt_count: 2 }],
+    ["a first subscription payment (not a renewal)", { billing_reason: "subscription_create" }],
+    ["a marketplace order invoice (no subscription)", { parent: null }],
+    ["no customer", { customer: null }],
+  ])("%s → no notice", async (_label, o) => {
+    const n = vi.fn(async () => {})
+    expect(await handleSubscriptionRenewalFailed(inv(o), { notify: n })).toBe("skipped")
+    expect(n).not.toHaveBeenCalled()
+  })
+
+  it("a mail failure never fails the webhook", async () => {
+    await expect(handleSubscriptionRenewalFailed(inv({}), { notify: async () => Promise.reject(new Error("smtp")) })).resolves.toBe("skipped")
+  })
+})
+
+describe("grace sweep (/api/cron/subscription-grace)", () => {
+  const list = (subs: Stripe.Subscription[]) => () =>
+    ({
+      async *[Symbol.asyncIterator]() {
+        for (const s of subs) yield s
+      },
+    }) as AsyncIterable<Stripe.Subscription>
+  const inGrace = sub("past_due", { id: "sub_in" })
+  const expired = sub("past_due", { id: "sub_exp", latest_invoice: invoice({ created: (T0 - 10 * DAY) / 1000 }) })
+
+  it("apply: only expired graces are written; subscriptions still in grace are left alone", async () => {
+    const applyOne = vi.fn(async () => {})
+    const r = await runSubscriptionGraceSweep({ mode: "apply", listPastDue: list([inGrace, expired]), applyOne, nowMs: () => T0 + DAY })
+    expect(applyOne.mock.calls).toEqual([["sub_exp"]])
+    expect(r).toMatchObject({ seen: 2, applied: 1, failed: 0, truncated: false })
+  })
+
+  it("report: decides and lists, writes nothing", async () => {
+    const applyOne = vi.fn(async () => {})
+    const r = await runSubscriptionGraceSweep({ mode: "report", listPastDue: list([inGrace, expired]), applyOne, nowMs: () => T0 + DAY })
+    expect(applyOne).not.toHaveBeenCalled()
+    expect(r.wouldApply).toEqual([{ subscriptionId: "sub_exp", reason: "grace_expired" }])
+  })
+
+  it("off: does not even list", async () => {
+    const listPastDue = vi.fn(list([expired]))
+    expect((await runSubscriptionGraceSweep({ mode: "off", listPastDue })).seen).toBe(0)
+    expect(listPastDue).not.toHaveBeenCalled()
+  })
+
+  it("bounded: stops at maxSubscriptions and says so; one failure does not stop the others", async () => {
+    let n = 0
+    const applyOne = vi.fn(async () => {
+      if (n++ === 0) throw new Error("lock timeout")
+    })
+    const many = Array.from({ length: 5 }, (_, i) => ({ ...expired, id: `sub_${i}` }) as Stripe.Subscription)
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const r = await runSubscriptionGraceSweep({ mode: "apply", listPastDue: list(many), applyOne, nowMs: () => T0 + DAY, maxSubscriptions: 3 })
+    expect(r).toMatchObject({ seen: 3, applied: 2, failed: 1, truncated: true })
+  })
+
+  it("the sweep writes through the same decision, under the same lock, and the cron is scheduled and protected", () => {
+    const src = readFileSync("lib/subscription-grace-sweep.server.ts", "utf8")
+    expect(src).toMatch(/await lockSubscription\(tx, subscriptionId\)\s*\n\s*await applySubscriptionStateById\(/)
+    expect(readFileSync("app/api/cron/subscription-grace/route.ts", "utf8")).toMatch(/const denied = authorizeCronRequest\(req\)\s*\n\s*if \(denied\) return denied/)
+    expect(readFileSync(".github/workflows/scheduled-crons.yml", "utf8")).toContain('"/api/cron/subscription-grace"')
+  })
+})
+
+describe("notices — content", () => {
+  it("French by default, English otherwise; date of the grace end; Stripe-hosted https link only; escaped", () => {
+    const fr = renderDunningEmail({ notice: "grace_started", locale: null, graceEndsAtMs: T0 + 7 * DAY, invoiceUrl: "https://invoice.stripe.com/i/x" })
+    expect(fr.subject).toMatch(/accès maintenu 7 jours/)
+    expect(fr.html).toContain("8 décembre 2026")
+    expect(fr.html).toContain('href="https://invoice.stripe.com/i/x"')
+    const en = renderDunningEmail({ notice: "suspended", locale: "en", graceEndsAtMs: T0 + 7 * DAY, invoiceUrl: "https://evil.example/pay" })
+    expect(en.subject).toMatch(/suspended/)
+    expect(en.html).not.toContain("evil.example") // never a non-Stripe link
+    expect(en.html).not.toMatch(/<a /)
+  })
+})
