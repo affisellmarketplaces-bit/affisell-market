@@ -4858,7 +4858,11 @@
       "freeShipping": "Darmowa dostawa",
       "warrantyYears": "{count, plural, one {# rok gwarancji} few {# lata gwarancji} other {# lat gwarancji}}",
       "warrantyMonths": "{count, plural, one {# miesiąc gwarancji} few {# miesiące gwarancji} other {# miesięcy gwarancji}}",
-      "klarnaTitle": "Zapłać w {count} ratach po {amount} z Klarna"
+      "klarnaTitle": "Zapłać w {count} ratach po {amount} z Klarna",
+      "video": "Wideo",
+      "videoTitle": "Wideo dostarczone przez sprzedawcę",
+      "videoAi": "Wideo AI",
+      "videoAiTitle": "Wideo wygenerowane przez AI na podstawie zdjęć produktu – ilustracja, nie prawdziwe nagranie"
     },
     "merchantHeader": {
       "aria": "Nawigacja butiku resellera",

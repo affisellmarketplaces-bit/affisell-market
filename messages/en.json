@@ -4858,7 +4858,11 @@
       "freeShipping": "Free delivery",
       "warrantyYears": "{count, plural, one {# year warranty} other {# years warranty}}",
       "warrantyMonths": "{count, plural, one {# month warranty} other {# months warranty}}",
-      "klarnaTitle": "Pay in {count} × {amount} with Klarna"
+      "klarnaTitle": "Pay in {count} × {amount} with Klarna",
+      "video": "Video",
+      "videoTitle": "Video supplied by the seller",
+      "videoAi": "AI video",
+      "videoAiTitle": "AI-generated video based on the product photos — an illustration, not real footage"
     },
     "merchantHeader": {
       "aria": "Reseller boutique navigation",

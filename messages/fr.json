@@ -4858,7 +4858,11 @@
       "freeShipping": "Livraison offerte",
       "warrantyYears": "{count, plural, one {Garantie # an} other {Garantie # ans}}",
       "warrantyMonths": "Garantie {count} mois",
-      "klarnaTitle": "Payez en {count}× {amount} avec Klarna"
+      "klarnaTitle": "Payez en {count}× {amount} avec Klarna",
+      "video": "Vidéo",
+      "videoTitle": "Vidéo fournie par le vendeur",
+      "videoAi": "Vidéo IA",
+      "videoAiTitle": "Vidéo générée par IA à partir des photos du produit — illustration, pas une prise de vue réelle"
     },
     "merchantHeader": {
       "aria": "Navigation revendeur boutique",

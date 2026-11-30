@@ -37,6 +37,7 @@ export function homeCatalogFallbackProducts(count = 8): HomeListing[] {
     soldCount: 0,
     isSponsored: false,
     sponsorPlacement: null,
+    previewVideo: null,
   }))
 }
 

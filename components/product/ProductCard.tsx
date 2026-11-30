@@ -13,6 +13,7 @@ import {
 import { resolveBuyerCardImageHref, isListingCardImageProxyUrl } from "@/lib/listing-card-image-shared"
 import { isUsableProductImageUrl } from "@/lib/product-image-url"
 
+import { CatalogCardVideoChip, CatalogCardVideoPreview } from "@/components/product/catalog-card-video-preview"
 import { ProductOfferBadge } from "@/components/product/product-offer-badge"
 import { ProductPriceOffer } from "@/components/product/product-price-offer"
 import { ProductSalesBadge } from "@/components/product/product-sales-badge"
@@ -24,6 +25,7 @@ import {
   klarnaInstallmentCents,
   MARKETPLACE_BNPL_INSTALLMENTS,
 } from "@/lib/marketplace-checkout-payment-methods"
+import { coerceCatalogCardVideo, type CatalogCardVideo } from "@/lib/catalog-card-video"
 import { calcMarginCents } from "@/lib/product-card-margin"
 import { cn } from "@/lib/utils"
 
@@ -54,6 +56,8 @@ export type ProductCardProduct = {
   offerMode?: string
   minOrderQuantity?: number
   offerBadge?: { label: string; shortLabel: string; tone: string; icon: string } | null
+  /** Living card preview (`lib/catalog-card-video.ts`); null/absent = photo only. */
+  previewVideo?: CatalogCardVideo | null
 }
 
 /** True when a listing has enough data to paint a non-empty catalog card. */
@@ -169,6 +173,7 @@ function coerceProduct(p: ProductCardProps["product"]) {
       typeof o.minOrderQuantity === "number" ? Math.max(1, o.minOrderQuantity) : 1,
     offerBadge:
       o.offerBadge && typeof o.offerBadge === "object" ? (o.offerBadge as ProductCardProduct["offerBadge"]) : null,
+    previewVideo: coerceCatalogCardVideo(o.previewVideo),
   }
 }
 
@@ -363,6 +368,9 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
             </span>
           )}
         </div>
+        {p.previewVideo ? (
+          <CatalogCardVideoPreview video={p.previewVideo} cardKey={listingId || productIdStr} />
+        ) : null}
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URLs + placeholder */}
         <img
           src={src}
@@ -397,8 +405,9 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
       </div>
 
       <div className="mt-1.5 px-0.5 pb-0.5 sm:mt-3 sm:px-1 sm:pb-1">
-        {p.offerBadge || (!showBusiness && p.soldCount != null) || p.isSponsored || p.isBestSeller ? (
+        {p.offerBadge || (!showBusiness && p.soldCount != null) || p.isSponsored || p.isBestSeller || p.previewVideo ? (
           <div className="mb-1.5 flex flex-wrap items-center gap-1">
+            {p.previewVideo ? <CatalogCardVideoChip source={p.previewVideo.source} /> : null}
             {p.offerBadge ? <ProductOfferBadge badge={p.offerBadge} variant="inline" /> : null}
             {!showBusiness && p.soldCount != null ? <ProductSalesBadge count={p.soldCount} variant="inline" /> : null}
             {p.isSponsored ? (

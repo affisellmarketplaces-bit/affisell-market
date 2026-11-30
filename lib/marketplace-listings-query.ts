@@ -32,6 +32,11 @@ import { resolveBinaryCopyLocale } from "@/lib/i18n-ui-locale"
 import { offerModeBadge, parseProductOfferMode } from "@/lib/product-offer-mode"
 import type { SponsorPlacementContext } from "@/lib/sponsor/sponsor-constants"
 import {
+  catalogCardVideoModeFromEnv,
+  resolveCatalogCardVideo,
+  type CatalogCardVideoMode,
+} from "@/lib/catalog-card-video"
+import {
   isSponsorActiveInContext,
   loadActiveSponsorBoostByListingId,
   sortListingsBySponsorBoost,
@@ -40,6 +45,14 @@ import {
   loadGrowthPlanRankByListingId,
   sortListingsByGrowthPlanThenSponsorBoost,
 } from "@/lib/growth/growth-plan-rank-boost"
+
+/** Living catalog cards (`lib/catalog-card-video.ts`): at most 3 SKU rows that HAVE a video, URL only. */
+export const CATALOG_CARD_SKU_VIDEO_SELECT = {
+  where: { videoUrl: { not: null } },
+  select: { videoUrl: true },
+  orderBy: { createdAt: "asc" },
+  take: 3,
+} satisfies Prisma.Product$productVariantsArgs
 
 export const listingMarketplaceInclude = {
   product: {
@@ -57,6 +70,9 @@ export const listingMarketplaceInclude = {
       minOrderQuantity: true,
       averageRating: true,
       reviewCount: true,
+      videoAdUrl: true,
+      videoAdStatus: true,
+      productVariants: CATALOG_CARD_SKU_VIDEO_SELECT,
     },
   },
   affiliate: {
@@ -98,6 +114,10 @@ export const listingMarketplaceSelectLite = {
       minOrderQuantity: true,
       averageRating: true,
       reviewCount: true,
+      // Living catalog cards: the first SKU video + the AI ad, URL only.
+      videoAdUrl: true,
+      videoAdStatus: true,
+      productVariants: CATALOG_CARD_SKU_VIDEO_SELECT,
     },
   },
   affiliate: {
@@ -137,7 +157,14 @@ export type MarketplaceListingRowLite = Prisma.AffiliateProductGetPayload<{
 
 export function serializeMarketplaceListing(
   row: MarketplaceListingRow | MarketplaceListingRowLite,
-  options?: { warrantyMonths?: number | null; locale?: string; lite?: boolean; sales?: SalesStats }
+  options?: {
+    warrantyMonths?: number | null
+    locale?: string
+    lite?: boolean
+    sales?: SalesStats
+    /** Test seam — defaults to `CATALOG_CARD_VIDEO_MODE`. */
+    videoMode?: CatalogCardVideoMode
+  }
 ) {
   const p = row.product
   const compareNum = p.compareAt != null ? Number(p.compareAt) : null
@@ -202,6 +229,17 @@ export function serializeMarketplaceListing(
     soldCount: normalizeListingSalesCount(options?.sales?.units),
     isSponsored: false,
     sponsorPlacement: null as string | null,
+    previewVideo: resolveCatalogCardVideo(
+      {
+        variantVideoUrls:
+          "productVariants" in p && Array.isArray(p.productVariants)
+            ? p.productVariants.map((v) => v.videoUrl ?? null)
+            : null,
+        videoAdUrl: "videoAdUrl" in p ? p.videoAdUrl : null,
+        videoAdStatus: "videoAdStatus" in p ? p.videoAdStatus : null,
+      },
+      options?.videoMode ?? catalogCardVideoModeFromEnv()
+    ),
   }
 
   if (options?.lite) {
