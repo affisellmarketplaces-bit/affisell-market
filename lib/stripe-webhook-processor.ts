@@ -243,22 +243,17 @@ async function dispatchStripeEvent(
   switch (event.type) {
     case "checkout.session.completed":
       return processCheckoutSessionCompleted(event, tx)
-    case "customer.subscription.updated": {
-      const sub = event.data.object as Stripe.Subscription
-      const { syncRadarFromSubscription } = await import("@/lib/stripe-radar")
-      await syncRadarFromSubscription(sub)
-      const { syncGrowthFromSubscription } = await import("@/lib/stripe-growth")
-      await syncGrowthFromSubscription(sub)
-      await syncProFromSubscriptionUpdate(sub)
-      return { orderId: null, status: "success", error: null }
-    }
+    case "customer.subscription.updated":
     case "customer.subscription.deleted": {
-      const sub = event.data.object as Stripe.Subscription
-      const { deactivateRadarFromSubscription } = await import("@/lib/stripe-radar")
-      await deactivateRadarFromSubscription(sub)
-      const { deactivateGrowthFromSubscription } = await import("@/lib/stripe-growth")
-      await deactivateGrowthFromSubscription(sub)
-      await deactivateProFromSubscription(sub)
+      // Both events are applied from the subscription's CURRENT state at Stripe (lib/subscription-state.ts): a delayed
+      // "updated: active" arriving after "deleted" can no longer re-grant a cancelled plan, and a repeated or
+      // concurrent delivery converges on the same result.
+      // Serialised per subscription for the rest of this transaction: two deliveries for the same subscription can no
+      // longer read Stripe in one order and write in the other (read "active" → a "deleted" reads and removes → the
+      // first one re-grants).
+      const { lockSubscription } = await import("@/lib/subscription-state")
+      await lockSubscription(tx, (event.data.object as Stripe.Subscription).id)
+      await applySubscriptionEventFromCurrentState(event)
       return { orderId: null, status: "success", error: null }
     }
     case "invoice.payment_failed": {
@@ -479,4 +474,83 @@ export async function processStripeWebhookEvent(event: Stripe.Event): Promise<We
   })
 
   return { orderId, duplicate: false, handled: true, status }
+}
+
+/** See lib/subscription-state.ts. Exported for tests (`retrieve` / `listByCustomer` replace the Stripe calls). */
+export async function applySubscriptionEventFromCurrentState(
+  event: Stripe.Event,
+  retrieve?: (id: string) => Promise<Stripe.Subscription>,
+  listByCustomer?: (customerId: string) => Promise<Stripe.Subscription[]>,
+): Promise<"grant_or_refresh" | "remove"> {
+  const { decideSubscriptionTransition, logSubscriptionTransition, readCurrentSubscription, otherEntitlingSubscription } =
+    await import("@/lib/subscription-state")
+  const eventSub = event.data.object as Stripe.Subscription
+  const read = retrieve ?? ((id: string) => getStripeClient().subscriptions.retrieve(id))
+  const list =
+    listByCustomer ??
+    (async (customerId: string) => {
+      const out: Stripe.Subscription[] = []
+      for await (const s of getStripeClient().subscriptions.list({ customer: customerId, status: "all", limit: 100 })) {
+        out.push(s)
+      }
+      return out
+    })
+  const current = await readCurrentSubscription(eventSub.id, read)
+  const transition = decideSubscriptionTransition(current)
+  logSubscriptionTransition({
+    eventId: event.id,
+    eventType: event.type,
+    subscriptionId: eventSub.id,
+    eventStatus: eventSub.status ?? null,
+    current,
+    transition,
+  })
+  const { syncRadarFromSubscription, deactivateRadarFromSubscription, subscriptionHasRadarPrice } = await import(
+    "@/lib/stripe-radar"
+  )
+  const { syncGrowthFromSubscription, deactivateGrowthFromSubscription, subscriptionHasGrowthPrice } = await import(
+    "@/lib/stripe-growth"
+  )
+  const { subscriptionHasProPrice } = await import("@/lib/stripe-pro")
+  if (transition === "grant_or_refresh" && current.kind === "current") {
+    const sub = current.subscription
+    await syncRadarFromSubscription(sub)
+    await syncGrowthFromSubscription(sub)
+    await syncProFromSubscriptionUpdate(sub)
+    return transition
+  }
+
+  // Removal uses the freshest copy available (price ids identify which plan to remove). The deactivators match a user
+  // by CUSTOMER as well as by subscription id (Pro and Radar even share one stored subscription id), so an old,
+  // cancelled subscription would otherwise strip the plan a customer pays for NOW through a newer one (cancel then
+  // resubscribe; any late or replayed event of the old one). Before removing a plan, ask Stripe whether this customer
+  // still holds another entitling subscription to it: if so, re-apply THAT one instead — the stored state converges on
+  // what the customer currently pays for. A failed lookup throws (webhook failed, Stripe retries): removing a paid
+  // plan on a guess is worse than acting later.
+  const sub = current.kind === "current" ? current.subscription : eventSub
+  const customerId = typeof sub.customer === "string" ? sub.customer : (sub.customer?.id ?? null)
+  const families = [
+    { name: "radar", has: subscriptionHasRadarPrice, off: deactivateRadarFromSubscription, on: syncRadarFromSubscription },
+    { name: "growth", has: subscriptionHasGrowthPrice, off: deactivateGrowthFromSubscription, on: syncGrowthFromSubscription },
+    { name: "pro", has: subscriptionHasProPrice, off: deactivateProFromSubscription, on: syncProFromSubscriptionUpdate },
+  ] as const
+  const relevant = families.filter((f) => f.has(sub))
+  // Listed only when this subscription carries a plan price at all (one Stripe call on a removal, none otherwise).
+  const others = customerId && relevant.length > 0 ? (await list(customerId)).filter((s) => s.id !== sub.id) : []
+  for (const f of families) {
+    const keep = f.has(sub) ? otherEntitlingSubscription(others, f.has) : null
+    if (keep) {
+      console.log("[subscription-state]", {
+        eventId: event.id,
+        subscriptionId: sub.id,
+        family: f.name,
+        result: "kept_by_other_subscription",
+        keptBy: keep.id,
+      })
+      await f.on(keep)
+    } else {
+      await f.off(sub)
+    }
+  }
+  return transition
 }
