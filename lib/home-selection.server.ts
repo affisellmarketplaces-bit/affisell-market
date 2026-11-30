@@ -1,6 +1,6 @@
 import "server-only"
 
-import { unstable_cache } from "next/cache"
+import { createLastGoodLoader } from "@/lib/cache/last-good"
 
 import {
   listingDisplayTitle,
@@ -124,7 +124,17 @@ async function loadSelection(): Promise<SelectionItem[]> {
   return items.length >= SELECTION_MIN_ITEMS ? items : []
 }
 
-const loadSelectionCached = unstable_cache(loadSelection, ["home-selection-v1"], { revalidate: 120, tags: ["home", "home-selection"] })
+/** Prices on these cards: during an outage the last good shelf is kept 15 min at most, then hidden. */
+const selectionLastGood = createLastGoodLoader<[], SelectionItem[]>({
+  name: "home_selection",
+  version: "v2",
+  revalidateSec: 120,
+  maxStaleSec: 15 * 60,
+  tags: ["home", "home-selection"],
+  load: loadSelection,
+  fallback: () => [],
+})
+const loadSelectionCached = async (): Promise<SelectionItem[]> => (await selectionLastGood()).value
 
 export async function loadHomeSelectionSafe(timeoutMs = 3000): Promise<SelectionItem[]> {
   try {
