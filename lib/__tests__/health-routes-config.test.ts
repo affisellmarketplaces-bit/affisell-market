@@ -17,5 +17,6 @@ describe("health & cold-start safeguards (static)", () => {
       expect(cfg.functions[`app/api/marketplace/${route}/route.ts`]?.maxDuration).toBeGreaterThanOrEqual(30)
     }
     expect(cfg.functions["app/api/health/warm/route.ts"]?.maxDuration).toBeGreaterThanOrEqual(30)
+    expect(cfg.functions["app/api/cron/warm-db/route.ts"]?.maxDuration).toBeGreaterThanOrEqual(30)
   })
 })

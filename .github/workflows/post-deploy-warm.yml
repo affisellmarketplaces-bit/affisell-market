@@ -1,0 +1,69 @@
+name: Post-deploy database warm-up
+
+# Vercel reports each deployment to GitHub; when a PRODUCTION deployment succeeds, wake the database and prime the home
+# page before most visitors arrive (2026-11-30, 17:57: the first request of a fresh deployment found Neon unreachable).
+#
+# Read-only by construction: GET /api/cron/warm-db runs `SELECT 1` only (lib/db-warmup.ts), and the page requests are
+# plain anonymous GETs. This job can never block or roll back a deployment: it runs after the deployment is live, every
+# step tolerates failure, and the job itself is `continue-on-error`.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: post-deploy-warm
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Wake the database (SELECT 1, bounded retries)
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          VERCEL_APP_URL: ${{ secrets.VERCEL_APP_URL }}
+        run: |
+          if [ -z "$CRON_SECRET" ] || [ -z "$VERCEL_APP_URL" ]; then
+            echo "::warning::CRON_SECRET or VERCEL_APP_URL missing — warm-up skipped"
+            exit 0
+          fi
+          BASE="${VERCEL_APP_URL%/}"
+          # /api/cron/* is exempt from the bot shield (a curl UA on /api/health/warm got 403 on 2026-11-30) and the route
+          # checks CRON_SECRET itself. It already retries 4× inside ≈ 27 s; this loop only covers a cold function or a blip.
+          # A 401/403 will not fix itself: stop at once instead of retrying.
+          for i in 1 2 3; do
+            code=$(curl -sS -o warm.json -w '%{http_code}' --max-time 40 \
+              -H "Authorization: Bearer ${CRON_SECRET}" "${BASE}/api/cron/warm-db" || echo "000")
+            echo "attempt $i → HTTP $code $(head -c 600 warm.json 2>/dev/null)"
+            if [ "$code" = "200" ]; then
+              echo "### Database warm-up: OK (attempt $i)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+              echo "::warning::Warm-up refused (HTTP $code): check the CRON_SECRET secret and the route's shield exemption"
+              echo "### Database warm-up: REFUSED HTTP $code (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((i * 5))
+          done
+          echo "::warning::Database warm-up failed after 3 calls — visitors are covered by the last-good cache"
+          echo "### Database warm-up: FAILED (non-blocking)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Prime the public pages (anonymous GETs)
+        env:
+          VERCEL_APP_URL: ${{ secrets.VERCEL_APP_URL }}
+        run: |
+          [ -z "$VERCEL_APP_URL" ] && exit 0
+          BASE="${VERCEL_APP_URL%/}"
+          for path in "/" "/marketplace"; do
+            t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}s' --max-time 30 "${BASE}${path}" || echo "000")
+            echo "GET ${path} → ${t}"
+            echo "- GET \`${path}\` → ${t}" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit 0
