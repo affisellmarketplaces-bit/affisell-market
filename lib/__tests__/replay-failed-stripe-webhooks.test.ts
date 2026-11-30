@@ -209,6 +209,19 @@ describe("replayFailedStripeWebhooks — only event types that are safe to apply
     expect(eventsRetrieve).not.toHaveBeenCalled()
   })
 
+  // Subscription events are applied from Stripe's current state (lib/subscription-state.ts): the alert must not let ops
+  // believe a resend is dangerous — a lost `deleted` would leave the plan on.
+  it.each([
+    ["customer.subscription.deleted", true],
+    ["invoice.payment_failed", false],
+  ])("%s closed: the alert says a resend is safe only for subscription events (%s)", async (type, safeNote) => {
+    seed("evt_note", 100)
+    eventsRetrieve.mockResolvedValue(stripeEvent("evt_note", type))
+    await replayFailedStripeWebhooks({ now: NOW })
+    const text = String(opsWebhookAlert.mock.calls[0]?.[0])
+    expect(text.includes("apply Stripe's CURRENT state")).toBe(safeNote)
+  })
+
   it("mixed batch: the safe event is replayed, the unsafe one closed, one alert for the closed one", async () => {
     seed("evt_a", 101)
     seed("evt_b", 100)

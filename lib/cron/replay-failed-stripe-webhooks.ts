@@ -238,7 +238,12 @@ export async function replayFailedStripeWebhooks(options?: {
       `🚨 ${result.notReplayed} failed Stripe webhook event(s) were NOT replayed: applying the event's snapshot over today's ` +
         `state is not safe days later: ${listed}. Reconcile them by hand. To apply one ON PURPOSE: Stripe dashboard > Developers > ` +
         `Events > the event > Resend (or \`stripe events resend EVENT_ID\`): the webhook route processes the resend of a ` +
-        `failed_not_replayed event.`,
+        `failed_not_replayed event.` +
+        // Their handler re-reads the subscription (lib/subscription-state.ts): ops must not hold a resend back for fear
+        // of a stale copy — a lost `deleted` leaves the plan on.
+        (result.notReplayedEvents.some((e) => e.type.startsWith("customer.subscription."))
+          ? ` Exception: customer.subscription.* events apply Stripe's CURRENT state, not the event's copy — resend them (safe).`
+          : ""),
       { notReplayed: result.notReplayed, eventIds: result.notReplayedEvents.map((e) => e.eventId).slice(0, 50) }
     )
     await prisma.processedWebhook.updateMany({

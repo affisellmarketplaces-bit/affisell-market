@@ -5477,7 +5477,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Questions fréquentes sur les commandes, la livraison et les retours chez {name}."
+          "body": "Questions fréquentes sur les commandes, la livraison et les retours chez {name}.",
+          "metaDescription": "FAQ de {name} : réponses sur les commandes, les délais de livraison, le paiement, les retours et les remboursements."
         },
         "returns": {
           "title": "Retours et remboursements",

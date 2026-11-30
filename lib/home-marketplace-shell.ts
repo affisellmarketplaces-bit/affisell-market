@@ -2,7 +2,7 @@ import { cache } from "react"
 
 import { translateItemTitles } from "@/lib/title-translation.server"
 import type { AppLocale } from "@/lib/i18n-locale"
-import { getCachedHomeProducts } from "@/lib/cache/home-products"
+import { getCachedHomeProducts, HomeListingsUnavailableError } from "@/lib/cache/home-products"
 import { FLAGS } from "@/lib/flags"
 import { withHomeCatalogFallback } from "@/lib/home-catalog-fallback"
 import { startHomeRace } from "@/lib/home-race-diagnostics"
@@ -93,7 +93,9 @@ export const loadHomeMarketplaceShellSafe = cache(async (locale: AppLocale) => {
     // Readable string (an Error object serialises to "{}" in the dev overlay). A timeout is a handled degradation
     // (the client refetches an empty catalog), so it warns; anything else is a real failure and errors.
     const line = `[home-marketplace-shell] ${message} · locale=${locale} · finished=${JSON.stringify(currentShellTimings)} · pending=${["categoryTree", "listings", "offerCounts"].filter((p) => !finished.includes(p)).join(",") || "none"}`
-    if (message === "home_shell_timeout") console.warn(line)
+    // A timeout and a database outage (no listings recent enough to show, see lib/cache/home-products.ts) are handled
+    // degradations: one warning line, no stack. Anything else is a real failure.
+    if (message === "home_shell_timeout" || error instanceof HomeListingsUnavailableError) console.warn(line)
     else console.error(line, error)
     return EMPTY_HOME_SHELL
   } finally {

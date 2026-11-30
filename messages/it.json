@@ -5477,7 +5477,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "Domande frequenti su ordini, spedizioni e resi presso {name}."
+          "body": "Domande frequenti su ordini, spedizioni e resi presso {name}.",
+          "metaDescription": "FAQ di {name}: risposte su ordini, tempi di consegna, pagamento, resi e rimborsi."
         },
         "returns": {
           "title": "Resi e rimborsi",

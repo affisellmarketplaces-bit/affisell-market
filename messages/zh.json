@@ -5477,7 +5477,8 @@
         },
         "faq": {
           "title": "FAQ",
-          "body": "关于 {name} 的订单、配送与退货常见问题。"
+          "body": "关于 {name} 的订单、配送与退货常见问题。",
+          "metaDescription": "{name} 常见问题：订购、配送时间、付款、退货与退款，购买前一目了然。"
         },
         "returns": {
           "title": "退货与退款",

@@ -37,15 +37,16 @@ export function isDuplicateWebhookRecord(existing: { status: string } | null | u
  * on the order in which events arrive:
  *  - `checkout.session.completed` — ONLY for a `mode: "payment"` marketplace session (see `replayBlockReason`): that handler
  *    reads the ORDERS (paid / past paid / closed are never reopened, payouts are keyed and idempotent), not the event's
- *    state. The same event type in `subscription` mode activates Pro / Radar / Growth from the event WITHOUT checking the
- *    live subscription status (a cancelled subscription would be revived, free, for good), and a sponsor session
- *    reactivates an EXPIRED / CANCELLED campaign with fresh dates and the featured flag: both are NOT safe late;
+ *    state. The same event type in `subscription` mode is NOT replayed late (the activations now re-read the subscription
+ *    and refuse a non-entitling one, `lib/subscription-state.ts`, but late replay has not been enabled for it), and a
+ *    sponsor session reactivates an EXPIRED / CANCELLED campaign with fresh dates and the featured flag: NOT safe late;
  *  - `payment_intent.succeeded`: order-based, like the above;
  *  - `charge.dispute.*`: handled by the dispute status against a ledger whose terminal rows are never rewritten.
- * Everything else is NOT safe late and is not replayed (the row is closed as `failed_not_replayed` and ops are told):
- *  - `customer.subscription.updated|deleted`: write plan / quota flags from the snapshot's status: a replayed old `updated`
- *    would revive a cancelled subscription and no later event would correct it;
- *  - `invoice.payment_failed`: cancels the supplier job and e-mails the buyer from an old attempt count;
+ * Everything else is not replayed (the row is closed as `failed_not_replayed` and ops are told):
+ *  - `customer.subscription.updated|deleted`: applied from Stripe's CURRENT state, so a manual resend is safe (and needed:
+ *    the grace sweep only lists `past_due`, so a lost `deleted` leaves the plan on). Late replay is not enabled for them:
+ *    doing so would also send the dunning notices days late — an owner decision;
+ *  - `invoice.payment_failed`: cancels the supplier job and e-mails the buyer / subscriber from an old attempt count;
  *  - `charge.refunded`: writes the settlement status from the event's `amount_refunded` snapshot, which can downgrade a
  *    REFUNDED order to PARTIALLY_REFUNDED (its payouts become releasable again);
  *  - `account.updated`, `checkout.session.expired`, anything unknown.
