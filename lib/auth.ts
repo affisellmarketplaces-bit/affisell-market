@@ -39,6 +39,7 @@ import {
   sessionRevalidationDue,
   type AccountStatus,
 } from "@/lib/auth-account-lock"
+import { oauthLockVerdict } from "@/lib/auth-account-lock.server"
 import { prisma } from "@/lib/prisma"
 
 const COOKIE_SAFE = process.env.NODE_ENV === "production"
@@ -330,6 +331,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const userId = user?.id?.toString()
         if (!userId || !user) {
           return true
+        }
+
+        // A neutralised account (password lock prefix) cannot come back through Google / Facebook either. Without
+        // this, a linked OAuth account would open a new session that only the 5-minute revalidation would end.
+        // Fail closed: if the lock cannot be read, the OAuth sign-in is refused (it needs the database anyway).
+        const lock = await oauthLockVerdict(prisma, userId)
+        if (lock !== "allowed") {
+          console.warn("[auth signIn]", { result: lock === "locked" ? "oauth_account_locked" : "oauth_refused_unverified" })
+          return false
         }
 
         try {

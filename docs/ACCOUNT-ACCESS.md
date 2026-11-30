@@ -35,6 +35,23 @@ Il fonctionne en simulation (*dry run*) par défaut. `--apply` exécute une seul
 | `lock --emails a,b --expect 2` | Verrouille les comptes. Refus si un compte manque, n'a pas de mot de passe, est déjà verrouillé, ou si cela retirerait le **dernier ADMIN actif**. |
 | `unlock --emails a --expect 1` | Retire le préfixe (retour arrière). |
 
+## Contrôle R1 avant tout verrouillage (lecture seule, 30/11/2026)
+
+`scripts/sql/r1-account-exposure-status.sql` donne, pour les 9 comptes exposés (7 comptes de test, `admin@affisell.io`,
+`supplier@affisell.io`) : existence, rôle, mot de passe présent, verrou, liens OAuth, jetons de réinitialisation valides,
+jetons d'extension et clés IA actifs avec leur dernière utilisation, puis le nombre d'admins ouverts. Aucun hash, jeton
+ou clé n'est affiché. À lancer en session lecture seule et à copier dans le journal des opérations avant et après.
+
+Trois portes que le préfixe seul ne fermait pas :
+- **réinitialisation du mot de passe** : depuis le 30/11, un compte verrouillé ne reçoit plus de jeton, et un jeton émis
+  avant le verrou ne peut plus l'écraser (écriture conditionnelle dans la base) ;
+- **connexion Google / Facebook liée** : depuis le 30/11, refusée pour un compte verrouillé, et refusée si le verrou ne
+  peut pas être lu ;
+- **jetons d'extension fournisseur et clés IA** : ils ne dépendent pas du mot de passe. S'ils sont actifs, les révoquer
+  (`revokedAt`) fait partie de l'opération, sur autorisation.
+
+Tests : `lib/__tests__/account-lock-bypass.test.ts`.
+
 ## Ordre d'exécution (à lancer par le propriétaire, depuis sa machine)
 
 La séquence complète, avec la liste blanche et les fusions, est dans `docs/RUNBOOK-RELAUNCH.md`.

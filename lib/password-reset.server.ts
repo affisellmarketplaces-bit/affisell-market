@@ -8,6 +8,7 @@ import { resolveAppUrl } from "@/lib/emails/send-order-confirmation"
 import type { PasswordResetPortal } from "@/emails/password-reset"
 import { maskEmailForLog } from "@/lib/emails/mask-email"
 import { sendPasswordResetEmail } from "@/lib/emails/send-password-reset"
+import { ACCOUNT_LOCK_PREFIX, isPasswordLocked } from "@/lib/auth-account-lock"
 import { isValidEmailIdentifier } from "@/lib/auth-login-portal"
 import { prisma } from "@/lib/prisma"
 
@@ -28,10 +29,17 @@ export async function requestPasswordReset(emailRaw: string): Promise<void> {
 
   const user = await prisma.user.findFirst({
     where: { email: { equals: email, mode: "insensitive" } },
-    select: { id: true, email: true, name: true, role: true },
+    select: { id: true, email: true, name: true, role: true, password: true },
   })
   if (!user) {
     console.log("[auth-forgot-password]", { email, result: "unknown_email" })
+    return
+  }
+  // A neutralised account (lib/auth-account-lock.ts) must not be reopened by whoever reads its inbox: no token, no
+  // e-mail, the same silent answer as an unknown address. Only `unlock` (scripts/account-access.ts) reopens it.
+  if (isPasswordLocked(user.password)) {
+    await prisma.passwordResetToken.deleteMany({ where: { userId: user.id } })
+    console.log("[auth-forgot-password]", { userId: user.id, result: "account_locked" })
     return
   }
 
@@ -100,13 +108,24 @@ export async function resetPasswordWithToken(
 
   const hash = await bcrypt.hash(passwordRaw, 10)
 
-  await prisma.$transaction([
-    prisma.user.update({
-      where: { id: row.userId },
+  // Conditional write: a token issued BEFORE the account was locked must not overwrite the lock. The condition is
+  // evaluated by the database in the same statement (no read-then-write race with `account-access lock`).
+  const written = await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.updateMany({
+      where: {
+        id: row.userId,
+        OR: [{ password: null }, { NOT: { password: { startsWith: ACCOUNT_LOCK_PREFIX } } }],
+      },
       data: { password: hash },
-    }),
-    prisma.passwordResetToken.deleteMany({ where: { userId: row.userId } }),
-  ])
+    })
+    await tx.passwordResetToken.deleteMany({ where: { userId: row.userId } })
+    return updated.count
+  })
+
+  if (written !== 1) {
+    console.log("[auth-reset-password]", { userId: row.userId, result: "account_locked" })
+    return { ok: false, error: "invalid_token" }
+  }
 
   console.log("[auth-reset-password]", { userId: row.userId, result: "ok" })
   return { ok: true }
