@@ -4,7 +4,9 @@
  * per simulated engine run). Proves: one claim, one wallet debit, one supplier call — under concurrent runs, a crash
  * between payment and placement, a resume, overlapping multi-order purchases, and a missing table.
  *
- *   PGHOST=/tmp PGPORT=55432 PGUSER=postgres PGDATABASE=affi npx tsx scripts/sql/test-supplier-purchase-engine-race.ts
+ *   PGHOST=/tmp PGPORT=55432 PGUSER=postgres PGDATABASE=affi npx tsx --conditions=react-server scripts/sql/test-supplier-purchase-engine-race.ts
+ *
+ * (`--conditions=react-server`: the real purchase code imports "server-only", which throws under plain Node.)
  *
  * Local throwaway database only (refuses any other host). Cleans up its rows.
  */
@@ -84,10 +86,12 @@ async function main() {
       const calls = { n: 0 }
       const before = wallet()
       const rs = await Promise.all(Array.from({ length: 8 }, () => engineRun(keys, { supplierCalls: calls })))
+      // A loser is refused either while the winner holds the claim (in_flight_or_uncertain) or, if it arrives after the
+      // winner settled, with the stored result (already_placed). Both send and pay nothing; which one depends on timing.
       check(
         "8 concurrent runs → 1 sent, 7 refused",
         rs.filter((r) => r.outcome === "sent").length === 1 &&
-          rs.filter((r) => r.outcome === "in_flight_or_uncertain").length === 7,
+          rs.filter((r) => r.outcome === "in_flight_or_uncertain" || r.outcome === "already_placed").length === 7,
         rs.map((r) => r.outcome),
       )
       check("…exactly one wallet debit", wallet() === before - 1_000, [before, wallet()])
