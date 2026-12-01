@@ -18,6 +18,7 @@ import {
 } from "@/lib/payout-reversal-safety"
 import { supersedePendingTransferAttempt } from "@/lib/payout-settlement"
 import { reverseConnectTransfersForRefund } from "@/lib/stripe-transfer-reversal"
+import { isOutstandingRefundStatus } from "@/lib/transfers/stripe-release-check"
 import { getStripeClient } from "@/lib/stripe"
 import { prisma } from "@/lib/prisma"
 
@@ -104,6 +105,18 @@ export async function handleStripeChargeRefundedWithCommission(
       })
       if (existing) {
         refundedSum += existing.amountCents
+        continue
+      }
+      // A refund that already FAILED or was canceled at Stripe gave the buyer nothing back: never record it, never
+      // reverse a beneficiary's transfer for it (it used to be recorded and clawed back like a real refund).
+      // Same rule as the payout release check and the preflight (`isOutstandingRefundStatus`).
+      if (!isOutstandingRefundStatus(refund.status)) {
+        console.log("[commission_refund]", {
+          orderId: order.id,
+          metric: "refund_not_outstanding_skipped",
+          stripeRefundId: refund.id,
+          status: refund.status,
+        })
         continue
       }
 

@@ -187,11 +187,27 @@ export async function gatherPayoutPreflight(args: {
               )
             ).map((r) => r.id),
       )
+      // Refunds that will never move money (failed / canceled) but that we recorded: the buyer got nothing back.
+      const dead = refunds.filter((r) => !isOutstandingRefundStatus(r.status))
+      const deadRecorded =
+        dead.length === 0
+          ? new Set<string>()
+          : new Set(
+              (
+                await q<Array<{ id: string }>>(
+                  `SELECT "stripeRefundId" AS "id" FROM "OrderStripeRefund" WHERE "stripeRefundId" = ANY($1::text[])`,
+                  dead.map((r) => r.id),
+                )
+              ).map((r) => r.id),
+            )
       input.refunds = {
         checked: ours.length,
         unrecorded: ours
           .filter((r) => !recorded.has(r.id))
           .map((r) => ({ refundId: r.id, orderId: orderByCharge.get(idOf(r.charge)!)!, amount: r.amount })),
+        recordedNotOutstanding: dead
+          .filter((r) => deadRecorded.has(r.id))
+          .map((r) => ({ refundId: r.id, status: String(r.status ?? "unknown") })),
       }
     } catch (e) {
       errors.refunds = errText(e)
