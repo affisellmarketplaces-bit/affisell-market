@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest"
 import {
   CATALOG_CARD_IMAGE_PX,
   catalogCardImageRendition,
+  catalogCardPlaceholderUrl,
+  catalogImagePlaceholdersEnabled,
   catalogImageRenditionsEnabled,
   withCatalogCardRendition,
 } from "@/lib/catalog-image-rendition"
@@ -86,11 +88,16 @@ describe("switch + serialized pair", () => {
   })
 
   it("keeps the original only when a rendition replaced it", () => {
-    expect(withCatalogCardRendition(ALI, true)).toEqual({ image: `${ALI}_640x640q75.jpg_.webp`, imageOriginal: ALI })
-    expect(withCatalogCardRendition(ALI, false)).toEqual({ image: ALI, imageOriginal: null })
+    expect(withCatalogCardRendition(ALI, true, false)).toEqual({
+      image: `${ALI}_640x640q75.jpg_.webp`,
+      imageOriginal: ALI,
+      imagePlaceholder: null,
+    })
+    expect(withCatalogCardRendition(ALI, false)).toEqual({ image: ALI, imageOriginal: null, imagePlaceholder: null })
     expect(withCatalogCardRendition("/api/listing-card-image/x", true)).toEqual({
       image: "/api/listing-card-image/x",
       imageOriginal: null,
+      imagePlaceholder: null,
     })
   })
 })
@@ -111,5 +118,46 @@ describe("one URL everywhere: serialized card = home grid = LCP preload (no doub
   it("rows without a serialized image still resolve as before", () => {
     const n = normalizeHomeCatalogProduct({ id: "lst_2", title: "Mug", price: 9, images: [ALI] })!
     expect(n.image).toBe(ALI)
+  })
+})
+
+describe("blur-up placeholder = the same photo at 50 px from the same CDN (never generated)", () => {
+  it("is derived from the ORIGINAL photo with each CDN's own convention", () => {
+    expect(catalogCardPlaceholderUrl(ALI)).toBe(`${ALI}_50x50q50.jpg_.webp`)
+    expect(catalogCardPlaceholderUrl("https://cdn.shopify.com/s/files/1/p.jpg")).toBe(
+      "https://cdn.shopify.com/s/files/1/p.jpg?width=50"
+    )
+    expect(catalogCardPlaceholderUrl("https://m.media-amazon.com/images/I/71abc.jpg")).toBe(
+      "https://m.media-amazon.com/images/I/71abc._AC_SL50_.jpg"
+    )
+    expect(catalogCardPlaceholderUrl("https://images.unsplash.com/photo-1?ixid=x")).toBe(
+      "https://images.unsplash.com/photo-1?ixid=x&w=50&q=50&auto=format"
+    )
+  })
+
+  it("no resize convention → NO placeholder (no dominant colour, no stock image)", () => {
+    expect(catalogCardPlaceholderUrl("https://abc.public.blob.vercel-storage.com/p.webp")).toBeNull()
+    expect(catalogCardPlaceholderUrl("/api/listing-card-image/x")).toBeNull()
+    expect(catalogCardPlaceholderUrl("")).toBeNull()
+    expect(catalogCardPlaceholderUrl("http://ae01.alicdn.com/kf/a.jpg")).toBeNull()
+  })
+
+  it("serialized with the rendition, switchable off, and absent when renditions are off", () => {
+    expect(withCatalogCardRendition(ALI, true, true).imagePlaceholder).toBe(`${ALI}_50x50q50.jpg_.webp`)
+    expect(withCatalogCardRendition(ALI, true, false).imagePlaceholder).toBeNull()
+    expect(withCatalogCardRendition(ALI, false, true).imagePlaceholder).toBeNull()
+    expect(catalogImagePlaceholdersEnabled({})).toBe(true)
+    expect(catalogImagePlaceholdersEnabled({ CATALOG_IMAGE_PLACEHOLDERS: "OFF" })).toBe(false)
+  })
+
+  it("the card-size rendition is unchanged by the quality parameter (640 px, q75)", () => {
+    expect(catalogCardImageRendition(ALI).url).toBe(`${ALI}_640x640q75.jpg_.webp`)
+  })
+
+  it("the home grid carries the placeholder only next to a serialized rendition", () => {
+    const n = normalizeHomeCatalogProduct({ id: "l", title: "x", price: 1, ...withCatalogCardRendition(ALI, true, true) })!
+    expect(n.placeholderImage).toBe(`${ALI}_50x50q50.jpg_.webp`)
+    const raw = normalizeHomeCatalogProduct({ id: "l", title: "x", price: 1, imagePlaceholder: `${ALI}_50x50q50.jpg_.webp` })!
+    expect(raw.placeholderImage).toBeNull()
   })
 })

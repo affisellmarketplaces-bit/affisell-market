@@ -57,6 +57,7 @@ function PremiumMarketplaceBody({
           title: n.title,
           image: n.image,
           fallbackImage: n.fallbackImage,
+          placeholderImage: n.placeholderImage,
           href: n.href,
           price: num(o.price),
           rating: num(o.averageRating),

@@ -14,7 +14,8 @@ type SharedProps = {
   prefetchOnHover?: boolean
   className?: string
   children?: React.ReactNode
-  prefetch?: boolean
+  /** `null` = Next.js "auto" (shell down to `loading.tsx` for a dynamic route); omitted = `true` (legacy default). */
+  prefetch?: boolean | null
 }
 
 type Props =
@@ -56,7 +57,7 @@ export function FastLink(props: Props) {
   }, [localeRouter, target, prefetchOnHover])
 
   const shared = {
-    prefetch: prefetch ?? true,
+    prefetch: prefetch === undefined ? true : prefetch,
     className: cn("affisell-fast-link", className),
   }
 

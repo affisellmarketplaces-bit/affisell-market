@@ -8,6 +8,7 @@ import { useMemo, useState } from "react"
 import { CatalogCardImage } from "@/components/home/catalog-card-image"
 import { CategoryGlyph } from "@/components/marketplace/CategoryGlyph"
 import { FastLink } from "@/components/navigation/fast-link"
+import { IntentFastLink } from "@/components/navigation/intent-prefetch"
 import { WishlistHeart } from "@/components/wishlist-heart"
 import { catalogFilterHref } from "@/lib/marketplace-catalog-nav.client"
 import { categoryRailHref } from "@/lib/marketplace-category-rail-href.client"
@@ -21,6 +22,7 @@ export type GlassProduct = {
   title: string
   image: string
   fallbackImage: string | null
+  placeholderImage?: string | null
   href: string
   price: number
   rating: number
@@ -127,9 +129,9 @@ function FeaturedGrid({ products, catalogTotal }: { products: GlassProduct[]; ca
               <div className="absolute right-3.5 top-3.5 z-10">
                 <WishlistHeart productId={p.productId} hideCount />
               </div>
-              <FastLink href={p.href} prefetch className="flex flex-1 flex-col">
+              <IntentFastLink href={p.href} className="flex flex-1 flex-col">
                 <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[var(--glass-tile)]">
-                  <CatalogCardImage src={p.image} fallbackSrc={p.fallbackImage} alt={p.title} priority={i < 4} />
+                  <CatalogCardImage src={p.image} fallbackSrc={p.fallbackImage} placeholderSrc={p.placeholderImage} alt={p.title} priority={i < 4} />
                 </div>
                 <h3 className="mt-3 line-clamp-2 min-h-[2.4rem] text-center text-[14px] font-semibold leading-snug text-[color:var(--glass-text)]">
                   {p.title}
@@ -138,7 +140,7 @@ function FeaturedGrid({ products, catalogTotal }: { products: GlassProduct[]; ca
                   {formatStoreCurrency(p.price)}
                 </p>
                 <Rating rating={p.rating} reviews={p.reviews} />
-              </FastLink>
+              </IntentFastLink>
             </div>
           </li>
         ))}
