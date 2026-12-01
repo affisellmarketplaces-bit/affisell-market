@@ -17,6 +17,9 @@ const bodySchema = z
   })
   .strict()
 
+/** Order states a tracking push may never move to "shipped". */
+const TRACKING_REFUSED_STATUSES = ["pending_payment", "refunded", "cancelled", "canceled"] as const
+
 function verifyHmac(secret: string, raw: string, sigHeader: string | null): boolean {
   if (!sigHeader) return false
   const expected = createHmac("sha256", secret).update(raw, "utf8").digest("hex")
@@ -76,14 +79,38 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Order line not found for supplier_order_id" }, { status: 404 })
   }
 
-  await prisma.blindDropshipOrder.update({
+  // Idempotent: a supplier retry (timeout) or a replayed delivery of the SAME tracking number changes nothing and
+  // notifies nobody again. (The HMAC covers the body only, with no timestamp: replay is neutralised here.)
+  const current = await prisma.blindDropshipOrder.findUnique({
     where: { id: item.blindDropshipOrderId },
+    select: { status: true, trackingNumber: true, trackingCarrier: true },
+  })
+  if (!current) {
+    return NextResponse.json({ error: "Order not found" }, { status: 404 })
+  }
+  if (
+    current.status === "shipped" &&
+    current.trackingNumber === tracking_number &&
+    (current.trackingCarrier ?? "Carrier") === (tracking_carrier ?? "Carrier")
+  ) {
+    return NextResponse.json({ ok: true, idempotent: true })
+  }
+
+  // State guard (conditional write, race-safe): an unpaid, refunded or cancelled order is never turned into "shipped".
+  // Before, a tracking push on a `pending_payment` order made it "shipped", so Stripe's later payment confirmation
+  // (which requires `pending_payment`) was never applied; on a refunded order it re-opened the payout state.
+  const updated = await prisma.blindDropshipOrder.updateMany({
+    where: { id: item.blindDropshipOrderId, status: { notIn: [...TRACKING_REFUSED_STATUSES] } },
     data: {
       trackingNumber: tracking_number,
       trackingCarrier: tracking_carrier ?? "Carrier",
       status: "shipped",
     },
   })
+  if (updated.count === 0) {
+    console.warn("[supplier-tracking]", { result: "refused_order_state", sid, status: current.status })
+    return NextResponse.json({ error: "order_not_shippable", status: current.status }, { status: 409 })
+  }
 
   if (item.order.buyerUserId) {
     await prisma.notification.create({
