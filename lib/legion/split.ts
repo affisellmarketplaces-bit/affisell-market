@@ -104,6 +104,26 @@ export async function calculateLegionSplit(args: {
   }
 }
 
+/**
+ * What the filleul can really give up for the sponsor's override on ONE order, and where it comes from.
+ * The override is carved out of the affiliate's own share (commission first, then retained margin); when that
+ * share is smaller than `price × rate`, only what was carved out may ever be paid to the sponsor — the stored
+ * `legionOverrideAmount` is what `payLegionOverrideForOrder` transfers, so it must be `appliedCents`, never the
+ * theoretical override (otherwise Affisell pays the difference out of its own balance).
+ */
+export function planLegionOverrideReservation(args: {
+  overrideCents: number
+  affiliatePayoutCents: number
+  affiliateMarginRetainedCents: number
+}): { appliedCents: number; fromCommissionCents: number; fromMarginCents: number } {
+  const want = Math.max(0, Math.round(args.overrideCents))
+  const commission = Math.max(0, Math.round(args.affiliatePayoutCents))
+  const margin = Math.max(0, Math.round(args.affiliateMarginRetainedCents))
+  const appliedCents = Math.min(want, commission + margin)
+  const fromCommissionCents = Math.min(appliedCents, commission)
+  return { appliedCents, fromCommissionCents, fromMarginCents: appliedCents - fromCommissionCents }
+}
+
 export function getPayoutDueAt(from: Date = new Date()): string {
   const due = new Date(from.getTime() + PAYOUT_DELAY * 60 * 60 * 1000)
   return due.toISOString()
