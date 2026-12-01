@@ -1,0 +1,133 @@
+"""#67 — evaluation on a REAL catalogue sample (folder written by `npm run sample:visual-search`).
+
+Read-only, local, free: the photos never leave this machine; nothing is written back to Affisell.
+Usage: python3 evaluate_real_sample.py <sample_folder> [out.json]
+
+Protocol (fixed before seeing the data):
+  * products split by a hash of their id: 30 % CALIBRATION (only used to report what re-calibrated thresholds would
+    give — never to tune the headline numbers), 70 % EVALUATION;
+  * evaluation products: 80 % INDEXED (their photo #0 is in the index), 20 % ABSENT (kept out → "not in catalogue");
+  * queries: (a) another photo of an indexed product (real "same product, different photo"), (b) a simulated social
+    capture of photo #0, (c) photo #0 and a capture of ABSENT products, (d) out-of-domain images;
+  * thresholds FROZEN from the clothing POC (0.85 / 0.065 / 0.70) for the headline numbers;
+  * exact duplicates (same bytes) and near-duplicates (cosine >= 0.97) between DIFFERENT products are reported, and a
+    "wrong product" that is such a twin is counted apart (supplier duplicate, not a recognition error).
+"""
+import hashlib, io, json, os, random, sys
+from collections import defaultdict
+import numpy as np
+from PIL import Image
+import skimage.data as skd
+from embed import Embedder
+from captures import standard  # same simulated capture as the clothing POC
+
+EXACT_MIN_SCORE, EXACT_MIN_GAP, SIMILAR_MIN = 0.85, 0.065, 0.70
+folder = sys.argv[1]; out_path = sys.argv[2] if len(sys.argv) > 2 else "real-sample-results.json"
+manifest = json.load(open(os.path.join(folder, "manifest.json")))
+random.seed(7)
+
+def bucket(pid, salt):
+    return int(hashlib.sha256((salt + pid).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+
+products = [p for p in manifest["products"] if any("file" in ph for ph in p["photos"])]
+def photos(p): return [ph for ph in p["photos"] if "file" in ph]
+def load(ph):
+    try: return Image.open(os.path.join(folder, ph["file"])).convert("RGB")
+    except Exception: return None
+
+calib = [p for p in products if bucket(p["productId"], "calib") < 0.30]
+evalp = [p for p in products if bucket(p["productId"], "calib") >= 0.30]
+indexed = [p for p in evalp if bucket(p["productId"], "absent") < 0.80]
+absent = [p for p in evalp if bucket(p["productId"], "absent") >= 0.80]
+
+e = Embedder("fp32")
+def enc(ims):
+    ims = [i for i in ims]
+    return np.concatenate([e(ims[i:i + 32]) for i in range(0, len(ims), 32)]) if ims else np.zeros((0, 1280), np.float32)
+
+idx_imgs, idx_meta = [], []
+for p in indexed:
+    im = load(photos(p)[0])
+    if im is not None: idx_imgs.append(im); idx_meta.append(p)
+C = enc(idx_imgs)
+idx_ids = np.array([p["productId"] for p in idx_meta]); idx_cat = np.array([p["category"] for p in idx_meta])
+idx_sha = [photos(p)[0].get("sha256") for p in idx_meta]
+
+# duplicates between different products (same bytes / near-identical embeddings)
+sha_groups = defaultdict(set)
+for p in products:
+    for ph in photos(p): sha_groups[ph.get("sha256")].add(p["productId"])
+exact_dup_groups = [sorted(g) for k, g in sha_groups.items() if k and len(g) > 1]
+SS = C @ C.T; np.fill_diagonal(SS, -1)
+near_pairs = [(idx_ids[i], idx_ids[j]) for i, j in zip(*np.where(np.triu(SS >= 0.97, 1)))]
+twin_of = defaultdict(set)
+for a, b in near_pairs: twin_of[a].add(b); twin_of[b].add(a)
+for g in exact_dup_groups:
+    for a in g: twin_of[a].update(set(g) - {a})
+
+def decide(Q):
+    S = Q @ C.T; srt = -np.sort(-S, axis=1); best, gap = srt[:, 0], srt[:, 0] - srt[:, 1]
+    tier = np.where((best >= EXACT_MIN_SCORE) & (gap >= EXACT_MIN_GAP), "exact", np.where(best >= SIMILAR_MIN, "similar", "none"))
+    return S, tier, idx_ids[S.argmax(1)], best
+
+def present_report(name, pairs):  # pairs: (image, true product id, category)
+    if not pairs: return {"queries": 0}
+    Q = enc([im for im, _, _ in pairs]); S, tier, top, best = decide(Q)
+    truth = np.array([t for _, t, _ in pairs]); cats = [c for _, _, c in pairs]
+    right = top == truth
+    twin = np.array([top[i] in twin_of[truth[i]] for i in range(len(truth))])
+    rank = [int(np.where(idx_ids[np.argsort(-S[i])] == truth[i])[0][0]) + 1 for i in range(len(truth))]
+    per_cat = defaultdict(lambda: {"queries": 0, "top1": 0, "top5": 0, "exact_right": 0, "exact_wrong": 0})
+    for i, c in enumerate(cats):
+        d = per_cat[c]; d["queries"] += 1; d["top1"] += int(right[i]); d["top5"] += int(rank[i] <= 5)
+        d["exact_right"] += int(tier[i] == "exact" and right[i]); d["exact_wrong"] += int(tier[i] == "exact" and not right[i] and not twin[i])
+    r = {"queries": len(pairs), "top1_right": int(right.sum()), "top5_right": int(sum(x <= 5 for x in rank)),
+         "top1_is_a_duplicate_twin": int((~right & twin).sum()),
+         "said_exact_right": int(((tier == "exact") & right).sum()), "said_exact_twin": int(((tier == "exact") & ~right & twin).sum()),
+         "said_exact_WRONG": int(((tier == "exact") & ~right & ~twin).sum()),
+         "said_similar": int((tier == "similar").sum()), "said_none": int((tier == "none").sum()),
+         "per_category": dict(per_cat)}
+    print(name, {k: v for k, v in r.items() if k != "per_category"}); return r
+
+def absent_report(name, ims):
+    if not ims: return {"queries": 0}
+    _, tier, _, best = decide(enc(ims))
+    r = {"queries": len(ims), "said_exact_FALSE_ALARM": int((tier == "exact").sum()), "said_similar": int((tier == "similar").sum()), "said_none": int((tier == "none").sum())}
+    print(name, r); return r
+
+out = {"protocol": __doc__, "thresholds_frozen": {"exact_min_score": EXACT_MIN_SCORE, "exact_min_gap": EXACT_MIN_GAP, "similar_min_score": SIMILAR_MIN},
+       "volumes": {"products_in_manifest": len(manifest["products"]), "products_with_a_photo": len(products), "calibration": len(calib), "evaluation": len(evalp),
+                   "indexed": len(idx_meta), "absent": len(absent), "photos_on_disk": sum(len(photos(p)) for p in products), "download_failures": manifest.get("failures", {}),
+                   "by_category_in_manifest": manifest.get("byCategory", {})},
+       "duplicates": {"exact_same_bytes_groups": len(exact_dup_groups), "products_in_exact_groups": sum(len(g) for g in exact_dup_groups),
+                      "near_identical_pairs_among_indexed": len(near_pairs)}}
+
+# leak guard: a "different photo" with the same bytes as the indexed photo #0 is not a different photo → skipped
+other_photo, skipped_same_bytes = [], 0
+for p in idx_meta:
+    first_sha = photos(p)[0].get("sha256")
+    for ph in photos(p)[1:]:
+        if ph.get("sha256") and ph.get("sha256") == first_sha:
+            skipped_same_bytes += 1; continue
+        im = load(ph)
+        if im is not None: other_photo.append((im, p["productId"], p["category"]))
+out["volumes"]["other_photos_skipped_same_bytes_as_indexed"] = skipped_same_bytes
+out["same_product_other_photo"] = present_report("autre_photo", other_photo)
+out["social_capture_of_indexed_photo"] = present_report("capture", [(standard(im), p["productId"], p["category"]) for im, p in zip(idx_imgs, idx_meta)])
+abs_imgs = [im for im in (load(photos(p)[0]) for p in absent) if im is not None]
+out["absent_photo"] = absent_report("absent_photo", abs_imgs)
+out["absent_capture"] = absent_report("absent_capture", [standard(im) for im in abs_imgs])
+ood = []
+for n in ["astronaut", "coffee", "chelsea", "rocket", "camera", "hubble_deep_field", "immunohistochemistry", "retina", "colorwheel", "logo", "page", "text", "horse", "grass", "gravel", "brick", "moon", "clock", "coins"]:
+    a = getattr(skd, n)(); a = (a * 255).astype(np.uint8) if a.dtype != np.uint8 else a
+    ood.append(standard(Image.fromarray(a).convert("RGB")))
+out["out_of_domain_capture"] = absent_report("hors_domaine", ood)
+
+# what re-calibration on the CALIBRATION split alone would suggest (reported, not applied)
+cal_pairs = [(load(ph), p["productId"]) for p in calib for ph in photos(p)[:1]]
+out["calibration_split_note"] = "calibration products are not in the index; their best-score distribution bounds the 'absent' false-alarm side"
+if cal_pairs:
+    _, _, _, best = decide(enc([im for im, _ in cal_pairs if im is not None]))
+    out["calibration_absent_best_score_quantiles"] = {q: round(float(np.quantile(best, q)), 3) for q in [0.5, 0.9, 0.95, 0.99]}
+json.dump(out, open(out_path, "w"), indent=2, default=str)
+print("written", out_path)

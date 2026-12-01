@@ -1,0 +1,32 @@
+import io, random
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+
+def ui_frame(img, top="@shop.style  · Suivre", bottom="Lien en bio ! #ootd #promo -40%", width=360):
+    img = img.resize((width, int(width * img.size[1] / img.size[0])))
+    canvas = Image.new("RGB", (width, img.size[1] + 100), (18, 18, 18)); canvas.paste(img, (0, 40))
+    d = ImageDraw.Draw(canvas); d.text((10, 12), top, fill=(255, 255, 255)); d.text((10, img.size[1] + 52), bottom, fill=(255, 255, 255))
+    return canvas
+
+def jpeg(img, q):
+    b = io.BytesIO(); img.save(b, "JPEG", quality=q); b.seek(0); return Image.open(b).convert("RGB")
+
+def standard(img):  # the capture used in the first bench
+    w, h = img.size; s = random.uniform(0.80, 0.95); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-2, 2), fillcolor=(255, 255, 255))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.9, 1.1))
+    return jpeg(ui_frame(img), 55)
+
+def hard(img):  # harder: tight crop, stronger rotation, lighting, blur, low quality, sometimes mirrored, sticker over it
+    w, h = img.size; s = random.uniform(0.55, 0.8); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-10, 10), fillcolor=(240, 240, 240))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.65, 1.35))
+    img = ImageEnhance.Color(img).enhance(random.uniform(0.6, 1.4))
+    if random.random() < 0.5: img = img.filter(ImageFilter.GaussianBlur(random.uniform(0.5, 1.8)))
+    if random.random() < 0.3: img = ImageOps.mirror(img)
+    img = ui_frame(img, width=280)
+    d = ImageDraw.Draw(img); x, y = random.randint(20, 180), random.randint(60, max(61, img.size[1] - 120))
+    d.rectangle((x, y, x + 90, y + 34), fill=(255, 40, 90)); d.text((x + 8, y + 10), "PROMO -50%", fill=(255, 255, 255))
+    return jpeg(img, random.randint(25, 45))
+
