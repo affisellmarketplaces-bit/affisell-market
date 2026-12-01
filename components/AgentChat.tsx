@@ -15,6 +15,7 @@ import { AgentCommandBrief } from "@/components/agent/agent-command-brief"
 import type { AgentHistoryApiResponse } from "@/lib/agent-history"
 import type { AgentSearchToolResult } from "@/lib/agent-product-card-types"
 import { getOrCreateAgentSessionId } from "@/lib/agent-session"
+import { compressImageFileToDataUrl } from "@/lib/client-image-compress"
 import { safeRandomId } from "@/lib/safe-random-id"
 import type { UIMessage } from "ai"
 
@@ -49,6 +50,34 @@ function parseCheckoutFromText(text: string): { cleanedText: string; checkoutUrl
   return {
     cleanedText: text.replace(m[0], "").trim(),
     checkoutUrl: m[1].trim() || null,
+  }
+}
+
+type VisionResponse = AgentSearchToolResult & { keywords?: string; error?: string }
+
+/** Phone photos are compressed before upload (`compressImageFileToDataUrl`, ≤ 768 px), so the pick limit is generous. */
+const MAX_PICKED_IMAGE_BYTES = 20 * 1024 * 1024
+
+/**
+ * Same photo analysed twice in one visit (retry, back-and-forth) → one paid vision call. Keyed by a SHA-256 of the
+ * compressed image; tab memory only (no storage, nothing kept after the visit), at most 8 entries.
+ */
+const visionResultCache = new Map<string, VisionResponse>()
+function rememberVisionResult(key: string, value: VisionResponse) {
+  visionResultCache.set(key, value)
+  while (visionResultCache.size > 8) {
+    const oldest = visionResultCache.keys().next().value
+    if (oldest === undefined) break
+    visionResultCache.delete(oldest)
+  }
+}
+async function visionCacheKey(dataUrl: string): Promise<string | null> {
+  try {
+    if (!dataUrl || typeof crypto === "undefined" || !crypto.subtle) return null
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataUrl))
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
+  } catch {
+    return null
   }
 }
 
@@ -136,14 +165,23 @@ export function AgentChat() {
       setVisionError(null)
       clearError()
       try {
-        const formData = new FormData()
-        formData.append("image", imageFile)
-        const res = await fetch("/api/agent/vision", { method: "POST", body: formData })
-        const data = (await res.json()) as (AgentSearchToolResult & { keywords?: string; error?: string })
-        console.log("[agent/vision] response", data)
-        if (!res.ok || !Array.isArray(data.products)) {
-          setVisionError(data.error ?? "Analyse visuelle indisponible.")
-          return
+        // The compressed photo (≤ 768 px JPEG, `onPickImage`) — never the original file: a phone photo is 3–12 MB.
+        const image = visionPreview ?? ""
+        const key = await visionCacheKey(image)
+        let data = key ? visionResultCache.get(key) : undefined
+        if (!data) {
+          const res = await fetch("/api/agent/vision", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ image }),
+          })
+          const fresh = (await res.json()) as VisionResponse
+          if (!res.ok || !Array.isArray(fresh.products)) {
+            setVisionError(fresh.error ?? "Analyse visuelle indisponible.")
+            return
+          }
+          data = fresh
+          if (key) rememberVisionResult(key, fresh)
         }
         const output: string[] = []
         for (const p of data.products) {
@@ -257,17 +295,19 @@ export function AgentChat() {
       setVisionError("Format invalide. Utilisez JPG, PNG ou WEBP.")
       return
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setVisionError("Image trop lourde (max 5MB).")
+    // Only the compressed copy is sent, so a full-size phone photo is accepted (it used to be refused above 5 MB).
+    if (file.size > MAX_PICKED_IMAGE_BYTES) {
+      setVisionError("Image trop lourde (max 20 Mo).")
       return
     }
 
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const r = new FileReader()
-      r.onload = () => resolve(typeof r.result === "string" ? r.result : "")
-      r.onerror = () => reject(new Error("read-failed"))
-      r.readAsDataURL(file)
-    })
+    let base64 = ""
+    try {
+      base64 = await compressImageFileToDataUrl(file)
+    } catch {
+      setVisionError("Image illisible. Essayez une autre photo.")
+      return
+    }
 
     if (!base64) return
     setVisionPreview(base64)
