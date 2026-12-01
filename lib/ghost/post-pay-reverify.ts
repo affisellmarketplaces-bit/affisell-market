@@ -44,9 +44,20 @@ function padGhostProductFields<T extends Record<string, unknown>>(product: T) {
   }
 }
 
+export class GhostRefundFailedError extends Error {
+  constructor(
+    readonly sessionId: string,
+    readonly productId: string,
+    readonly cause_: string,
+  ) {
+    super(`ghost_oos_refund_failed:${sessionId}:${productId}:${cause_}`.slice(0, 500))
+    this.name = "GhostRefundFailedError"
+  }
+}
+
 /**
  * Re-vérif Ghost après paiement, avant fulfill.
- * Si OOS → refund PI + email + skip fulfill.
+ * Si OOS → refund PI + email + skip fulfill. Si le remboursement échoue → GhostRefundFailedError (le webhook est rejoué).
  */
 export async function ghostReverifyBeforeFulfill(
   session: Stripe.Checkout.Session
@@ -158,20 +169,26 @@ export async function ghostReverifyBeforeFulfill(
         ? session.payment_intent
         : session.payment_intent?.id
 
-    if (pi) {
-      try {
-        const stripe = getStripeClient()
-        await stripe.refunds.create(
-          { payment_intent: pi, reason: "requested_by_customer" },
-          { idempotencyKey: `ghost-oos-refund:${session.id}:${product.id}` }
-        )
-      } catch (e) {
-        console.log("[ghost-webhook]", {
-          result: "refund_failed",
-          sessionId: session.id,
-          error: e instanceof Error ? e.message : String(e),
-        })
-      }
+    // The buyer is told "refunded" and the order is NOT fulfilled only once Stripe has accepted the refund. Before,
+    // a failed refund (Stripe error, network) was only logged: the buyer was charged, received a "remboursement
+    // instantané" email, and nothing was fulfilled nor refunded. Now a refund that cannot be made THROWS: the webhook
+    // is recorded failed and Stripe retries it (same idempotency key → never two refunds); on the retry, a product back
+    // in stock is simply fulfilled.
+    if (!pi) {
+      void opsWebhookAlert(`[Ghost] OOS after payment but no payment_intent to refund session=${session.id}`)
+      throw new GhostRefundFailedError(session.id, product.id, "no_payment_intent")
+    }
+    try {
+      const stripe = getStripeClient()
+      await stripe.refunds.create(
+        { payment_intent: pi, reason: "requested_by_customer" },
+        { idempotencyKey: `ghost-oos-refund:${session.id}:${product.id}` }
+      )
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e)
+      console.error("[ghost-webhook]", { result: "refund_failed", sessionId: session.id, productId: product.id, error })
+      void opsWebhookAlert(`[Ghost] OOS refund FAILED session=${session.id} product=${product.id} — webhook will retry`)
+      throw new GhostRefundFailedError(session.id, product.id, error)
     }
 
     const email =
