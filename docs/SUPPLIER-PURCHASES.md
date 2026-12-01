@@ -160,12 +160,13 @@ Run the PostgreSQL suites with
 They run only on a local throwaway database.
 
 
-## Queued placements re-check the channel when they run
+## Queued placements re-check the channel when they run (defence in depth)
 
 The batch engine checks the channels once, before paying and claiming. A BullMQ placement job runs later and is retried
-with backoff, so `processPlaceSupplierOrderJob` re-checks the ADAPTER channel (`aliexpress` / `cj` / `partner_rest`)
-just before calling the supplier. Refused → nothing is placed, the job ends without retry, the supplier order is FAILED
+with backoff. The adapters already re-check the policy when they continue a held claim (`guardSupplierPurchase` with
+`heldToken`: CJ, partner REST, AliExpress), so a closed channel was already refused at execution. The worker
+(`processPlaceSupplierOrderJob`) now ALSO checks the adapter channel before resolving the adapter, so a future adapter
+that forgets the guard is still stopped: nothing is placed, the job ends without retry, the supplier order is FAILED
 (`supplier_purchase_blocked:<reason>`), the marketplace orders go to MANUAL_REQUIRED, and a paid claim is stored
-`uncertain` (never re-claimable, so nothing pays twice). `supplier_payment` is not re-checked there: the engine's
-payment has already happened. Log: `[supplier-purchase] place_order_blocked_at_execution`. Test:
-`lib/__tests__/place-order-worker-gate.test.ts`.
+`uncertain` (never re-claimable). `supplier_payment` is not re-checked there: the engine's payment has already
+happened. Log: `[supplier-purchase] place_order_blocked_at_execution`. Test: `lib/__tests__/place-order-worker-gate.test.ts`.
