@@ -158,3 +158,14 @@ zero with `migrate deploy`.
 Run the PostgreSQL suites with
 `PGHOST=/tmp PGPORT=55432 PGUSER=postgres PGDATABASE=affi npx tsx --conditions react-server scripts/sql/<suite>.ts`.
 They run only on a local throwaway database.
+
+
+## Queued placements re-check the channel when they run
+
+The batch engine checks the channels once, before paying and claiming. A BullMQ placement job runs later and is retried
+with backoff, so `processPlaceSupplierOrderJob` re-checks the ADAPTER channel (`aliexpress` / `cj` / `partner_rest`)
+just before calling the supplier. Refused → nothing is placed, the job ends without retry, the supplier order is FAILED
+(`supplier_purchase_blocked:<reason>`), the marketplace orders go to MANUAL_REQUIRED, and a paid claim is stored
+`uncertain` (never re-claimable, so nothing pays twice). `supplier_payment` is not re-checked there: the engine's
+payment has already happened. Log: `[supplier-purchase] place_order_blocked_at_execution`. Test:
+`lib/__tests__/place-order-worker-gate.test.ts`.
