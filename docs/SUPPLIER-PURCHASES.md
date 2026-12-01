@@ -19,7 +19,7 @@ lock sits in the choke points, so an entry point cannot bypass it.
 | D | Admin retry | `lib/admin/auto-fulfill/retry-auto-buy.ts` | admin | as A |
 | E | Manual / cron fulfil | `app/api/orders/[id]/fulfill/route.ts` → `fulfillAffisellOrderWithAliExpress` | admin or `CRON_SECRET` | ① |
 | F | Ops create-order | `app/api/aliexpress/order/create/route.ts` | `CRON_SECRET` | ① (needs `orderId` or `idempotencyKey`) |
-| G | Blind dropship | `inngest/functions/fulfill-blind-dropship-order.ts` → `lib/blind-dropship-fulfill.ts` | `payment_intent.succeeded` (blind) | ④ |
+| G | Blind dropship | `inngest/functions/fulfill-blind-dropship-order.ts` → `lib/blind-dropship-fulfill.ts` | `payment_intent.succeeded` (blind) | ④ + the supplier's Stripe Connect payment, made BEFORE the order: policy `supplier_payment` AND `partner_rest` (closed → `awaiting_manual_payment`, nothing sent) and idempotency key `blind_supplier_pay_<order>_<supplier>` (a retry / concurrent run pays once) |
 | H | Engine → CJ adapter | `lib/suppliers/adapters/cj-dropshipping.adapter.ts` · `placeOrder` (creates **and pays**) | engine, inline or worker | ③ |
 | I | Engine → AliExpress / blind-REST adapters | `aliexpress.adapter.ts`, `blind-rest.adapter.ts` | engine, inline or worker | ①, ④ |
 | J | China buying agents | `lib/china-buying/route-china-buy.ts` → `adapters/superbuy.ts`, `anovabuy.ts` | after payment, supplier import, `/api/supplier/china-buy` | ⑦ |

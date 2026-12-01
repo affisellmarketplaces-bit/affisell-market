@@ -17,7 +17,7 @@ const MARKERS: Array<[RegExp, string]> = [
   [/purchase\/route|items\/route/, "China buying agent purchase"],
   [/issuing\.cards\.create/, "Stripe Issuing card (pays a supplier)"],
   [/walletBalanceCents:\s*\{\s*decrement|"walletBalanceCents"\s*-/, "supplier wallet debit"],
-  [/supplier_pay_|transfers\.create\([\s\S]{0,400}providerId/, "Stripe Connect transfer to a supplier"],
+  [/supplier_pay_|transfers\.create\([\s\S]{0,400}(providerId|blindDropshipOrderId)/, "Stripe Connect transfer to a supplier"],
 ]
 const GATED = /guardSupplierPurchase|supplierPurchaseDecision|beginSupplierPurchase|chinaAgentPurchase\(/
 /** Code only: a marker inside a comment is not a purchase. */
@@ -56,6 +56,7 @@ describe("supplier purchase inventory", () => {
       "lib/aliexpress-ds-create-order.ts",
       "lib/suppliers/adapters/cj-dropshipping.adapter.ts",
       "lib/suppliers/rest-adapter.ts",
+      "lib/blind-dropship-fulfill.ts",
       "lib/china-buying/adapters/superbuy.ts",
       "lib/china-buying/adapters/anovabuy.ts",
       "lib/fulfillment/stripe-issuing-card.ts",
