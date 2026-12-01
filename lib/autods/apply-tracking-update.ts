@@ -6,6 +6,7 @@ import { registerPartnerTrackingForCarrierDelivery } from "@/lib/order-carrier-d
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
 import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
+import { runAfterResponse } from "@/lib/after-response"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -26,6 +27,25 @@ export type ApplyAutoDsTrackingResult = {
 
 function normalizeStatus(status: string): string {
   return status.trim().toUpperCase() || "PROCESSING"
+}
+
+/**
+ * How far an order has gone: DELIVERED > SHIPPED > any stage before shipment (PROCESSING, ORDERED, FAILED…).
+ * AutoDS — like any webhook sender — retries and does not guarantee delivery order: a late "SHIPPED" after "DELIVERED"
+ * put the order back to SHIPPED, a late "FAILED" after "SHIPPED" put a shipped order back in the ops MANUAL_REQUIRED
+ * queue (risk of a manual re-purchase). Complements the guarded shipment writer (money state, first-shipment claim).
+ */
+export function autodsProgressRank(status: string | null | undefined): number {
+  const s = (status ?? "").trim().toUpperCase()
+  if (!s) return 0
+  if (s === "DELIVERED") return 3
+  if (s === "SHIPPED") return 2
+  return 1
+}
+
+function currentProgressRank(order: { autodsStatus: string | null; fulfillmentStatus: string | null }): number {
+  const f = (order.fulfillmentStatus ?? "").toUpperCase()
+  return Math.max(autodsProgressRank(order.autodsStatus), f === "DELIVERED" ? 3 : f === "SHIPPED" ? 2 : 0)
 }
 
 export async function applyAutoDsTrackingUpdate(args: {
@@ -89,6 +109,21 @@ export async function applyAutoDsTrackingUpdate(args: {
     return { ok: true, orderId: order.id, skipped: "unchanged", updated: false }
   }
 
+  // Late / out-of-order event: never move an order BACKWARDS (same stage, e.g. a tracking correction, still applies).
+  // Decided on the snapshot: AutoDS sends one order's events in sequence, so a stale event is a late retry seen after
+  // the newer one committed. Residual window (documented): two events of different stages for the SAME order
+  // processed in the same few milliseconds.
+  if (autodsProgressRank(nextStatus) < currentProgressRank(order)) {
+    await logAutoDsFulfillmentEvent({
+      orderId: order.id,
+      event: `${args.event}:stale`,
+      response: { skipped: "stale_status", current: order.autodsStatus, incoming: nextStatus },
+      source: args.source,
+    })
+    console.log("[autods]", { orderId: order.id, autodsOrderId, result: "stale_status", current: order.autodsStatus, incoming: nextStatus })
+    return { ok: true, orderId: order.id, skipped: "stale_status", updated: false, emailSent: false }
+  }
+
   const isShipEvent = nextStatus === "SHIPPED" || nextStatus === "DELIVERED"
   const wantsShippedEmail = nextStatus === "SHIPPED" && Boolean(nextTracking) && !order.autodsShippedEmailSentAt
 
@@ -124,8 +159,11 @@ export async function applyAutoDsTrackingUpdate(args: {
   if (outcome.kind === "refused") {
     console.warn("[autods]", { orderId: order.id, autodsOrderId, autodsStatus: nextStatus, result: "shipment_refused", reason: outcome.reason })
     if (isShipEvent) {
-      void opsWebhookAlert(
-        `[autods] ${nextStatus} for order ${order.id} (${outcome.reason}): goods may have left — recall or recover`,
+      // after(): kept alive by the platform once the response is sent (a floating promise can be cut off).
+      await runAfterResponse("autods:ops-alert-shipment-refused", () =>
+        opsWebhookAlert(
+          `[autods] ${nextStatus} for order ${order.id} (${outcome.reason}): goods may have left — recall or recover`,
+        ),
       )
     }
     await logAutoDsFulfillmentEvent({
@@ -140,11 +178,13 @@ export async function applyAutoDsTrackingUpdate(args: {
   const shippedNow = wantsShippedEmail && outcome.first
 
   if (shippedNow && nextTracking) {
-    void registerPartnerTrackingForCarrierDelivery({
-      orderId: order.id,
-      trackingNumber: nextTracking,
-      carrier: nextCarrier,
-    })
+    await runAfterResponse("autods:register-carrier-tracking", () =>
+      registerPartnerTrackingForCarrierDelivery({
+        orderId: order.id,
+        trackingNumber: nextTracking,
+        carrier: nextCarrier,
+      }),
+    )
     await recordOrderTrackingEvent({
       orderId: order.id,
       eventType: "TRACKING_REGISTERED",
@@ -198,19 +238,26 @@ export async function applyAutoDsTrackingUpdate(args: {
   })
 
   if (shippedNow && nextTracking) {
-    void notifyMarketplaceOrderShipped(order.id, {
-      trackingNumber: nextTracking,
-      trackingUrl: nextTrackingUrl,
-      carrier: nextCarrier,
-    })
-
-    if (order.medusaOrderId) {
-      void syncAffisellShipmentToMedusaIfNeeded({
-        affisellOrderId: order.id,
-        medusaOrderId: order.medusaOrderId,
+    // after(): the claim (autodsShippedEmailSentAt) is committed; a floating promise cut off by the platform would lose
+    // the e-mail for good. at-least-once delivery needs the outbox (claude/architecture-webhook-inbox-outbox.md).
+    await runAfterResponse("autods:notify-shipped", () =>
+      notifyMarketplaceOrderShipped(order.id, {
         trackingNumber: nextTracking,
-        trackingCarrier: nextCarrier,
-      })
+        trackingUrl: nextTrackingUrl,
+        carrier: nextCarrier,
+      }),
+    )
+
+    const medusaOrderId = order.medusaOrderId
+    if (medusaOrderId) {
+      await runAfterResponse("autods:medusa-shipment-sync", () =>
+        syncAffisellShipmentToMedusaIfNeeded({
+          affisellOrderId: order.id,
+          medusaOrderId,
+          trackingNumber: nextTracking,
+          trackingCarrier: nextCarrier,
+        }),
+      )
     }
   }
 
