@@ -66,7 +66,6 @@ const lower = (v: string | null | undefined) => norm(v).toLowerCase()
 const upper = (v: string | null | undefined) => norm(v).toUpperCase()
 
 const UNPAID_STATUS = new Set(["", "pending", "pending_payment", "awaiting_payment", "payment_failed"])
-const REFUND_SETTLEMENTS = new Set(["REFUNDED", "REFUND_PENDING_CLAWBACK"])
 
 export function isClosed(s: Pick<OrderState, "status" | "paymentSettlementStatus">): boolean {
   return isOrderClosedForPayout(s)
