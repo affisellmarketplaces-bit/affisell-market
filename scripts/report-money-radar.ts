@@ -41,11 +41,19 @@ async function main(): Promise<number> {
     } else {
       console.log(`[money-radar] orders since ${since.toISOString().slice(0, 10)}: ${summary.orders} ${JSON.stringify(summary.byVerdict)}`)
       console.log(`[money-radar] money at risk: ${(summary.atRiskCents / 100).toFixed(2)} €`)
+      for (const [nature, n] of Object.entries(summary.byNature)) {
+        if (n.orders) console.log(`   ${nature}: ${n.orders} order(s), ${(n.atRiskCents / 100).toFixed(2)} € (recoverable ${(n.recoverableCents / 100).toFixed(2)} €)`)
+      }
       for (const c of summary.byCode) console.log(`   ${c.code}: ${c.orders} order(s), ${(c.atRiskCents / 100).toFixed(2)} €`)
-      for (const t of summary.top) {
-        const d = diagnoses.find((x) => x.orderId === t.orderId)!
-        console.log(`\n   [${d.verdict}] ${d.orderId} — at risk ${(d.atRiskCents / 100).toFixed(2)} €`)
-        for (const f of d.findings) console.log(`     · ${f.explanation}\n       → ${f.nextStep} (${f.actor})`)
+      for (const q of summary.queue.slice(0, 20)) {
+        const d = diagnoses.find((x) => x.orderId === q.orderId)!
+        console.log(`\n   [P${q.priority} ${d.verdict}] ${d.orderId} — at risk ${(d.atRiskCents / 100).toFixed(2)} €`)
+        for (const f of d.findings) {
+          console.log(`     · [${f.nature}] ${f.explanation}`)
+          console.log(`       pourquoi : ${f.reasoning}`)
+          console.log(`       preuves : ${f.evidence.join(" · ")}`)
+          console.log(`       → ${f.nextStep} (${f.actor}, récupérable ${(f.recoverableCents / 100).toFixed(2)} €)`)
+        }
       }
     }
     if (summary.byVerdict.loss_detected + summary.byVerdict.action_required > 0) return 2
