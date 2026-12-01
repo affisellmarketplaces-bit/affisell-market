@@ -275,7 +275,7 @@ describe.skipIf(!RUN_DB)("guarded shipment writes — real PostgreSQL, two conne
           const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
           signal()
           await untilBlocked()
-          const [{ ok }] = await prisma.$queryRaw<Array<{ ok: boolean }>>`SELECT pg_terminate_backend(${pid}) AS ok` // the crash, while A waits
+          const [{ ok }] = await prisma.$queryRaw<Array<{ ok: boolean }>>`SELECT pg_terminate_backend(${pid}::int) AS ok` // the crash, while A waits
           terminated = ok
           await new Promise((r) => setTimeout(r, 2_000))
         },
