@@ -69,8 +69,19 @@ describe("writeOrderShipment — normal path and idempotence", () => {
     const r = order()
     const db = fakeOrderDb([r])
     const out = await writeOrderShipment(db, ship(r, { isShipEvent: false, facts: { fulfillmentStatus: "ORDERED" } }))
-    expect(out).toEqual({ kind: "facts_recorded", first: false, reason: "not_ship_event" })
+    expect(out).toEqual({ kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: false })
     expect(r).toMatchObject({ status: "paid", shippedAt: null })
+  })
+
+  it("tracking number before shipment: the first number is claimed once, even by concurrent deliveries", async () => {
+    const r = order()
+    const db = fakeOrderDb([r])
+    const stale = snap(r)
+    const outs = await Promise.all(
+      [1, 2, 3].map(() => writeOrderShipment(db, ship(r, { snapshot: stale, isShipEvent: false, facts: { fulfillmentStatus: "ORDERED", trackingNumber: "TRK1" } }))),
+    )
+    expect(outs.filter((o) => o.kind === "facts_recorded" && o.trackingFirst)).toHaveLength(1)
+    expect(r).toMatchObject({ trackingNumber: "TRK1", status: "paid", shippedAt: null })
   })
 })
 
@@ -159,3 +170,44 @@ describe("writeOrderShipment — races (a money event lands between the read and
     expect(out.kind).toBe("refused")
   })
 })
+
+describe("writeOrderShipment — progressGuard (late / out-of-order events decided in the statement)", () => {
+  const progressed = { fulfillmentStatus: { notIn: ["DELIVERED" as const] } }
+  it("DELIVERED and a late SHIPPED read the same snapshot and race: the order never goes back to SHIPPED", async () => {
+    const r = order({ fulfillmentStatus: "ORDERED" })
+    const db = fakeOrderDb([r])
+    const stale = snap(r)
+    const [d, sOut] = await Promise.all([
+      writeOrderShipment(db, ship(r, { snapshot: stale, facts: { fulfillmentStatus: "DELIVERED" as const, trackingNumber: "TRK1" } })),
+      writeOrderShipment(db, ship(r, { snapshot: stale, progressGuard: progressed, alwaysData: { autodsStatus: "SHIPPED" } })),
+    ])
+    expect(r.fulfillmentStatus).toBe("DELIVERED")
+    expect([d.kind, sOut.kind]).toEqual(["shipped", "stale"])
+  })
+
+  it("without a guard the same race regresses (what the guard prevents)", async () => {
+    const r = order({ fulfillmentStatus: "ORDERED" })
+    const db = fakeOrderDb([r])
+    const stale = snap(r)
+    await Promise.all([
+      writeOrderShipment(db, ship(r, { snapshot: stale, facts: { fulfillmentStatus: "DELIVERED" as const } })),
+      writeOrderShipment(db, ship(r, { snapshot: stale })),
+    ])
+    expect(r.fulfillmentStatus).toBe("SHIPPED")
+  })
+
+  it("a progressed order that is ALSO closed is reported closed, not stale (money first)", async () => {
+    const r = order({ status: "refunded", fulfillmentStatus: "DELIVERED" })
+    const db = fakeOrderDb([r])
+    expect((await writeOrderShipment(db, ship(r, { snapshot: { ...snap(r), status: "paid" }, progressGuard: progressed }))).kind).toBe("refused")
+  })
+
+  it("stale writes only the writer's own facts", async () => {
+    const r = order({ fulfillmentStatus: "DELIVERED", status: "shipped", shippedAt: T0, autodsStatus: "DELIVERED" })
+    const db = fakeOrderDb([r])
+    const out = await writeOrderShipment(db, ship(r, { progressGuard: progressed, alwaysData: { autodsStatus: "SHIPPED" } }))
+    expect(out).toEqual({ kind: "stale", first: false })
+    expect(r).toMatchObject({ fulfillmentStatus: "DELIVERED", status: "shipped", shippedAt: T0, autodsStatus: "SHIPPED" })
+  })
+})
+
