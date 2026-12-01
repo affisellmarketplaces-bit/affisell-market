@@ -43,8 +43,16 @@ export function rateLimitStoreMode(env: NodeJS.ProcessEnv = process.env): RateLi
   return v === "shadow" || v === "shared" ? v : "legacy"
 }
 
-/** INCR + PTTL + PEXPIRE in one round-trip. A key without TTL (left by the old two-step code) gets one now. */
-export const HIT_SCRIPT = `local c = redis.call('INCR', KEYS[1])
+/**
+ * INCR + PTTL + PEXPIRE in one round-trip. A key without TTL (left by the old two-step code) gets one now; a key holding
+ * garbage (non-integer, wrong type) is reset instead of failing — one corrupted counter used to open the breaker and
+ * disable the shared quota for EVERY visitor for 30 s (reproduced on a real redis-server, 2026-12-01).
+ */
+export const HIT_SCRIPT = `local ok, c = pcall(redis.call, 'INCR', KEYS[1])
+if not ok then
+  redis.call('DEL', KEYS[1])
+  c = redis.call('INCR', KEYS[1])
+end
 local t = redis.call('PTTL', KEYS[1])
 if c == 1 or t < 0 then
   redis.call('PEXPIRE', KEYS[1], ARGV[1])
@@ -149,6 +157,15 @@ export function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, deadline]).finally(() => clearTimeout(timer))
 }
 
+/** Deadline, refused/reset/closed connection, DNS, fetch failure → the store is unavailable. */
+export function isTransportFailure(err: unknown): boolean {
+  if (!(err instanceof Error)) return true
+  if (err instanceof StoreDeadlineError) return true
+  if (err.name === "ReplyError" || /^(ERR|WRONGTYPE|NOSCRIPT)\b/.test(err.message)) return false
+  if (/unexpected script reply|bad count/.test(err.message)) return false
+  return true
+}
+
 export type GuardedStore = {
   readonly name: CounterStore["name"]
   /** null = the store did not answer (failure, deadline or breaker open): use the local fallback. */
@@ -171,6 +188,12 @@ export function guardStore(
       try {
         return await withDeadline(store.hit(key, windowMs), deadlineMs)
       } catch (err) {
+        // Only a transport failure (deadline, connection) says the STORE is sick. A command error concerns one key:
+        // fall back for this call, never switch the shared quota off for everyone.
+        if (!isTransportFailure(err)) {
+          log({ result: "store_command_error_local_fallback", store: store.name, error: err instanceof Error ? err.name : "unknown" })
+          return null
+        }
         openUntil = now() + breakerMs
         log({
           result: "store_unavailable_local_fallback",

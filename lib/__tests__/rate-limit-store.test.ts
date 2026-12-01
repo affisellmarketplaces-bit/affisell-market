@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -109,6 +109,23 @@ describe("guardStore — deadline + breaker: never hang, never hammer a dead sto
     expect(hang.hit).toHaveBeenCalledTimes(2)
   })
 
+  it("a command error on ONE key falls back for that call only — the breaker stays closed for everyone", async () => {
+    let calls = 0
+    const err = Object.assign(new Error("ERR value is not an integer or out of range"), { name: "ReplyError" })
+    const store: CounterStore = {
+      name: "redis",
+      hit: async (key) => {
+        calls += 1
+        if (key === "bad") throw err
+        return { count: 1, resetInMs: 1000 }
+      },
+    }
+    const g = guardStore(store, { log: () => undefined })
+    expect(await g.tryHit("bad", 1000)).toBeNull()
+    expect(await g.tryHit("good", 1000)).toEqual({ count: 1, resetInMs: 1000 })
+    expect(calls).toBe(2)
+  })
+
   it("an error is a fallback (null), never a thrown error and never a 'blocked'", async () => {
     const g = guardStore({ name: "redis", hit: async () => Promise.reject(new Error("ECONNREFUSED")) }, { log: () => undefined })
     await expect(g.tryHit("k", 1000)).resolves.toBeNull()
@@ -124,7 +141,10 @@ describe.skipIf(!hasRedis)("REDIS_URL store against a real redis-server", () => 
   let pid = 0
   beforeEach(async () => {
     PORT += 1
-    const r = spawnSync("redis-server", ["--port", String(PORT), "--save", "", "--daemonize", "yes", "--pidfile", `/tmp/rl-test-${PORT}.pid`])
+    const r = spawnSync("redis-server", [
+      "--port", String(PORT), "--save", "", "--daemonize", "yes", "--pidfile", `/tmp/rl-test-${PORT}.pid`,
+      "--enable-debug-command", "local",
+    ])
     expect(r.status).toBe(0)
     await new Promise((res) => setTimeout(res, 300))
     pid = Number(spawnSync("cat", [`/tmp/rl-test-${PORT}.pid`]).stdout.toString().trim())
@@ -154,6 +174,55 @@ describe.skipIf(!hasRedis)("REDIS_URL store against a real redis-server", () => 
     expect((await store.hit("rl2:t:stuck", 2_000)).resetInMs).toBe(2_000)
     const ttl = Number(spawnSync("redis-cli", ["-p", String(PORT), "pttl", "rl2:t:stuck"]).stdout.toString())
     expect(ttl).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ["a non-integer value", ["set", "rl2:t:poison", "garbage"]],
+    ["a key of the wrong type", ["rpush", "rl2:t:poison", "x"]],
+  ])("a counter holding %s is reset, not a store failure (one bad key must not disable the shared quota)", async (_l, cmd) => {
+    spawnSync("redis-cli", ["-p", String(PORT), ...cmd])
+    const logs: Record<string, unknown>[] = []
+    const g = guardStore(ioredisCounterStore(await createFailFastIoredis(`redis://127.0.0.1:${PORT}`)), { log: (l) => logs.push(l) })
+    expect(await g.tryHit("rl2:t:poison", 60_000)).toEqual({ count: 1, resetInMs: 60_000 })
+    expect(await g.tryHit("rl2:t:other", 60_000)).toEqual({ count: 1, resetInMs: 60_000 })
+    expect(logs).toEqual([])
+  })
+
+  it("Redis busy for 1 s (DEBUG SLEEP): deadline → local fallback → the store is used again after the breaker", async () => {
+    let t = 0
+    const g = guardStore(ioredisCounterStore(await createFailFastIoredis(`redis://127.0.0.1:${PORT}`)), {
+      deadlineMs: 150,
+      breakerMs: 1_000,
+      now: () => t,
+      log: () => undefined,
+    })
+    expect(await g.tryHit("rl2:t:slow", 60_000)).not.toBeNull()
+    const sleeper = spawn("redis-cli", ["-p", String(PORT), "debug", "sleep", "1"])
+    await new Promise((r) => setTimeout(r, 100))
+    expect(await g.tryHit("rl2:t:slow", 60_000)).toBeNull()
+    await new Promise((r) => sleeper.on("exit", r))
+    t = 1_001
+    await new Promise((r) => setTimeout(r, 200))
+    expect((await g.tryHit("rl2:t:slow", 60_000))?.count).toBeGreaterThanOrEqual(2)
+  })
+
+  it("Redis restarted on the same port: after the breaker window the same connection counts again", async () => {
+    let t = 0
+    const g = guardStore(ioredisCounterStore(await createFailFastIoredis(`redis://127.0.0.1:${PORT}`)), {
+      deadlineMs: 250,
+      breakerMs: 1_000,
+      now: () => t,
+      log: () => undefined,
+    })
+    expect(await g.tryHit("rl2:t:r", 60_000)).not.toBeNull()
+    process.kill(pid, "SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    expect(await g.tryHit("rl2:t:r", 60_000)).toBeNull()
+    spawnSync("redis-server", ["--port", String(PORT), "--save", "", "--daemonize", "yes", "--pidfile", `/tmp/rl-test-${PORT}.pid`])
+    await new Promise((r) => setTimeout(r, 2_500)) // ioredis reconnect back-off (≤ 2 s)
+    pid = Number(spawnSync("cat", [`/tmp/rl-test-${PORT}.pid`]).stdout.toString().trim())
+    t = 1_001
+    expect(await g.tryHit("rl2:t:r", 60_000)).toEqual({ count: 1, resetInMs: 60_000 }) // fresh server, fresh counter
   })
 
   it("Redis frozen (SIGSTOP): the guarded check returns within the deadline instead of hanging", async () => {
