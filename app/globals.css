@@ -4452,3 +4452,21 @@ button,
     transition: none;
   }
 }
+
+/* Card → product page (`components/product/product-photo-transition.tsx`): only the product photo moves; the rest of
+   the page swaps instantly (no full-page crossfade = no extra compositing work). Short, decelerating, no overshoot. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-group(.product-photo) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

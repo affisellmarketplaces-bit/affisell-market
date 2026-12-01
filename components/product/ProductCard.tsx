@@ -7,6 +7,10 @@ import { useTranslations } from "next-intl"
 import { FastLink } from "@/components/navigation/fast-link"
 import { useIntentPrefetch } from "@/components/navigation/intent-prefetch"
 import { CardPhotoPlaceholder, markCardPhotoSettled } from "@/components/product/card-photo-placeholder"
+import type { MouseEvent } from "react"
+
+import { ProductPhotoTransition } from "@/components/product/product-photo-transition"
+import { handOffCardPhotoFromLink } from "@/lib/product-photo-transition"
 import {
   isDisplayableListingImageUrl,
   PRODUCT_CARD_IMAGE_FALLBACK,
@@ -379,6 +383,12 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
       ref={intent.ref}
       prefetch={intent.prefetch}
       {...intent.handlers}
+      onClick={
+        isBuyer
+          ? // Hand the photo on screen to the product page (card → page transition, no blank hero).
+            (e: MouseEvent<HTMLAnchorElement>) => handOffCardPhotoFromLink(e.currentTarget, listingId)
+          : undefined
+      }
       className={cn(
         "affisell-product-card-surface group flex h-full w-full touch-manipulation flex-col rounded-[1.35rem] border outline-none ring-offset-2 backdrop-blur-sm transition-[transform,box-shadow,border-color] duration-200 active:scale-[0.99] sm:rounded-3xl",
         isBuyer ? "p-1 sm:p-1.5" : "p-1.5 sm:p-2",
@@ -406,6 +416,7 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
           )}
         </div>
         <CardPhotoPlaceholder src={placeholder} priority={imagePriority} />
+        <ProductPhotoTransition listingId={isBuyer ? listingId : null}>
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URLs + placeholder */}
         <img
           src={src}
@@ -426,6 +437,7 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
           onLoad={(e) => markCardPhotoSettled(e.currentTarget)}
           ref={recoverImageFailedBeforeHydration}
         />
+        </ProductPhotoTransition>
       </div>
 
       <div className="mt-1.5 px-0.5 pb-0.5 sm:mt-3 sm:px-1 sm:pb-1">

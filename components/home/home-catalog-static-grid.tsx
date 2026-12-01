@@ -51,6 +51,7 @@ export async function HomeCatalogStaticGrid({ shell, limit = 20 }: Props) {
                 <CatalogCard
                   href={item.href}
                   prefetch
+                  photoListingId={item.id}
                   className="affisell-inp-tap affisell-home-static-card affisell-product-card-surface group flex h-full w-full touch-manipulation flex-col rounded-[1.35rem] border border-[color:var(--affisell-premium-border)] p-1 shadow-[var(--affisell-premium-shadow-soft)] transition-transform duration-200 active:scale-[0.99] sm:rounded-3xl sm:p-1.5"
                 >
                   <div className="affisell-product-media affisell-product-media--buyer relative aspect-square w-full overflow-hidden rounded-[1.1rem] border border-white/50 bg-gradient-to-br from-violet-50/50 via-white to-sky-50/35 sm:rounded-2xl dark:border-zinc-800/80 dark:from-violet-950/25 dark:via-zinc-950/80 dark:to-teal-950/15">
@@ -58,6 +59,7 @@ export async function HomeCatalogStaticGrid({ shell, limit = 20 }: Props) {
                       src={item.image}
                       fallbackSrc={item.fallbackImage}
                       placeholderSrc={item.placeholderImage}
+                      transitionListingId={item.id}
                       alt={item.title}
                       priority={index < 4}
                     />

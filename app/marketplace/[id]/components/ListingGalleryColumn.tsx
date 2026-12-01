@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion"
 import nextDynamic from "next/dynamic"
-import { useMemo, type RefObject } from "react"
+import { useMemo, useState, type RefObject } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { MobilePdpBuyPanel } from "@/components/product/mobile-pdp-buy-panel"
@@ -14,6 +14,8 @@ import { TryOnTrigger } from "@/components/try-on/TryOnEntry"
 import { findVariantRowForShopperSelection } from "@/lib/marketplace-variant-dimensions"
 import type { CustomColumn } from "@/types/product"
 import { formatStoreCount } from "@/lib/market-config"
+import { peekCardPhoto } from "@/lib/product-photo-transition"
+
 import type { ListingDetailController } from "../use-listing-detail-controller"
 import type { ListingDetailProps, ListingShippingBlock } from "../listing-detail-types"
 import { t } from "../listing-detail-utils"
@@ -30,6 +32,7 @@ const BookingCheckoutPanel = nextDynamic(
 type Props = Pick<
   ListingDetailProps,
   | "productId"
+  | "listingId"
   | "listingKind"
   | "name"
   | "offerBadge"
@@ -65,6 +68,7 @@ type Props = Pick<
 
 export function ListingGalleryColumn({
   productId,
+  listingId,
   listingKind,
   name,
   offerBadge,
@@ -157,10 +161,12 @@ export function ListingGalleryColumn({
     [descriptionBullets, productSpecs]
   )
 
+  const [arrivedFromCard] = useState(() => peekCardPhoto(listingId) !== null)
   return (
     <motion.div
       className="order-2 flex min-w-0 flex-col gap-2 sm:gap-3 lg:order-none lg:col-span-7 lg:row-start-2 lg:gap-8 lg:overflow-visible"
-      initial={reduceMotion ? false : { y: 10 }}
+      // Arriving from a card, the photo is already in place (card → page transition): no entrance slide on top of it.
+      initial={reduceMotion || arrivedFromCard ? false : { y: 10 }}
       animate={{ y: 0 }}
       transition={reduceMotion ? { duration: 0 } : { duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
     >
@@ -173,6 +179,7 @@ export function ListingGalleryColumn({
             onSelectImage={selectGalleryImage}
             videoUrl={galleryListingVideoUrl}
             productId={productId}
+            listingId={listingId}
             alt={name}
             offerBadge={offerBadge}
             has3D={has3D}

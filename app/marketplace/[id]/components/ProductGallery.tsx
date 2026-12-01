@@ -14,6 +14,8 @@ type Props = {
   onSelectImage: (index: number) => void
   videoUrl?: string | null
   productId: string
+  /** Listing shown (card → page photo transition). */
+  listingId?: string
   alt: string
   offerBadge?: OfferModeBadge | null
   has3D?: boolean
@@ -34,6 +36,7 @@ export function ProductGallery({
   onSelectImage,
   videoUrl,
   productId,
+  listingId,
   alt,
   offerBadge,
   has3D,
@@ -52,6 +55,7 @@ export function ProductGallery({
         onSelectImage={onSelectImage}
         videoUrl={videoUrl}
         productId={productId}
+        listingId={listingId}
         alt={alt}
         // Desktop shows the band only when there is a text badge; on mobile it also carries the like-heart.
         badgesClassName={hasTextBadges ? undefined : "lg:hidden"}

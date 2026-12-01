@@ -9,6 +9,7 @@ import { CatalogCardImage } from "@/components/home/catalog-card-image"
 import { CategoryGlyph } from "@/components/marketplace/CategoryGlyph"
 import { FastLink } from "@/components/navigation/fast-link"
 import { IntentFastLink } from "@/components/navigation/intent-prefetch"
+import { handOffCardPhotoFromLink } from "@/lib/product-photo-transition"
 import { WishlistHeart } from "@/components/wishlist-heart"
 import { catalogFilterHref } from "@/lib/marketplace-catalog-nav.client"
 import { categoryRailHref } from "@/lib/marketplace-category-rail-href.client"
@@ -129,9 +130,9 @@ function FeaturedGrid({ products, catalogTotal }: { products: GlassProduct[]; ca
               <div className="absolute right-3.5 top-3.5 z-10">
                 <WishlistHeart productId={p.productId} hideCount />
               </div>
-              <IntentFastLink href={p.href} className="flex flex-1 flex-col">
+              <IntentFastLink href={p.href} className="flex flex-1 flex-col" onClick={(e) => handOffCardPhotoFromLink(e.currentTarget, p.id)}>
                 <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-[var(--glass-tile)]">
-                  <CatalogCardImage src={p.image} fallbackSrc={p.fallbackImage} placeholderSrc={p.placeholderImage} alt={p.title} priority={i < 4} />
+                  <CatalogCardImage src={p.image} fallbackSrc={p.fallbackImage} placeholderSrc={p.placeholderImage} transitionListingId={p.id} alt={p.title} priority={i < 4} />
                 </div>
                 <h3 className="mt-3 line-clamp-2 min-h-[2.4rem] text-center text-[14px] font-semibold leading-snug text-[color:var(--glass-text)]">
                   {p.title}

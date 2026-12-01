@@ -1,0 +1,539 @@
+{
+  "description": "Vrai build Next 16.2.6, mobile 375x667, 4G lente, CPU x4, 5 passages (médiane). Toucher une carte → contenu de la fiche affiché. « prechargee » = fiche complète préchargée à l’intention (#56) ; « non_prechargee » = toucher immédiat (squelette loading.tsx). Le cas « mouvement_reduit » du banc n’a pas le CSS de l’app : il ne vaut que pour la ligne share_none.",
+  "avec_transition_photo_drapeau_experimental": {
+    "prechargee": {
+      "contenu_ms": 185,
+      "transitions": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fin_transition_ms": 421,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 185,
+          "vt": 1,
+          "vtDoneMs": 422,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 174,
+          "vt": 1,
+          "vtDoneMs": 381,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 193,
+          "vt": 1,
+          "vtDoneMs": 421,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 166,
+          "vt": 1,
+          "vtDoneMs": 378,
+          "longTaskMs": 51
+        },
+        {
+          "contentMs": 210,
+          "vt": 1,
+          "vtDoneMs": 452,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "non_prechargee": {
+      "contenu_ms": 892,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 892,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 936,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 936,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 877,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 870,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "prechargee_mouvement_reduit": {
+      "contenu_ms": 145,
+      "transitions": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fin_transition_ms": 387,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 185,
+          "vt": 1,
+          "vtDoneMs": 446,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 142,
+          "vt": 1,
+          "vtDoneMs": 360,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 130,
+          "vt": 1,
+          "vtDoneMs": 384,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 203,
+          "vt": 1,
+          "vtDoneMs": 456,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 145,
+          "vt": 1,
+          "vtDoneMs": 387,
+          "longTaskMs": 0
+        }
+      ]
+    }
+  },
+  "avec_transition_photo_sans_drapeau": {
+    "prechargee": {
+      "contenu_ms": 170,
+      "transitions": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fin_transition_ms": 397,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 163,
+          "vt": 1,
+          "vtDoneMs": 411,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 175,
+          "vt": 1,
+          "vtDoneMs": 366,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 158,
+          "vt": 1,
+          "vtDoneMs": 397,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 170,
+          "vt": 1,
+          "vtDoneMs": 363,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 182,
+          "vt": 1,
+          "vtDoneMs": 405,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "non_prechargee": {
+      "contenu_ms": 874,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 871,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 874,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 934,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 859,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 884,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "prechargee_mouvement_reduit": {
+      "contenu_ms": 191,
+      "transitions": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "fin_transition_ms": 418,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 169,
+          "vt": 1,
+          "vtDoneMs": 427,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 203,
+          "vt": 1,
+          "vtDoneMs": 395,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 225,
+          "vt": 1,
+          "vtDoneMs": 454,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 191,
+          "vt": 1,
+          "vtDoneMs": 418,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 169,
+          "vt": 1,
+          "vtDoneMs": 396,
+          "longTaskMs": 0
+        }
+      ]
+    }
+  },
+  "sans_ViewTransition": {
+    "prechargee": {
+      "contenu_ms": 109,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 154,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 115,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 109,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 109,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 91,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "non_prechargee": {
+      "contenu_ms": 877,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 888,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 848,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 877,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 905,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 866,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "prechargee_mouvement_reduit": {
+      "contenu_ms": 113,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 84,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 124,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 108,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 135,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 113,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    }
+  },
+  "share_none_mouvement_reduit_ou_appareil_modeste": {
+    "prechargee": {
+      "contenu_ms": 105,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 112,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 122,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 89,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 105,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 102,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "non_prechargee": {
+      "contenu_ms": 854,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 906,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 878,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 854,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 411,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 410,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    },
+    "prechargee_mouvement_reduit": {
+      "contenu_ms": 111,
+      "transitions": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fin_transition_ms": -1,
+      "taches_longues_ms": 0,
+      "runs": [
+        {
+          "contentMs": 210,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 111,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 125,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 106,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        },
+        {
+          "contentMs": 103,
+          "vt": 0,
+          "vtDoneMs": null,
+          "longTaskMs": 0
+        }
+      ]
+    }
+  }
+}
