@@ -2,9 +2,18 @@
 
 import { motion } from "framer-motion"
 import { Maximize2 } from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
 
+import { ProductPhotoTransition } from "@/components/product/product-photo-transition"
 import { ProductVideoPlayer } from "@/components/product/product-video-player"
 import { ProductVideoWishlistOverlay } from "@/components/product/product-video-wishlist-overlay"
 import { isGalleryPlayableVideoUrl } from "@/lib/product-playable-video"
@@ -12,6 +21,11 @@ import { isUsableProductImageUrl } from "@/lib/product-image-url"
 import { cn } from "@/lib/utils"
 
 const PLACEHOLDER = "/placeholder-product.jpg"
+
+/** Only the slide on screen carries the shared photo name (one element per name, or the browser skips the morph). */
+function ActiveSlidePhoto({ active, listingId, children }: { active: boolean; listingId?: string; children: ReactNode }) {
+  return active ? <ProductPhotoTransition listingId={listingId}>{children}</ProductPhotoTransition> : <>{children}</>
+}
 
 type GalleryTapStart = { x: number; y: number; t: number }
 
@@ -34,6 +48,8 @@ function comparableSlideUrl(url: string): string {
 
 export type MobileProductGalleryCarouselProps = {
   images: string[]
+  /** Names the visible photo for the card → page transition (`ProductPhotoTransition`). */
+  transitionListingId?: string
   activeIndex: number
   onSelectIndex: (index: number) => void
   /** When set, overrides the active slide image (e.g. per-color hero not at gallery index). */
@@ -52,6 +68,7 @@ type Slide =
   | { kind: "video" }
 
 export function MobileProductGalleryCarousel({
+  transitionListingId,
   images,
   activeIndex,
   onSelectIndex,
@@ -206,7 +223,7 @@ export function MobileProductGalleryCarousel({
                   <ProductVideoPlayer url={videoUrl!} className="h-full w-full object-contain" />
                 </ProductVideoWishlistOverlay>
               ) : (
-                <>
+                <ActiveSlidePhoto active={i === scrollIndex} listingId={transitionListingId}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={
@@ -225,7 +242,7 @@ export function MobileProductGalleryCarousel({
                       e.currentTarget.src = PLACEHOLDER
                     }}
                   />
-                </>
+                </ActiveSlidePhoto>
               )}
             </div>
           </article>

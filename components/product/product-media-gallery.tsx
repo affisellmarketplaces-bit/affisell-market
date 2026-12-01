@@ -4,6 +4,7 @@ import { Film, Maximize2, Play } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
+import { ProductPhotoTransition, useCardPhotoHandoff } from "@/components/product/product-photo-transition"
 import { MobileProductGalleryCarousel } from "@/components/product/mobile-product-gallery-carousel"
 import { ProductVideoPlayer } from "@/components/product/product-video-player"
 import { ProductVideoWishlistOverlay } from "@/components/product/product-video-wishlist-overlay"
@@ -23,6 +24,8 @@ export type ProductMediaGalleryProps = {
   videoUrl?: string | null
   /** Enables ♥ on gallery video (wishlist + like count). */
   productId?: string
+  /** Listing shown: names the photo for the card → page transition and receives the card's photo hand-off. */
+  listingId?: string
   alt: string
   /**
    * Text badges (offer mode, 3D…). They live in a reserved band ABOVE the photo, never on it:
@@ -51,6 +54,7 @@ export function ProductMediaGallery({
   onSelectImage,
   videoUrl,
   productId,
+  listingId,
   alt,
   badges,
   badgesClassName,
@@ -58,6 +62,8 @@ export function ProductMediaGallery({
   className,
 }: ProductMediaGalleryProps) {
   const t = useTranslations("Product.gallery")
+  // Card → page: paint the card's (already decoded) photo until the full-size hero has loaded.
+  const { displaySrc: heroDisplaySrc } = useCardPhotoHandoff(listingId, heroSrc)
   const [mediaMode, setMediaMode] = useState<"image" | "video">("image")
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState(0)
@@ -221,7 +227,8 @@ export function ProductMediaGallery({
           <div className="lg:hidden">
             <MobileProductGalleryCarousel
               images={safeImages}
-              heroSrc={heroSrc}
+              heroSrc={heroDisplaySrc}
+              transitionListingId={listingId}
               activeIndex={mediaMode === "video" ? -1 : activeThumbIndex}
               onSelectIndex={selectImage}
               videoUrl={hasVideo ? videoUrl : null}
@@ -246,14 +253,16 @@ export function ProductMediaGallery({
                 />
               </ProductVideoWishlistOverlay>
             ) : (
+              <ProductPhotoTransition listingId={listingId}>
               <div className="relative z-10 overflow-visible">
                 <ProductImageHoverZoom
-                  src={heroSrc}
+                  src={heroDisplaySrc}
                   alt={alt}
                   className="overflow-visible rounded-[1.35rem] border-zinc-200/55 bg-white/90 shadow-[0_28px_70px_-34px_rgba(91,33,217,0.28)] ring-1 ring-violet-500/[0.07] dark:border-zinc-700/80 dark:bg-zinc-950/70"
                   frameClassName="rounded-[1.1rem] aspect-[4/3] bg-gradient-to-b from-zinc-50/95 to-white dark:from-zinc-900/90 dark:to-zinc-950"
                 />
               </div>
+              </ProductPhotoTransition>
             )}
           </div>
 

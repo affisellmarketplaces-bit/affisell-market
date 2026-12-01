@@ -1,6 +1,7 @@
 "use client"
 
 import { CardPhotoPlaceholder, markCardPhotoSettled } from "@/components/product/card-photo-placeholder"
+import { ProductPhotoTransition } from "@/components/product/product-photo-transition"
 import { PRODUCT_CARD_IMAGE_FALLBACK } from "@/lib/affiliate-listing-display"
 
 type Props = {
@@ -14,6 +15,8 @@ type Props = {
   variant?: "buyer" | "legacy"
   /** 50 px rendition of the same photo, shown blurred until the photo loads (`card-photo-placeholder.tsx`). */
   placeholderSrc?: string | null
+  /** Listing shown: names the photo for the card → product page transition. */
+  transitionListingId?: string | null
 }
 
 /** Grid card image with CDN-safe referrer + lightweight fallback on load error. */
@@ -24,6 +27,7 @@ export function CatalogCardImage({
   fallbackSrc,
   variant = "buyer",
   placeholderSrc,
+  transitionListingId,
 }: Props) {
   const isBuyer = variant === "buyer"
   const applyFallback = (img: HTMLImageElement) => {
@@ -39,6 +43,7 @@ export function CatalogCardImage({
   return (
     <>
     {isBuyer ? <CardPhotoPlaceholder src={placeholderSrc} priority={priority} /> : null}
+    <ProductPhotoTransition listingId={isBuyer ? transitionListingId : null}>
     {/* eslint-disable-next-line @next/next/no-img-element */}
     <img
       src={src || PRODUCT_CARD_IMAGE_FALLBACK}
@@ -63,6 +68,7 @@ export function CatalogCardImage({
         else if (img && img.complete && img.naturalWidth > 0) markCardPhotoSettled(img)
       }}
     />
+    </ProductPhotoTransition>
     </>
   )
 }
