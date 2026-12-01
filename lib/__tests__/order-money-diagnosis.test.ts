@@ -319,3 +319,40 @@ describe("radar v2 — nature, recoverability, evidence, priority", () => {
     for (let i = 1; i < s.queue.length; i += 1) expect(s.queue[i - 1]!.priority).toBeGreaterThanOrEqual(s.queue[i]!.priority)
   })
 })
+
+describe("goods shipped on a closed order (#68 class)", () => {
+  const closedRefunded = (over: Partial<OrderMoneyDiagnosisInput> = {}) =>
+    order({
+      refunds: [{ amountCents: 10_000 }],
+      paymentSettlementStatus: "REFUNDED",
+      status: "refunded",
+      ledger: [
+        ...order().ledger,
+        { beneficiaryRole: "SUPPLIER", entryType: "CLAWBACK", amountCents: 7000, stripeTransferId: "trr_s", payoutRail: "connect", createdAt: ago(1) },
+        { beneficiaryRole: "AFFILIATE", entryType: "CLAWBACK", amountCents: 1500, stripeTransferId: "trr_a", payoutRail: "connect", createdAt: ago(1) },
+      ],
+      ...over,
+    })
+
+  it("refunded order with a parcel that left: flagged for a person, even though no money is missing", () => {
+    const d = diagnoseOrderMoney(closedRefunded({ shipment: { shippedAt: ago(2), trackingNumber: "TRK9" } }))
+    const f = d.findings.find((x) => x.code === "goods_shipped_on_closed_order")!
+    expect(f).toMatchObject({ nature: "potential_exposure", actor: "person", recoverableCents: 0 })
+    expect(f.explanation).toMatch(/suivi TRK9/)
+    expect(d.findings.find((x) => x.code === "platform_below_floor")).toBeUndefined()
+  })
+
+  it("when auto-buy paid the supplier, that purchase is the amount at risk (recoverable by a return)", () => {
+    const d = diagnoseOrderMoney(
+      closedRefunded({ shipment: { shippedAt: ago(2), trackingNumber: null, autoBuyCostCents: 4200 } }),
+    )
+    expect(d.findings.find((x) => x.code === "goods_shipped_on_closed_order")).toMatchObject({ recoverableCents: 4200 })
+  })
+
+  it("no false alarm: a shipped OPEN order, or a closed order that never shipped", () => {
+    expect(
+      diagnoseOrderMoney(order({ shipment: { shippedAt: ago(2), trackingNumber: "T" } })).findings.map((f) => f.code),
+    ).not.toContain("goods_shipped_on_closed_order")
+    expect(diagnoseOrderMoney(closedRefunded()).findings.map((f) => f.code)).not.toContain("goods_shipped_on_closed_order")
+  })
+})

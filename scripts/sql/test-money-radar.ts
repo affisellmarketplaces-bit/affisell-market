@@ -89,6 +89,13 @@ INSERT INTO "AffiliateProduct"("id","affiliateId","productId","sellingPriceCents
   ledger("legion", "SUPPLIER", 7000, `trr_${P}_5`, "connect", 2, "CLAWBACK")
   ledger("legion", "AFFILIATE", 1800, `trr_${P}_6`, "connect", 2, "CLAWBACK")
   psql(`INSERT INTO "OrderStripeRefund"("id","orderId","stripeRefundId","amountCents","commissionReturnedCents") VALUES ('${P}_rf2','${P}_legion','re_${P}_2',10000,0)`)
+  // refunded, both legs clawed back, but the parcel left: goods shipped on a closed order
+  order("shippedclosed", { status: "refunded", settlement: "REFUNDED" })
+  attempt("shippedclosed", "SUPPLIER", 7000, `tr_${P}_8`)
+  ledger("shippedclosed", "SUPPLIER", 7000, `tr_${P}_8`, "connect")
+  ledger("shippedclosed", "SUPPLIER", 7000, `trr_${P}_8`, "connect", 2, "CLAWBACK")
+  psql(`INSERT INTO "OrderStripeRefund"("id","orderId","stripeRefundId","amountCents","commissionReturnedCents") VALUES ('${P}_rf3','${P}_shippedclosed','re_${P}_3',10000,0)`)
+  psql(`UPDATE "Order" SET "shippedAt" = now() - interval '1 day', "trackingNumber" = 'TRK_${P}' WHERE "id" = '${P}_shippedclosed'`)
   // held leg: Stripe already shows a transfer for the supplier
   order("held")
   attempt("held", "SUPPLIER", 7000, null, "PENDING")
@@ -141,6 +148,11 @@ async function main(): Promise<number> {
       !!legion?.findings.some((f) => f.code === "legion_override_not_reclaimed" && f.atRiskCents === 200) &&
         legion.flows.netOutByRole.LEGION_SPONSOR === 200,
       show("legion"),
+    )
+    check(
+      "shippedclosed",
+      !!got.get("shippedclosed")?.findings.some((f) => f.code === "goods_shipped_on_closed_order"),
+      show("shippedclosed"),
     )
     check(
       "held",

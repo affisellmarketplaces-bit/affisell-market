@@ -57,6 +57,8 @@ export type DiagnosisFinding = {
 export type OrderMoneyDiagnosisInput = OrderMoneySnapshot & {
   /** Extra attempt facts the sentinel does not need. Matched to `attempts` by role. */
   attemptDetails?: ReadonlyArray<{ role: string; errorCode: string | null; createdAt: Date; attempts: number }>
+  /** Fulfilment facts (optional): when the parcel left, and what auto-buy paid a supplier for it. */
+  shipment?: { shippedAt: Date | null; trackingNumber: string | null; autoBuyCostCents?: number | null }
   now: Date
 }
 
@@ -448,7 +450,39 @@ export function diagnoseOrderMoney(input: OrderMoneyDiagnosisInput): OrderMoneyD
     )
   }
 
-  // 6. Open dispute.
+  // 6. Goods left for an order the money side closed (#68 class): the buyer got the money back AND the parcel.
+  const shippedAt = input.shipment?.shippedAt ?? null
+  const tracking = (input.shipment?.trackingNumber ?? "").trim()
+  if (closed && (shippedAt || tracking) && refunded > 0) {
+    const purchase = Math.max(0, Math.round(input.shipment?.autoBuyCostCents ?? 0))
+    findings.push(
+      finish({
+        code: "goods_shipped_on_closed_order",
+        nature: "potential_exposure",
+        actor: "person",
+        urgency: "days",
+        explanation:
+          `Marchandise expédiée${tracking ? ` (suivi ${tracking})` : ""} alors que la commande est fermée et remboursée ` +
+          `(${eur(refunded)}) : l'acheteur a l'argent ET le colis.` +
+          (purchase > 0 ? ` Affisell a payé ${eur(purchase)} au fournisseur pour cet achat.` : ""),
+        reasoning:
+          "Une expédition après une annulation ou un remboursement n'est pas une perte d'argent enregistrée (le plancher " +
+          "ne la voit pas), mais une perte de marchandise : soit le fournisseur l'assume (il a été repris), soit Affisell (achat " +
+          "automatique déjà payé). Montant à risque = ce qu'Affisell a payé pour l'achat, quand on le connaît.",
+        evidence: [
+          shippedAt ? `expédiée le ${shippedAt.toISOString().slice(0, 10)}` : "numéro de suivi présent",
+          `remboursé ${eur(refunded)} sur ${eur(charged)}`,
+          `statut ${input.status ?? "?"} / ${input.paymentSettlementStatus ?? "?"}`,
+        ],
+        nextStep: "Demander le retour du colis à l'acheteur (ou au transporteur), ou faire assumer la perte au fournisseur.",
+        // The goods can still be recovered (return / interception): recoverable, not lost.
+        recoverableCents: purchase,
+        unrecoverableCents: 0,
+      }),
+    )
+  }
+
+  // 7. Open dispute.
   if (input.disputes.some((d) => d.status === "dispute_open")) {
     const atStake = Math.max(0, charged - refunded)
     const reachable = Math.min(atStake, reachableOut)
