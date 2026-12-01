@@ -22,6 +22,16 @@ export function CatalogCardImage({
   variant = "buyer",
 }: Props) {
   const isBuyer = variant === "buyer"
+  const applyFallback = (img: HTMLImageElement) => {
+    const failed = img.src
+    if (failed.endsWith(PRODUCT_CARD_IMAGE_FALLBACK)) return
+    const fb = fallbackSrc?.trim()
+    if (fb && failed !== fb) {
+      img.src = fb
+      return
+    }
+    img.src = PRODUCT_CARD_IMAGE_FALLBACK
+  }
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
@@ -39,15 +49,10 @@ export function CatalogCardImage({
       decoding={priority ? "sync" : "async"}
       sizes={isBuyer ? "(max-width: 768px) 50vw, 25vw" : undefined}
       draggable={false}
-      onError={(e) => {
-        const failed = e.currentTarget.src
-        if (failed.endsWith(PRODUCT_CARD_IMAGE_FALLBACK)) return
-        const fb = fallbackSrc?.trim()
-        if (fb && failed !== fb) {
-          e.currentTarget.src = fb
-          return
-        }
-        e.currentTarget.src = PRODUCT_CARD_IMAGE_FALLBACK
+      onError={(e) => applyFallback(e.currentTarget)}
+      // A server-rendered image that failed before hydration lost its `error` event: recover it on mount.
+      ref={(img) => {
+        if (img && img.complete && img.naturalWidth === 0 && img.currentSrc) applyFallback(img)
       }}
     />
   )

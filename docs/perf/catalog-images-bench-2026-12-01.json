@@ -1,0 +1,144 @@
+{
+  "originaux_cache_froid": {
+    "lcp_ms_median": 12200,
+    "lcp_element": "IMG:p0/photo-1.jpg",
+    "images_above_fold_ms_median": 15767,
+    "image_KiB_median": 2354,
+    "image_requests": 23,
+    "runs": [
+      {
+        "lcpMs": 12184,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 12190,
+        "atfMs": 15754,
+        "imgKiB": 2354,
+        "imgRequests": 23
+      },
+      {
+        "lcpMs": 12292,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 12210,
+        "atfMs": 15815,
+        "imgKiB": 2354,
+        "imgRequests": 23
+      },
+      {
+        "lcpMs": 12200,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 12371,
+        "atfMs": 15767,
+        "imgKiB": 2354,
+        "imgRequests": 23
+      }
+    ]
+  },
+  "originaux_cache_chaud": {
+    "lcp_ms_median": 356,
+    "lcp_element": "IMG:p0/photo-1.jpg",
+    "images_above_fold_ms_median": 707,
+    "image_KiB_median": 980,
+    "image_requests": 23,
+    "runs": [
+      {
+        "lcpMs": 356,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 463,
+        "atfMs": 678,
+        "imgKiB": 980,
+        "imgRequests": 23
+      },
+      {
+        "lcpMs": 320,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 461,
+        "atfMs": 707,
+        "imgKiB": 980,
+        "imgRequests": 23
+      },
+      {
+        "lcpMs": 360,
+        "lcpEl": "IMG:p0/photo-1.jpg",
+        "loadMs": 462,
+        "atfMs": 751,
+        "imgKiB": 980,
+        "imgRequests": 23
+      }
+    ]
+  },
+  "avec_declinaisons_cache_froid": {
+    "lcp_ms_median": 10656,
+    "lcp_element": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+    "images_above_fold_ms_median": 12413,
+    "image_KiB_median": 786,
+    "image_requests": 28,
+    "runs": [
+      {
+        "lcpMs": 10656,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 10702,
+        "atfMs": 12444,
+        "imgKiB": 786,
+        "imgRequests": 28
+      },
+      {
+        "lcpMs": 10664,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 10686,
+        "atfMs": 12413,
+        "imgKiB": 786,
+        "imgRequests": 28
+      },
+      {
+        "lcpMs": 10608,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 10643,
+        "atfMs": 12384,
+        "imgKiB": 786,
+        "imgRequests": 28
+      }
+    ]
+  },
+  "avec_declinaisons_cache_chaud": {
+    "lcp_ms_median": 176,
+    "lcp_element": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+    "images_above_fold_ms_median": 474,
+    "image_KiB_median": 377,
+    "image_requests": 28,
+    "runs": [
+      {
+        "lcpMs": 240,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 299,
+        "atfMs": 397,
+        "imgKiB": 377,
+        "imgRequests": 28
+      },
+      {
+        "lcpMs": 148,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 352,
+        "atfMs": 474,
+        "imgKiB": 377,
+        "imgRequests": 28
+      },
+      {
+        "lcpMs": 176,
+        "lcpEl": "IMG:p0/photo-1.jpg_640x640q75.jpg_.webp",
+        "loadMs": 409,
+        "atfMs": 506,
+        "imgKiB": 377,
+        "imgRequests": 28
+      }
+    ]
+  },
+  "robustesse": {
+    "declinaison_refusee_404_carte_3": {
+      "src": "p3/photo-4.jpg",
+      "affichee": true
+    },
+    "image_absente_carte_7": {
+      "src": "placeholder.png",
+      "affichee": true
+    }
+  }
+}

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 
-// @ts-expect-error — plain ESM script module (scripts/), no type declarations
 import { buildDiagnostics, diagnosticsMarkdown } from "../../scripts/lib/lighthouse-diagnostics.mjs"
 
 const lhr = {
@@ -46,13 +45,13 @@ const lhr = {
 describe("lighthouse diagnostics", () => {
   it("extracts the LCP element, its 4 phases, the LCP image request and the heaviest requests", () => {
     const d = buildDiagnostics(lhr)
-    expect(d.lcp.element.selector).toBe("main > div > img")
+    expect(d.lcp.element!.selector).toBe("main > div > img")
     expect(d.lcp.isImage).toBe(true)
     expect(d.lcp.imageRequest).toEqual({ url: "/api/listing-card-image/abc", kib: 310 })
     expect(d.lcp.phases.map((p: { ms: number }) => p.ms)).toEqual([612, 1800, 2100, 600])
     expect(d.heaviest[0]).toMatchObject({ type: "Image", kib: 310 })
     expect(d.totalKib).toBe(1500)
-    expect(d.waste.imageSavings.find((s: { audit: string }) => s.audit === "uses-responsive-images").wastedKib).toBe(250)
+    expect(d.waste.imageSavings.find((s: { audit: string }) => s.audit === "uses-responsive-images")!.wastedKib).toBe(250)
   })
 
   it("an LCP element Lighthouse could not measure is reported, not hidden", () => {

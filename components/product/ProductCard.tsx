@@ -330,6 +330,38 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
   const isBuyer = mode === "customer"
   const LinkComp = mode === "customer" ? FastLink : Link
 
+  /** Next source for a card photo that failed: rendition → original → remote (proxy case) → placeholder. */
+  const applyImageFallback = (img: HTMLImageElement) => {
+    const failed = img.src
+    if (failed.endsWith(PRODUCT_CARD_IMAGE_FALLBACK)) return
+    // A card-size rendition the source CDN refused → the original photo (`lib/catalog-image-rendition.ts`).
+    const original = typeof o.imageOriginal === "string" ? o.imageOriginal.trim() : ""
+    if (original && failed !== original && !img.dataset.renditionFallback) {
+      img.dataset.renditionFallback = "1"
+      img.src = original
+      return
+    }
+    if (
+      remoteImage &&
+      isUsableProductImageUrl(remoteImage) &&
+      failed !== remoteImage &&
+      (isListingCardImageProxyUrl(failed) || failed.endsWith("/placeholder.png"))
+    ) {
+      img.src = remoteImage
+      return
+    }
+    img.src = PRODUCT_CARD_IMAGE_FALLBACK
+  }
+
+  /**
+   * A server-rendered <img> can fail BEFORE React hydrates: its `error` event is then lost and the card kept a broken
+   * image (measured in the perf bench). On mount, an image that already finished as broken gets the same fallback.
+   * `currentSrc` is empty for a lazy image that has not been requested yet, so those are left alone.
+   */
+  const recoverImageFailedBeforeHydration = (img: HTMLImageElement | null) => {
+    if (img && img.complete && img.naturalWidth === 0 && img.currentSrc) applyImageFallback(img)
+  }
+
   // Ghost guard: never leave an empty grid slot (no title → invisible article).
   if (!p.title.trim()) return null
 
@@ -379,20 +411,8 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
           fetchPriority={imagePriority ? "high" : "low"}
           decoding="async"
           draggable={false}
-          onError={(e) => {
-            const failed = e.currentTarget.src
-            if (failed.endsWith(PRODUCT_CARD_IMAGE_FALLBACK)) return
-            if (
-              remoteImage &&
-              isUsableProductImageUrl(remoteImage) &&
-              failed !== remoteImage &&
-              (isListingCardImageProxyUrl(failed) || failed.endsWith("/placeholder.png"))
-            ) {
-              e.currentTarget.src = remoteImage
-              return
-            }
-            e.currentTarget.src = PRODUCT_CARD_IMAGE_FALLBACK
-          }}
+          onError={(e) => applyImageFallback(e.currentTarget)}
+          ref={recoverImageFailedBeforeHydration}
         />
       </div>
 

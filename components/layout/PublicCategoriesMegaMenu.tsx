@@ -8,6 +8,10 @@ import useSWR from "swr"
 
 import { FastLink } from "@/components/navigation/fast-link"
 import { CategoryGlyph } from "@/components/marketplace/CategoryGlyph"
+import {
+  CATEGORIES_MENU_IDLE_PREFETCH_MS,
+  shouldIdlePrefetchCategoriesMenu,
+} from "@/lib/categories-menu-prefetch"
 import { marketplaceCatalogHref } from "@/lib/marketplace-catalog-url"
 import { cn } from "@/lib/utils"
 
@@ -46,7 +50,35 @@ export function PublicCategoriesMegaMenu() {
 
   useEffect(() => setMounted(true), [])
 
-  const { data, isLoading } = useSWR<CategoriesPayload>("/api/categories", jsonFetcher, {
+  /**
+   * The tree is only requested once wanted (`lib/categories-menu-prefetch.ts`): never on a phone (this menu is hidden
+   * below `lg`), warmed during idle time on desktop, and immediately on hover / focus / open.
+   */
+  const [wanted, setWanted] = useState(false)
+  useEffect(() => {
+    if (wanted) return
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+    if (
+      !shouldIdlePrefetchCategoriesMenu({
+        viewportWidth: window.innerWidth,
+        saveData: conn?.saveData,
+        effectiveType: conn?.effectiveType ?? null,
+      })
+    ) {
+      return
+    }
+    const t = setTimeout(() => {
+      const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback
+      if (idle) idle(() => setWanted(true))
+      else setWanted(true)
+    }, CATEGORIES_MENU_IDLE_PREFETCH_MS)
+    return () => clearTimeout(t)
+  }, [wanted])
+  useEffect(() => {
+    if (open) setWanted(true)
+  }, [open])
+
+  const { data, isLoading } = useSWR<CategoriesPayload>(wanted ? "/api/categories" : null, jsonFetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 60_000,
   })
@@ -141,7 +173,7 @@ export function PublicCategoriesMegaMenu() {
           >
             <div className="flex min-h-0 flex-1">
               <div className="w-[15rem] shrink-0 border-r border-zinc-100 bg-zinc-50/70 py-2 dark:border-zinc-800 dark:bg-zinc-900/40">
-                {isLoading ? (
+                {isLoading || !data ? (
                   <div className="space-y-1.5 px-2">
                     {Array.from({ length: 7 }).map((_, i) => (
                       <div key={i} className="h-9 animate-pulse rounded-lg bg-zinc-200/70 dark:bg-zinc-800/70" />
@@ -264,8 +296,10 @@ export function PublicCategoriesMegaMenu() {
       className="relative"
       onMouseEnter={() => {
         cancelClose()
+        setWanted(true)
         setOpen(true)
       }}
+      onFocus={() => setWanted(true)}
       onMouseLeave={scheduleClose}
     >
       <button
