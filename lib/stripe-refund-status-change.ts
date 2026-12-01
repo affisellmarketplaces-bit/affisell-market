@@ -28,7 +28,16 @@ export type RefundFailureFacts = {
   recorded: { orderId: string; amountCents: number } | null
   /** Transfer reversals made FOR this refund (SUCCESS / PARTIAL = money taken back from a beneficiary). */
   reversals: ReadonlyArray<{ role: string; stripeTransferId: string; amountCents: number; status: string }>
+  /** The order's settlement state now: a FULL refund marked it refunded and superseded its pending payouts. */
+  orderSettlementStatus?: string | null
 }
+
+const ROLE_LABEL: Record<string, string> = {
+  SUPPLIER: "fournisseur",
+  AFFILIATE: "revendeur",
+  LIGHTNING: "rail Lightning",
+}
+const CLOSED_BY_REFUND = new Set(["REFUNDED", "REFUND_PENDING_CLAWBACK"])
 
 export type RefundFailurePlan =
   | { action: "ignore"; reason: "still_outstanding" | "not_recorded" }
@@ -41,6 +50,10 @@ export type RefundFailurePlan =
       /** Money already reversed from each beneficiary for a refund the buyer never received. */
       reversedByRole: Record<string, number>
       reversedTotalCents: number
+      /** The exact Stripe transfers that were reversed (what a person would restore), per role. */
+      reversedTransfers: Array<{ role: string; stripeTransferId: string; amountCents: number }>
+      /** The full refund closed the order (pending payouts superseded): reopening it is part of the review. */
+      orderClosedByRefund: boolean
       message: string
     }
 
@@ -48,15 +61,19 @@ export function planRefundFailureReview(f: RefundFailureFacts): RefundFailurePla
   if (isOutstandingRefundStatus(f.refundStatus)) return { action: "ignore", reason: "still_outstanding" }
   if (!f.recorded) return { action: "ignore", reason: "not_recorded" }
   const reversedByRole: Record<string, number> = {}
+  const reversedTransfers: Array<{ role: string; stripeTransferId: string; amountCents: number }> = []
   for (const r of f.reversals) {
     if (r.status !== "SUCCESS" && r.status !== "PARTIAL") continue
-    reversedByRole[r.role] = (reversedByRole[r.role] ?? 0) + Math.max(0, r.amountCents)
+    const cents = Math.max(0, r.amountCents)
+    reversedByRole[r.role] = (reversedByRole[r.role] ?? 0) + cents
+    reversedTransfers.push({ role: r.role, stripeTransferId: r.stripeTransferId, amountCents: cents })
   }
   const reversedTotalCents = Object.values(reversedByRole).reduce((s, c) => s + c, 0)
   const euros = (c: number) => (c / 100).toFixed(2)
-  const roles = Object.entries(reversedByRole)
-    .map(([role, c]) => `${role} ${euros(c)} €`)
+  const roles = reversedTransfers
+    .map((t) => `${ROLE_LABEL[t.role] ?? t.role} ${euros(t.amountCents)} € (virement ${t.stripeTransferId})`)
     .join(", ")
+  const orderClosedByRefund = CLOSED_BY_REFUND.has((f.orderSettlementStatus ?? "").trim())
   const status = (f.refundStatus ?? "unknown").trim() || "unknown"
   const message =
     `Remboursement ${f.refundId} (${euros(f.recorded.amountCents)} €) passé à « ${status} » chez Stripe après son enregistrement — ` +
@@ -64,6 +81,9 @@ export function planRefundFailureReview(f: RefundFailureFacts): RefundFailurePla
     (reversedTotalCents > 0
       ? `Déjà repris aux bénéficiaires pour ce remboursement : ${roles}. `
       : "Aucune reprise Stripe n'a été faite pour ce remboursement. ") +
+    (orderClosedByRefund
+      ? "La commande a été marquée remboursée et ses versements en attente annulés : à rouvrir si le remboursement est abandonné. "
+      : "") +
     "Versement de la commande bloqué. Aucune restauration automatique : décision humaine requise " +
     "(relancer le remboursement acheteur, ou retirer la ligne de remboursement et reverser la part aux bénéficiaires)."
   return {
@@ -74,6 +94,8 @@ export function planRefundFailureReview(f: RefundFailureFacts): RefundFailurePla
     recordedCents: f.recorded.amountCents,
     reversedByRole,
     reversedTotalCents,
+    reversedTransfers,
+    orderClosedByRefund,
     message,
   }
 }
@@ -90,12 +112,16 @@ export async function handleStripeRefundStatusChange(refund: Stripe.Refund): Pro
         select: { role: true, stripeTransferId: true, amountCents: true, status: true },
       })
     : []
+  const order = recordedRow
+    ? await prisma.order.findUnique({ where: { id: recordedRow.orderId }, select: { paymentSettlementStatus: true } })
+    : null
   const plan = planRefundFailureReview({
     refundId: refund.id,
     refundStatus: refund.status ?? null,
     refundAmountCents: refund.amount ?? 0,
     recorded: recordedRow,
     reversals,
+    orderSettlementStatus: order?.paymentSettlementStatus ?? null,
   })
   if (plan.action === "ignore") {
     console.log("[refund-status]", { refundId: refund.id, status: refund.status, result: plan.reason })

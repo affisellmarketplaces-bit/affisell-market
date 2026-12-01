@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   admins: [{ id: "admin_1" }, { id: "admin_2" }],
   notifications: [] as Array<{ userId: string; type: string; message: string; orderId: string | null }>,
   writes: 0,
+  settlement: "PARTIALLY_REFUNDED" as string | null,
 }))
 
 vi.mock("@/lib/prisma", () => ({
@@ -25,6 +26,7 @@ vi.mock("@/lib/prisma", () => ({
       ),
     },
     user: { findMany: vi.fn(async () => db.admins) },
+    order: { findUnique: vi.fn(async () => ({ paymentSettlementStatus: db.settlement })) },
     notification: {
       findFirst: vi.fn(async ({ where }: { where: { userId: string; type: string; message: { contains: string } } }) =>
         db.notifications.find((n) => n.userId === where.userId && n.type === where.type && n.message.includes(where.message.contains)) ??
@@ -92,8 +94,38 @@ describe("refund failure review (pure)", () => {
     })
     if (plan.action === "alert") {
       expect(plan.message).toMatch(/Aucune restauration automatique/)
-      expect(plan.message).toMatch(/SUPPLIER 17\.50 €, AFFILIATE 6\.00 €/)
+      expect(plan.message).toMatch(/fournisseur 17\.50 € \(virement tr_s\), revendeur 6\.00 € \(virement tr_a\)/)
+      expect(plan.reversedTransfers).toEqual([
+        { role: "SUPPLIER", stripeTransferId: "tr_s", amountCents: 1750 },
+        { role: "AFFILIATE", stripeTransferId: "tr_a", amountCents: 600 },
+      ])
+      expect(plan.orderClosedByRefund).toBe(false)
     }
+  })
+})
+
+describe("beneficiaries and order state in the alert", () => {
+  it("a Lightning reversal is named, and a refund that had CLOSED the order says it must be reopened", () => {
+    const plan = planRefundFailureReview({
+      refundId: "re_L",
+      refundStatus: "failed",
+      refundAmountCents: 5000,
+      recorded: { orderId: "ord_L", amountCents: 5000 },
+      reversals: [{ role: "LIGHTNING", stripeTransferId: "tr_ln", amountCents: 4000, status: "SUCCESS" }],
+      orderSettlementStatus: "REFUNDED",
+    })
+    expect(plan).toMatchObject({ action: "alert", orderClosedByRefund: true })
+    if (plan.action === "alert") {
+      expect(plan.message).toMatch(/rail Lightning 40\.00 € \(virement tr_ln\)/)
+      expect(plan.message).toMatch(/marquée remboursée et ses versements en attente annulés/)
+    }
+  })
+
+  it("REFUND_PENDING_CLAWBACK also counts as closed by the refund", async () => {
+    db.settlement = "REFUND_PENDING_CLAWBACK"
+    const plan = await handleStripeRefundStatusChange(refund("re_1", "failed"))
+    expect(plan).toMatchObject({ action: "alert", orderClosedByRefund: true })
+    db.settlement = "PARTIALLY_REFUNDED"
   })
 })
 
