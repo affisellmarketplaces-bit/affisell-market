@@ -43,3 +43,12 @@ Les valeurs absolues sont gonflées par le CSS et le JS non optimisés du banc ;
 - Conventions d'URL **documentées publiquement, mais non vérifiées sur le trafic réel** : les CDN ne sont pas joignables depuis l'environnement de Session C. À contrôler sur une Preview (réseau du navigateur : les URL `…_640x640q75.jpg_.webp` doivent répondre 200 en `image/webp`). En cas d'échec, l'original s'affiche (une requête perdue).
 - La part réelle des photos hébergées sur ces CDN (par rapport aux envois des fournisseurs sur Vercel Blob, non redimensionnables sans coût) est inconnue. Elle détermine le gain réel.
 - Photos envoyées par les fournisseurs : un redimensionnement à l'envoi (côté navigateur, avant l'upload) les rendrait légères sans service payant. Piste suivante.
+
+## 5. Vérification sur Preview (procédure)
+Vercel ne construit une Preview que pour les commits poussés **pendant qu'une PR est ouverte** (les envois antérieurs à l'ouverture de la PR sont « Ignored »).
+
+1. Ouvrir la Preview de la PR sur mobile ou en émulation mobile (DevTools → Network, cache désactivé, profil « Slow 4G »).
+2. Filtrer `640x640` : chaque URL AliExpress de carte doit répondre **200**, type `image/webp`, quelques dizaines de KiB. Une réponse 404 n'est pas grave (l'original s'affiche), mais elle annule le gain pour cette source.
+3. Filtrer `api/categories` : **aucune** requête au chargement sur mobile ; sur desktop, une seule, environ 2,5 s après le chargement, ou au survol du menu « Catégories ».
+4. Comparer le LCP (Performance → « Largest Contentful Paint ») avec la Preview de `main`, en navigation privée.
+5. Si une source pose problème : `CATALOG_IMAGE_RENDITIONS=off` sur l'environnement Preview, puis redéploiement.
