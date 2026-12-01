@@ -1,0 +1,36 @@
+"use client"
+import Link from "next/link"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { allowsDwellPrefetch, INTENT_DWELL_BUDGET, INTENT_DWELL_MS, intentPrefetchProp, pickDwellTarget } from "../lib/intent-prefetch"
+
+// Same tracker as components/navigation/intent-prefetch.tsx (copied: the app hook depends on next-intl).
+type Entry = { el: HTMLElement; upgrade: () => void }
+const entries = new Map<string, Entry>(); let timer: any = null; let listening = false; let used = 0
+function settle() {
+  timer = null
+  const c = (navigator as any).connection
+  if (used >= INTENT_DWELL_BUDGET || !allowsDwellPrefetch(c ? { saveData: c.saveData, effectiveType: c.effectiveType } : null)) return
+  const key = pickDwellTarget([...entries.entries()].map(([key, { el }]) => { const r = el.getBoundingClientRect(); return { key, top: r.top, bottom: r.bottom } }), innerHeight)
+  const e = key ? entries.get(key) : null; if (!e || !key) return
+  entries.delete(key); used++; (window as any).__dwell = ((window as any).__dwell || 0) + 1; e.upgrade()
+}
+function onScroll() { if (timer) clearTimeout(timer); timer = setTimeout(settle, INTENT_DWELL_MS) }
+function register(key: string, e: Entry) { entries.set(key, e); if (!listening) { listening = true; addEventListener("scroll", onScroll, { passive: true }) } return () => { entries.delete(key) } }
+function useIntent() {
+  const [intent, setIntent] = useState(false); const key = useId(); const ref = useRef<HTMLAnchorElement | null>(null)
+  const mark = useCallback(() => setIntent(true), [])
+  useEffect(() => { if (intent || !ref.current) return; return register(key, { el: ref.current, upgrade: mark }) }, [intent, key, mark])
+  return { ref, prefetch: intentPrefetchProp(intent), handlers: { onMouseEnter: mark, onFocus: mark, onTouchStart: mark, onPointerDown: mark } }
+}
+function Card({ i, children }: { i: number; children: React.ReactNode }) {
+  const it = useIntent()
+  return <Link href={`/p/${i}`} ref={it.ref} prefetch={it.prefetch} {...it.handlers} data-card={i} style={box}>{children}</Link>
+}
+const box: React.CSSProperties = { display: "block", height: 260, border: "1px solid #ddd", borderRadius: 16, padding: 8, color: "#111", textDecoration: "none" }
+export function Grid({ mode }: { mode: "full" | "intent" }) {
+  return <main style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: 8 }}>
+    {Array.from({ length: 24 }, (_, i) => mode === "full"
+      ? <Link key={i} href={`/p/${i}`} prefetch data-card={i} style={box}>Produit {i}</Link>
+      : <Card key={i} i={i}>Produit {i}</Card>)}
+  </main>
+}

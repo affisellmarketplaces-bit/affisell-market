@@ -1,0 +1,83 @@
+// Blur-up bench: renditions without (on) vs with the 50 px placeholder (lqip). Mobile 375×667 DPR 2, CPU ×4.
+import { createRequire } from "node:module"
+import fs from "node:fs"
+const require = createRequire("/home/claude/affisell-market/package.json")
+const { chromium } = require("playwright")
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--host-resolver-rules=MAP ae01.alicdn.com:443 127.0.0.1:8443", "--ignore-certificate-errors", "--no-proxy-server"] })
+const NETS = {
+  slow4g: { offline: false, latency: 150, downloadThroughput: (1638.4 * 1024) / 8, uploadThroughput: (750 * 1024) / 8 },
+  slow3g: { offline: false, latency: 400, downloadThroughput: (400 * 1024) / 8, uploadThroughput: (400 * 1024) / 8 },
+}
+const RUNS = Number(process.env.RUNS || 5)
+const median = (a) => { const s = a.filter((x) => x >= 0).sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : -1 }
+
+async function run(mode, net, warm) {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true })
+  const page = await ctx.newPage(); const cdp = await ctx.newCDPSession(page)
+  await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", NETS[net]); await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+  const url = `http://127.0.0.1:4174/perf-${mode}.html`
+  if (warm) { await page.goto(url, { waitUntil: "load", timeout: 180000 }); await page.waitForTimeout(8000) }
+  const reqs = new Map(), bytes = new Map()
+  const onReq = (e) => { if (e.request.url.includes("alicdn")) reqs.set(e.requestId, e.request.url) }
+  const onData = (e) => { if (reqs.has(e.requestId)) bytes.set(e.requestId, (bytes.get(e.requestId) || 0) + e.encodedDataLength) }
+  cdp.on("Network.requestWillBeSent", onReq); cdp.on("Network.dataReceived", onData)
+  await page.addInitScript(() => {
+    window.__loads = []
+    document.addEventListener("load", (e) => {
+      const t = e.target
+      if (t instanceof HTMLImageElement) window.__loads.push({ t: performance.now(), lq: t.hasAttribute("data-card-photo-placeholder"), src: t.currentSrc })
+    }, true)
+    window.__lcp = null
+    new PerformanceObserver((l) => { const e = l.getEntries().at(-1); window.__lcp = { t: e.startTime, lq: !!e.element?.hasAttribute?.("data-card-photo-placeholder") } }).observe({ type: "largest-contentful-paint", buffered: true })
+  })
+  await page.goto(url, { waitUntil: "load", timeout: 180000 })
+  await page.waitForFunction(() => [...document.querySelectorAll("[data-testid^=slot-] img:not([data-card-photo-placeholder])")].filter((i) => i.getBoundingClientRect().top < innerHeight).every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 120000 }).catch(() => {})
+  await page.waitForTimeout(1200)
+  const m = await page.evaluate(() => {
+    const atf = [...document.querySelectorAll("[data-testid^=slot-]")].filter((s) => s.getBoundingClientRect().top < innerHeight)
+    const first = [], sharp = []
+    for (const slot of atf) {
+      const main = slot.querySelector("img:not([data-card-photo-placeholder])")
+      const lq = slot.querySelector("img[data-card-photo-placeholder]")
+      const at = (img) => { if (!img) return Infinity; const hit = window.__loads.find((l) => l.src && l.src === img.currentSrc && l.lq === img.hasAttribute("data-card-photo-placeholder")); return hit ? hit.t : Infinity }
+      const tm = at(main), tl = at(lq)
+      sharp.push(tm); first.push(Math.min(tm, tl))
+      // after load the placeholder must be hidden
+    }
+    const hiddenOk = [...document.querySelectorAll("img[data-card-photo-placeholder]")].every((p) => {
+      const main = p.nextElementSibling
+      return !(main && main.complete && main.naturalWidth > 0) || getComputedStyle(p).visibility === "hidden"
+    })
+    const fin = (a) => a.filter(Number.isFinite)
+    return {
+      atfCards: atf.length,
+      firstVisualAvg: Math.round(fin(first).reduce((a, b) => a + b, 0) / Math.max(1, fin(first).length)),
+      firstVisualAll: Math.round(Math.max(...first)),
+      sharpAvg: Math.round(fin(sharp).reduce((a, b) => a + b, 0) / Math.max(1, fin(sharp).length)),
+      sharpAll: Math.round(Math.max(...sharp)),
+      lcp: window.__lcp ? Math.round(window.__lcp.t) : -1, lcpIsPlaceholder: window.__lcp?.lq ?? null,
+      placeholdersHiddenAfterLoad: hiddenOk,
+    }
+  })
+  const res = { ...m, imgKiB: Math.round([...bytes.values()].reduce((a, b) => a + b, 0) / 1024), imgRequests: reqs.size }
+  await ctx.close(); return res
+}
+
+const out = {}
+for (const net of ["slow4g", "slow3g"]) for (const warm of [false, true]) for (const mode of ["on", "lqip"]) {
+  const runs = []
+  for (let i = 0; i < (warm ? 3 : RUNS); i++) runs.push(await run(mode, net, warm))
+  const key = `${net}_${warm ? "chaud" : "froid"}_${mode === "lqip" ? "avec_blurup" : "sans_blurup"}`
+  const pick = (k) => median(runs.map((r) => r[k]))
+  out[key] = {
+    premier_visuel_moyen_ms: pick("firstVisualAvg"), premier_visuel_toutes_cartes_ms: pick("firstVisualAll"),
+    photo_nette_moyenne_ms: pick("sharpAvg"), photo_nette_toutes_cartes_ms: pick("sharpAll"),
+    lcp_chrome_ms: pick("lcp"), lcp_est_le_flou: runs.map((r) => r.lcpIsPlaceholder),
+    image_KiB_chargement: pick("imgKiB"), requetes_images_chargement: runs[0].imgRequests,
+    flous_masques_apres_chargement: runs.every((r) => r.placeholdersHiddenAfterLoad),
+    cartes_visibles: runs[0].atfCards, runs,
+  }
+  console.log(key, JSON.stringify({ ...out[key], runs: undefined }))
+}
+await browser.close()
+fs.writeFileSync("lqip-results.json", JSON.stringify(out, null, 2))

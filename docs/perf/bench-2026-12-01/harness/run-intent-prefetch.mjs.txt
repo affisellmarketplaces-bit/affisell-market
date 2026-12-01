@@ -1,0 +1,57 @@
+import { createRequire } from "node:module"
+import fs from "node:fs"
+const require = createRequire("/home/claude/affisell-market/package.json")
+const { chromium } = require("playwright")
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-proxy-server"] })
+const NET = { offline: false, latency: 150, downloadThroughput: (1638.4 * 1024) / 8, uploadThroughput: (750 * 1024) / 8 }
+const LOG = "/tmp/nextbench/renders.log"
+const renders = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean) : [])
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)] }
+
+async function run(mode, scenario) {
+  fs.writeFileSync(LOG, "")
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  const page = await ctx.newPage(); const cdp = await ctx.newCDPSession(page)
+  await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", NET); await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+  const rsc = new Map(); const sizes = new Map()
+  cdp.on("Network.requestWillBeSent", (e) => { if (e.request.url.includes("_rsc=")) rsc.set(e.requestId, e.request.url) })
+  cdp.on("Network.loadingFinished", (e) => { if (rsc.has(e.requestId)) sizes.set(e.requestId, e.encodedDataLength) })
+  await page.goto(`http://127.0.0.1:4300/?mode=${mode}`, { waitUntil: "load" })
+  await page.waitForTimeout(4000)
+  const atLoad = { renders: renders().length, rscKiB: Math.round([...sizes.values()].reduce((a, b) => a + b, 0) / 1024) }
+  // the shopper scrolls through the whole grid, then comes back to card 10 and looks at it
+  for (let k = 0; k < 14; k++) { await page.mouse.wheel(0, 380); await page.waitForTimeout(350) }
+  await page.waitForTimeout(2500)
+  await page.evaluate(() => document.querySelector('[data-card="10"]').scrollIntoView({ block: "center" }))
+  await page.waitForTimeout(scenario === "dwell" ? 2500 : 200)
+  const beforeTap = { renders: renders().length, rscKiB: Math.round([...sizes.values()].reduce((a, b) => a + b, 0) / 1024) }
+  const box = await page.locator('[data-card="10"]').boundingBox()
+  const t0 = Date.now()
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  await page.waitForSelector('[data-pdp-skeleton], [data-pdp="10"]', { timeout: 30000 })
+  const tFrame = Date.now() - t0
+  await page.waitForSelector('[data-pdp="10"]', { timeout: 30000 })
+  const tContent = Date.now() - t0
+  const dwell = await page.evaluate(() => window.__dwell || 0).catch(() => 0)
+  await page.waitForTimeout(500)
+  const all = renders()
+  await ctx.close()
+  return { atLoad, beforeTap, tapToFrameMs: tFrame, tapToContentMs: tContent, serverRendersTotal: all.length, prefetchRenders: all.filter((l) => l.endsWith("prefetch")).length, dwellUpgrades: dwell }
+}
+const out = {}
+for (const scenario of ["dwell", "quick"]) for (const mode of ["full", "intent"]) {
+  const runs = []; for (let i = 0; i < 3; i++) runs.push(await run(mode, scenario))
+  const k = `${scenario === "dwell" ? "regarde_puis_touche" : "touche_aussitot"}_${mode === "full" ? "avant_prefetch_complet" : "apres_intention"}`
+  out[k] = {
+    rendus_serveur_pages_produit_au_chargement: median(runs.map((r) => r.atLoad.renders)),
+    rendus_serveur_avant_le_tap: median(runs.map((r) => r.beforeTap.renders)),
+    rsc_KiB_avant_le_tap: median(runs.map((r) => r.beforeTap.rscKiB)),
+    tap_vers_cadre_ms: median(runs.map((r) => r.tapToFrameMs)),
+    tap_vers_contenu_ms: median(runs.map((r) => r.tapToContentMs)),
+    upgrades_par_regard: runs.map((r) => r.dwellUpgrades),
+    runs,
+  }
+  console.log(k, JSON.stringify({ ...out[k], runs: undefined }))
+}
+await browser.close()
+fs.writeFileSync("/tmp/nextbench/results.json", JSON.stringify(out, null, 2))
