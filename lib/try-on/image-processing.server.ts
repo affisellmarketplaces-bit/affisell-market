@@ -56,13 +56,34 @@ export async function uploadTryOnBlob(params: {
   return blob.url
 }
 
-export async function fetchImageBytes(url: string): Promise<Buffer> {
+/** 20 MB: far above any product photo or try-on output; a larger body is refused while streaming, never buffered. */
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+export async function fetchImageBytes(url: string, maxBytes = MAX_IMAGE_BYTES): Promise<Buffer> {
   const res = await fetch(url, { signal: AbortSignal.timeout(12_000) })
   if (!res.ok) {
     throw new Error(`Failed to fetch image (${res.status})`)
   }
-  const arr = await res.arrayBuffer()
-  return Buffer.from(arr)
+  const declared = Number(res.headers.get("content-length") ?? "")
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined)
+    throw new Error(`Image too large (${declared} bytes)`)
+  }
+  if (!res.body) return Buffer.from(await res.arrayBuffer())
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const reader = res.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined)
+      throw new Error(`Image too large (> ${maxBytes} bytes)`)
+    }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks)
 }
 
 /** Replicate must fetch garment/human URLs — mirror hotlink-protected sources to Blob. */
