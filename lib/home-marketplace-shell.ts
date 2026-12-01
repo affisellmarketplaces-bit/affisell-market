@@ -8,6 +8,7 @@ import { withHomeCatalogFallback } from "@/lib/home-catalog-fallback"
 import { startHomeRace } from "@/lib/home-race-diagnostics"
 import { loadMarketplaceCategoryTreeCached } from "@/lib/marketplace-category-tree"
 import { loadOfferModeRailCounts } from "@/lib/marketplace-discovery-facets"
+import { inlineLeadingCardPlaceholders } from "@/lib/catalog-inline-placeholder.server"
 import { fetchMarketplaceListingsForHome } from "@/lib/marketplace-listings-query"
 
 export type HomeMarketplaceShell = {
@@ -33,7 +34,7 @@ const loadHomeMarketplaceListings = cache(async () => {
     return getCachedHomeProducts()
   }
   // LEGACY - rollback: NEXT_PUBLIC_INSTANT_NAV_CACHE=0
-  return fetchMarketplaceListingsForHome(new URLSearchParams())
+  return inlineLeadingCardPlaceholders(await fetchMarketplaceListingsForHome(new URLSearchParams()))
 })
 
 const loadHomeOfferRailCounts = cache(() => loadOfferModeRailCounts())

@@ -114,3 +114,34 @@ Données : `bench-2026-12-01/intent-prefetch-hover-sweep.json`.
 Elles sont prévues sur Preview quand les déploiements seront de nouveau servis : le 01/12, la production comme les Previews répondaient « Deployment Paused » (HTTP 402).
 - **Lighthouse CI** : le LCP de l'accueil ne doit pas régresser. Le catalogue en CI est vide (pas de base), donc la CI ne verra que l'absence de régression.
 - **Réseau du navigateur sur `/marketplace`** : moins de requêtes `_rsc` au défilement ; miniatures `_50x50q50.jpg_.webp` servies en 200 par le CDN AliExpress. La convention de taille 50 px n'a pas encore été vérifiée sur le CDN réel. Si elle était refusée, la miniature se masquerait d'elle-même et la carte serait identique à #52.
+
+## 4. Étape 3 — miniatures intégrées au HTML pour les 4 premières cartes (branche `perf/session-c-inline-placeholders`, empilée sur #56)
+
+**Constat mesuré (§1).** Le coût du blur-up en 3G lente (+2,7 % de LCP) vient des 4 miniatures prioritaires. Ce sont 4 requêtes de plus au tout début de la page, en concurrence avec la photo LCP. Les miniatures des cartes hors écran n'y sont pour rien.
+
+**Principe.**
+- Les miniatures des 4 premières cartes de l'accueil sont **intégrées au HTML** sous forme d'URI `data:`, d'environ 0,4 à 1,5 Ko chacune.
+- Elles sont obtenues **à l'intérieur du cache** de la liste d'accueil (`lib/cache/home-products.ts`). Chaque régénération va donc chercher au plus 4 miniatures minuscules, et chaque visite servie depuis le cache ne coûte rien.
+
+**Sécurité.**
+- Seule l'URL exactement égale à `catalogCardPlaceholderUrl(imageOriginal)` est demandée : uniquement les CDN connus, à la convention 50 px. Aucune URL arbitraire, donc pas de risque SSRF.
+- HTTPS uniquement, sans redirection, avec un délai de 400 ms. Le contenu doit être une image WebP, JPEG ou PNG de 2 Ko au plus.
+- Jamais d'exception : en cas d'échec, la miniature réseau de #56 est conservée.
+- Mémoire par instance : un succès est gardé 24 h, un échec 10 min.
+
+**Validation côté client.** Une URI `data:` n'est acceptée que si elle est une image en base64 de taille bornée (`isInlinePlaceholderDataUri`). Le SVG et le HTML sont refusés.
+
+**Interrupteur** : `CATALOG_INLINE_PLACEHOLDERS=off`.
+
+| Médiane de 5 passages, cache froid | Sans blur-up | Blur-up réseau (#56) | **Blur-up intégré** |
+| --- | --- | --- | --- |
+| 3G lente — 1er visuel moyen | 8 724 ms | 3 199 ms | **2 617 ms** |
+| 3G lente — 1er visuel des 6 cartes | 22 052 ms | 6 949 ms | **6 881 ms** |
+| 3G lente — LCP | 6 400 ms | 6 488 ms | **6 388 ms (= sans blur-up)** |
+| 3G lente — photo nette moyenne | 8 724 ms | 8 761 ms | **8 630 ms** |
+| 4G lente — 1er visuel moyen | 2 151 ms | 1 037 ms | **840 ms** |
+| 4G lente — LCP | 1 948 ms | 1 936 ms | **1 888 ms** |
+
+**Conclusion** : le coût du blur-up sur le LCP disparaît, et le premier visuel des cartes du haut s'affiche encore plus tôt. Données : `bench-2026-12-01/blur-up-inline.json`.
+
+**Limite** : seul l'accueil est concerné. La première page de `/marketplace` passe par un autre chargeur et garde la miniature réseau ; c'est la prochaine étape si la Preview confirme le gain.

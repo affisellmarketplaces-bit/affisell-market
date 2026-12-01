@@ -1,17 +1,19 @@
 import { ProductCard } from "@/components/product/ProductCard"
 import { withCatalogCardRendition } from "@/lib/catalog-image-rendition"
 
-export type PerfMode = "off" | "on" | "lqip"
+export type PerfMode = "off" | "on" | "lqip" | "inline"
+export const inlineMap: Record<string, string> = {}
 export function buildProducts(mode: PerfMode) {
   const renditions = mode !== "off"
   return Array.from({ length: 24 }, (_, i) => {
     const original = i === 7 ? "" : `https://ae01.alicdn.com/kf/p${i}/photo-${(i % 4) + 1}.jpg`
-    const pair = original ? withCatalogCardRendition(original, renditions, mode === "lqip") : { image: "", imageOriginal: null, imagePlaceholder: null }
+    const pair = original ? withCatalogCardRendition(original, renditions, mode === "lqip" || mode === "inline") : { image: "", imageOriginal: null, imagePlaceholder: null }
     return {
       id: `lst_${i}`, listingId: `lst_${i}`, productId: `prd_${i}`,
       title: `Produit ${i + 1} — titre de longueur moyenne pour le test`,
       price: 19 + i * 3.5, compareAt: i % 4 === 0 ? 39 + i * 4 : null, freeShipping: i % 3 === 0,
       ...pair,
+      ...(mode === "inline" && i < 4 && pair.imagePlaceholder ? { imagePlaceholder: inlineMap[(i % 4) + 1] } : {}),
     }
   })
 }
