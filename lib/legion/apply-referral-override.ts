@@ -2,7 +2,7 @@ import "server-only"
 
 import type { Prisma } from "@prisma/client"
 
-import { calculateLegionSplit } from "@/lib/legion/split"
+import { calculateLegionSplit, planLegionOverrideReservation } from "@/lib/legion/split"
 
 type Tx = Prisma.TransactionClient
 
@@ -71,8 +71,15 @@ export async function applyLegionReferralOverrideOnFulfill(
     return { applied: false, overrideCents: 0, sponsorId: null }
   }
 
-  const overrideCents = Math.round(split.legion_override * 100)
-  if (overrideCents <= 0) {
+  const { appliedCents: applied, fromCommissionCents: fromCommission, fromMarginCents: fromMargin } =
+    planLegionOverrideReservation({
+      overrideCents: Math.round(split.legion_override * 100),
+      affiliatePayoutCents: order.affiliatePayoutCents,
+      affiliateMarginRetainedCents: order.affiliateMarginRetainedCents,
+    })
+  // Nothing could be carved out of the filleul's share (no commission, no margin): reserve nothing, or the
+  // sponsor would later be paid from Affisell's own balance.
+  if (applied <= 0) {
     await tx.order.update({
       where: { id: args.orderId },
       data: { storeProfileId: profile.id },
@@ -80,15 +87,12 @@ export async function applyLegionReferralOverrideOnFulfill(
     return { applied: false, overrideCents: 0, sponsorId: split.sponsor_id }
   }
 
-  const applied = Math.min(overrideCents, Math.max(0, affiliatePoolCents))
-  const fromCommission = Math.min(applied, order.affiliatePayoutCents)
-  const fromMargin = applied - fromCommission
-
   await tx.order.update({
     where: { id: args.orderId },
     data: {
       storeProfileId: profile.id,
-      legionOverrideAmount: split.legion_override,
+      // What was really carved out of the filleul — the exact amount `payLegionOverrideForOrder` will transfer.
+      legionOverrideAmount: applied / 100,
       legionPayoutStatus: "reserved",
       affiliatePayoutCents: order.affiliatePayoutCents - fromCommission,
       affiliateMarginRetainedCents: Math.max(0, order.affiliateMarginRetainedCents - fromMargin),
