@@ -1,8 +1,19 @@
 import { NextResponse } from "next/server"
-import { trustedClientIp } from "@/lib/security/trusted-client-ip"
+import { clientIpFromRequest } from "@/lib/request-client-meta"
 
 import { getRedisUrl } from "@/lib/auto-order/redis"
 import { mustEnforceProductionSecrets } from "@/lib/require-production-secret"
+import {
+  createFailFastIoredis,
+  guardStore,
+  ioredisCounterStore,
+  rateLimitStoreMode,
+  storeKey,
+  upstashCounterStore,
+  upstashRestConfig,
+  type CounterResult,
+  type GuardedStore,
+} from "@/lib/rate-limit-store"
 
 type Bucket = { resetAt: number; count: number }
 
@@ -27,10 +38,9 @@ export function resetRateLimitMemoryFallbackWarnForTests(): void {
 /** Client key: prefer authenticated user id, else first IP from proxies. */
 export function rateLimitClientKey(req: Request, userId?: string | null): string {
   if (userId) return `user:${userId}`
-  // Behind Cloudflare, x-forwarded-for is the Cloudflare EDGE that Vercel saw: every visitor of a PoP shared one bucket.
-  // trustedClientIp returns the visitor (cf-connecting-ip, believed only from a Cloudflare edge) — same rule as the shield.
-  const ip = trustedClientIp(req.headers)
-  return `ip:${ip === "127.0.0.1" && !req.headers.get("x-real-ip") && !req.headers.get("x-forwarded-for") ? "unknown" : ip}`
+  // Behind Cloudflare, x-forwarded-for is the Cloudflare EDGE: one bucket per PoP. clientIpFromRequest uses the
+  // firewall's rule (cf-connecting-ip, believed only from a Cloudflare edge).
+  return `ip:${clientIpFromRequest(req)}`
 }
 
 /**
@@ -75,52 +85,70 @@ function tooManyRequestsResponse(retrySec: number): NextResponse {
   )
 }
 
-async function consumeRateLimitRedis(
-  key: string,
-  opts: { limit: number; windowMs: number; prefix?: string }
-): Promise<{ ok: true } | { ok: false; retrySec: number }> {
-  const { getRedisConnection } = await import("@/lib/auto-order/redis")
-  const redis = getRedisConnection()
-  const mapKey = `rl:${opts.prefix ?? "rl"}:${key}`
-  const windowSec = Math.max(1, Math.ceil(opts.windowMs / 1000))
+type StoreSlot = { url: string; guarded: GuardedStore | null }
+let ioredisSlot: StoreSlot | null = null
+let upstashSlot: StoreSlot | null = null
 
-  if (redis.status === "wait") {
-    await redis.connect().catch(() => undefined)
+/** `REDIS_URL` store — its own fail-fast connection, never the BullMQ one (see lib/rate-limit-store.ts). */
+async function redisUrlStore(): Promise<GuardedStore | null> {
+  const url = getRedisUrl()
+  if (!url) return null
+  if (ioredisSlot?.url !== url) {
+    ioredisSlot = { url, guarded: guardStore(ioredisCounterStore(await createFailFastIoredis(url))) }
   }
-
-  const count = await redis.incr(mapKey)
-  if (count === 1) {
-    await redis.expire(mapKey, windowSec)
-  }
-
-  if (count <= opts.limit) {
-    return { ok: true }
-  }
-
-  const ttl = await redis.ttl(mapKey)
-  const retrySec = ttl > 0 ? ttl : windowSec
-  return { ok: false, retrySec }
+  return ioredisSlot.guarded
 }
 
-/** Distributed rate limit when REDIS_URL is set; falls back to in-memory. */
+async function upstashStore(): Promise<GuardedStore | null> {
+  const cfg = upstashRestConfig()
+  if (!cfg) return null
+  if (upstashSlot?.url !== cfg.url) {
+    const { Redis } = await import("@upstash/redis")
+    const client = new Redis({ url: cfg.url, token: cfg.token, retry: false })
+    upstashSlot = { url: cfg.url, guarded: guardStore(upstashCounterStore(client)) }
+  }
+  return upstashSlot.guarded
+}
+
+/** Test helper — forget cached store connections. */
+export function resetRateLimitStoresForTests(): void {
+  ioredisSlot = null
+  upstashSlot = null
+}
+
+function verdict(hit: CounterResult, limit: number): NextResponse | null {
+  if (hit.count <= limit) return null
+  return tooManyRequestsResponse(Math.max(1, Math.ceil(hit.resetInMs / 1000)))
+}
+
+/**
+ * Limit shared by every instance when a store is available; the per-instance memory limiter otherwise.
+ * `RATE_LIMIT_STORE` = `legacy` (default: REDIS_URL if set, else memory — today's behaviour) | `shadow` | `shared`;
+ * see lib/rate-limit-store.ts. A slow or dead store costs one request ≤ 250 ms, then is skipped for 30 s; it never
+ * hangs a request and never turns an outage into 429s.
+ */
 export async function rateLimitResponseAsync(
   key: string,
   opts: { limit: number; windowMs: number; prefix?: string }
 ): Promise<NextResponse | null> {
-  if (!getRedisUrl()) {
+  const prefix = opts.prefix ?? "rl"
+  const mode = rateLimitStoreMode()
+  const decisionStore = mode === "shared" ? ((await upstashStore()) ?? (await redisUrlStore())) : await redisUrlStore()
+
+  if (!decisionStore) {
     warnMemoryFallbackNoRedisOnce()
-    return rateLimitResponse(key, opts)
+    const local = rateLimitResponse(key, opts)
+    if (mode === "shadow") {
+      const shared = await upstashStore()
+      const hit = shared ? await shared.tryHit(storeKey(prefix, key), opts.windowMs) : null
+      if (hit && hit.count > opts.limit && !local) {
+        console.warn("[rate-limit]", { result: "shadow_would_block", prefix, count: hit.count, limit: opts.limit })
+      }
+    }
+    return local
   }
 
-  try {
-    const result = await consumeRateLimitRedis(key, opts)
-    if (result.ok) return null
-    return tooManyRequestsResponse(result.retrySec)
-  } catch (err) {
-    console.warn("[rate-limit]", {
-      result: "redis_fallback",
-      message: err instanceof Error ? err.message : String(err),
-    })
-    return rateLimitResponse(key, opts)
-  }
+  const hit = await decisionStore.tryHit(storeKey(prefix, key), opts.windowMs)
+  if (!hit) return rateLimitResponse(key, opts)
+  return verdict(hit, opts.limit)
 }

@@ -1,7 +1,7 @@
 import { type UIMessage } from "ai"
 
 import { validateAgentMessages } from "@/lib/agent-message-bounds"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { logBusiness } from "@/lib/business-log"
 import {
   DONA_CAPTAIN_FORBIDDEN,
@@ -25,7 +25,7 @@ export async function POST(req: Request) {
     return Response.json({ error: DONA_CAPTAIN_FORBIDDEN }, { status: 403 })
   }
 
-  const limited = rateLimitResponse(rateLimitClientKey(req), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req), {
     prefix: "dona-captain",
     limit: 20,
     windowMs: 60_000,

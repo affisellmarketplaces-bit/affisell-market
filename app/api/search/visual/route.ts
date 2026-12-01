@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { prisma } from "@/lib/prisma"
 import { formatStoreCurrency } from "@/lib/market-config"
@@ -37,7 +37,7 @@ function seededShuffle<T>(arr: T[], seed: number): T[] {
 }
 
 export async function POST(req: Request) {
-  const limited = rateLimitResponse(rateLimitClientKey(req, null), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req, null), {
     prefix: "visual-search",
     limit: 24,
     windowMs: 60_000,

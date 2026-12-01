@@ -57,3 +57,23 @@ describe("the shield cannot be turned against someone else's IP from the direct 
     HumanoidShield.unbanIp(attacker)
   })
 })
+
+describe("clientIpFromRequest — same rule as the firewall (CGU proof, try-on quota, logs)", () => {
+  it("behind Cloudflare: the visitor, not the edge — two visitors of one PoP no longer share an anonymous try-on", async () => {
+    const { clientIpFromRequest } = await import("@/lib/request-client-meta")
+    const { clientIpFromRequest: fromLogger } = await import("@/lib/logger")
+    const req = (h: Record<string, string>) => new Request("https://affisell.test/api/try-on", { headers: h })
+    const a = req({ "x-forwarded-for": "172.71.127.104", "x-real-ip": "172.71.127.104", "cf-connecting-ip": "203.0.113.5" })
+    const b = req({ "x-forwarded-for": "172.71.127.104", "x-real-ip": "172.71.127.104", "cf-connecting-ip": "203.0.113.6" })
+    expect(clientIpFromRequest(a)).toBe("203.0.113.5")
+    expect(clientIpFromRequest(b)).toBe("203.0.113.6")
+    expect(fromLogger(a)).toBe("203.0.113.5")
+  })
+
+  it("direct origin: a forged cf-connecting-ip is ignored; no header at all stays 'unknown'", async () => {
+    const { clientIpFromRequest } = await import("@/lib/request-client-meta")
+    const req = (h: Record<string, string>) => new Request("https://affisell.test/x", { headers: h })
+    expect(clientIpFromRequest(req({ "x-real-ip": "198.51.100.9", "cf-connecting-ip": "203.0.113.5" }))).toBe("198.51.100.9")
+    expect(clientIpFromRequest(req({}))).toBe("unknown")
+  })
+})

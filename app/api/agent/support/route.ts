@@ -3,7 +3,7 @@ import { groq } from "@ai-sdk/groq"
 import { convertToModelMessages, streamText, type UIMessage } from "ai"
 
 import { validateAgentMessages } from "@/lib/agent-message-bounds"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { logBusiness } from "@/lib/business-log"
 import { resolveCheckoutBaseUrl } from "@/lib/checkout-base-url"
 import {
@@ -22,7 +22,7 @@ function messageText(m: UIMessage): string {
 }
 
 export async function POST(req: Request) {
-  const limited = rateLimitResponse(rateLimitClientKey(req), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req), {
     prefix: "agent-support",
     limit: 20,
     windowMs: 60_000,
