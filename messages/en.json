@@ -131,7 +131,9 @@
     "photoSearch": {
       "label": "Search by photo",
       "invalidFile": "Please choose an image file.",
-      "failed": "Could not analyze that photo — try again or search by text."
+      "failed": "Could not analyze that photo — try again or search by text.",
+      "rateLimited": "Lots of photo searches in a short time — try again in {seconds}s, or search by text.",
+      "paused": "Photo search is taking a break for today — text search finds the same products."
     },
     "shipToLanguage": {
       "title": "Ship to & language",

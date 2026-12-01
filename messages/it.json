@@ -131,7 +131,9 @@
     "photoSearch": {
       "label": "Cerca per foto",
       "invalidFile": "Scegli un file immagine.",
-      "failed": "Impossibile analizzare la foto — riprova o cerca per testo."
+      "failed": "Impossibile analizzare la foto — riprova o cerca per testo.",
+      "rateLimited": "Molte ricerche per foto in poco tempo — riprova tra {seconds} s o cerca per testo.",
+      "paused": "La ricerca per foto è in pausa per oggi — la ricerca per testo trova gli stessi prodotti."
     },
     "shipToLanguage": {
       "title": "Spedizione e lingua",

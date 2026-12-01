@@ -131,7 +131,9 @@
     "photoSearch": {
       "label": "以图搜索",
       "invalidFile": "请选择一张图片文件。",
-      "failed": "无法分析这张照片——请重试或改用文字搜索。"
+      "failed": "无法分析这张照片——请重试或改用文字搜索。",
+      "rateLimited": "短时间内以图搜索次数过多——请在 {seconds} 秒后重试，或改用文字搜索。",
+      "paused": "以图搜索今日暂停——文字搜索可以找到相同的商品。"
     },
     "shipToLanguage": {
       "title": "配送地与语言",
