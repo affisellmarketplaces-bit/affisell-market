@@ -1,0 +1,16 @@
+import glob, random, json, numpy as np
+from PIL import Image
+from embed import Embedder
+random.seed(7)
+ROOT = "/home/claude/alexeygrigorev/clothing-dataset-small"
+cat = sorted(glob.glob(f"{ROOT}/train/*/*.jpg")); other = sorted(glob.glob(f"{ROOT}/validation/*/*.jpg")) + sorted(glob.glob(f"{ROOT}/test/*/*.jpg"))
+lab = lambda f: f.split("/")[-2]
+e = Embedder("fp32"); enc = lambda fs: np.concatenate([e([Image.open(f) for f in fs[i:i+32]]) for i in range(0, len(fs), 32)])
+C = enc(cat); Q = enc(other); S = Q @ C.T
+top = S.argmax(1); best = S.max(1)
+ok = np.array([lab(cat[t]) == lab(f) for t, f in zip(top, other)])
+out = {"queries": len(other), "precision_at_1_all": round(float(ok.mean()), 3), "curve": []}
+for thr in [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8]:
+    m = best >= thr
+    out["curve"].append({"min_score": thr, "coverage": round(float(m.mean()), 3), "precision_at_1": round(float(ok[m].mean()) if m.any() else 0, 3)})
+print(json.dumps(out, indent=1)); json.dump(out, open("calibration.json", "w"), indent=2)

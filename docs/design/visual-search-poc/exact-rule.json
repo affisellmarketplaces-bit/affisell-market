@@ -1,0 +1,22 @@
+{
+  "score>=0.85_gap>=0.065": {
+    "exact_recall": 0.78,
+    "wrong_exact_on_screenshots_in_catalogue": 0,
+    "false_exact_rate_on_non_catalogue": 0.0033
+  },
+  "score>=0.85_gap>=0.05": {
+    "exact_recall": 0.84,
+    "wrong_exact_on_screenshots_in_catalogue": 0,
+    "false_exact_rate_on_non_catalogue": 0.0033
+  },
+  "score>=0.9_gap>=0.065": {
+    "exact_recall": 0.68,
+    "wrong_exact_on_screenshots_in_catalogue": 0,
+    "false_exact_rate_on_non_catalogue": 0.0033
+  },
+  "score>=0.0_gap>=0.065": {
+    "exact_recall": 0.787,
+    "wrong_exact_on_screenshots_in_catalogue": 0,
+    "false_exact_rate_on_non_catalogue": 0.0067
+  }
+}

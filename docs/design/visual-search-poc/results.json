@@ -1,0 +1,81 @@
+{
+  "catalogue": 3068,
+  "queries": {
+    "near_dup_pos": 300,
+    "near_dup_neg": 300,
+    "semantic": 300
+  },
+  "phash_64bit": {
+    "near_dup_top1": 0.237,
+    "exact_match_recall_at_1pct_false_match": 0.047,
+    "exact_match_recall_gap_rule": 0.07,
+    "threshold_score": -9.98,
+    "threshold_gap": 4.02,
+    "semantic_precision_at_5": 0.336,
+    "encode_ms_per_image": 1.5,
+    "search_ms_over_catalogue": 0.2,
+    "index_bytes_per_product": 8,
+    "index_build_s": 4.6
+  },
+  "couleurs_hsv": {
+    "near_dup_top1": 0.517,
+    "exact_match_recall_at_1pct_false_match": 0.007,
+    "exact_match_recall_gap_rule": 0.093,
+    "threshold_score": 0.9816,
+    "threshold_gap": 0.1278,
+    "semantic_precision_at_5": 0.195,
+    "encode_ms_per_image": 5.0,
+    "search_ms_over_catalogue": 0.26,
+    "index_bytes_per_product": 512,
+    "index_build_s": 15.5
+  },
+  "mobilenetv2_int8": {
+    "near_dup_top1": 0.997,
+    "exact_match_recall_at_1pct_false_match": 0.733,
+    "exact_match_recall_gap_rule": 0.817,
+    "threshold_score": 0.8997,
+    "threshold_gap": 0.0558,
+    "semantic_precision_at_5": 0.741,
+    "encode_ms_per_image": 4.5,
+    "search_ms_over_catalogue": 1.25,
+    "index_bytes_per_product": 5120,
+    "index_build_s": 13.9
+  },
+  "mobilenetv2_fp32": {
+    "near_dup_top1": 1.0,
+    "exact_match_recall_at_1pct_false_match": 0.76,
+    "exact_match_recall_gap_rule": 0.79,
+    "threshold_score": 0.9081,
+    "threshold_gap": 0.0642,
+    "semantic_precision_at_5": 0.741,
+    "encode_ms_per_image": 6.7,
+    "search_ms_over_catalogue": 0.99,
+    "index_bytes_per_product": 5120,
+    "index_build_s": 19.2
+  },
+  "mobilenetv2_fp32_index_int8": {
+    "near_dup_top1": 1.0,
+    "exact_match_recall_at_1pct_false_match": 0.767,
+    "exact_match_recall_gap_rule": 0.79,
+    "threshold_score": 187383.6719,
+    "threshold_gap": 13164.6797,
+    "semantic_precision_at_5": 0.741,
+    "encode_ms_per_image": 7.3,
+    "search_ms_over_catalogue": 1.01,
+    "index_bytes_per_product": 1280,
+    "index_build_s": 20.9
+  },
+  "semantic_chance_precision": 0.143,
+  "categories": {
+    "hat": 123,
+    "dress": 241,
+    "longsleeve": 455,
+    "t-shirt": 795,
+    "skirt": 112,
+    "shoes": 198,
+    "outwear": 184,
+    "pants": 468,
+    "shorts": 202,
+    "shirt": 290
+  }
+}
