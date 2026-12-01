@@ -10,7 +10,9 @@
  * Now (documented Next.js API only — `prefetch={null}` is the default "auto" mode):
  *   - in the viewport: `null` → Next prefetches the route down to its `loading.tsx` boundary (layouts + skeleton, no
  *     product data), so a tap still shows the page frame instantly;
- *   - on intent: `true` → the full page (data included) is prefetched. Intent = mouse over the card, keyboard focus,
+ *   - on intent: `true` → the full page (data included) is prefetched. Intent = the mouse RESTING on the card
+ *     (`INTENT_HOVER_MS`; a pointer crossing the grid is not intent — measured: a zig-zag over 3 rows upgraded 5 cards),
+ *     keyboard focus,
  *     a mouse/pen press, a finger lifted WITHOUT having moved (a tap or a press, not the start of a scroll), or — on
  *     touch screens, where nothing hovers — a DWELL: the scroll has stopped for `INTENT_DWELL_MS` with one card
  *     clearly in the middle of the screen.
@@ -27,6 +29,9 @@ export const INTENT_DWELL_BUDGET = 6
 export const INTENT_DWELL_MIN_VISIBLE = 0.6
 /** The card's centre must sit in the middle band of the viewport (fraction of its height). */
 export const INTENT_DWELL_CENTER_BAND = 0.5
+
+/** The mouse must rest this long on a card before hover counts as intent (a pointer crossing the grid does not). */
+export const INTENT_HOVER_MS = 120
 
 /** Max finger travel (px) for a touch to count as a tap/press rather than the start of a scroll. */
 export const INTENT_TAP_SLOP_PX = 10

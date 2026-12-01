@@ -17,6 +17,7 @@ import {
   allowsDwellPrefetch,
   INTENT_DWELL_BUDGET,
   INTENT_DWELL_MS,
+  INTENT_HOVER_MS,
   intentPrefetchProp,
   pickDwellTarget,
   touchIsTap,
@@ -103,11 +104,26 @@ export function useIntentPrefetch(enabled = true) {
   // Touch: intent only when the finger lifts without having travelled (`touchIsTap`) — a touchstart alone is how every
   // scroll begins. Mouse/pen presses count immediately.
   const touchStart = useRef<{ x: number; y: number } | null>(null)
+  // Mouse: intent once the pointer RESTS on the card (`INTENT_HOVER_MS`), not when it merely crosses it.
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (hoverTimer.current) clearTimeout(hoverTimer.current)
+    },
+    []
+  )
   const handlers = useMemo<IntentHandlers>(
     () =>
       enabled
         ? {
-            onMouseEnter: mark,
+            onMouseEnter: () => {
+              if (hoverTimer.current) clearTimeout(hoverTimer.current)
+              hoverTimer.current = setTimeout(mark, INTENT_HOVER_MS)
+            },
+            onMouseLeave: () => {
+              if (hoverTimer.current) clearTimeout(hoverTimer.current)
+              hoverTimer.current = null
+            },
             onFocus: mark,
             onPointerDown: (e) => {
               if (e.pointerType !== "touch") mark()
@@ -139,6 +155,7 @@ export function useIntentPrefetch(enabled = true) {
 
 type IntentHandlers = {
   onMouseEnter?: () => void
+  onMouseLeave?: () => void
   onFocus?: () => void
   onPointerDown?: (e: PointerEvent<HTMLAnchorElement>) => void
   onTouchStart?: (e: TouchEvent<HTMLAnchorElement>) => void
@@ -153,6 +170,7 @@ export function IntentFastLink(props: Omit<FastLinkProps, "prefetch" | "ref">) {
   const { ref, prefetch, handlers } = useIntentPrefetch(true)
   const p = props as {
     onMouseEnter?: (e: unknown) => void
+    onMouseLeave?: (e: unknown) => void
     onFocus?: (e: unknown) => void
     onPointerDown?: (e: PointerEvent<HTMLAnchorElement>) => void
     onTouchStart?: (e: TouchEvent<HTMLAnchorElement>) => void
@@ -167,6 +185,10 @@ export function IntentFastLink(props: Omit<FastLinkProps, "prefetch" | "ref">) {
       onMouseEnter={(e) => {
         handlers.onMouseEnter?.()
         p.onMouseEnter?.(e)
+      }}
+      onMouseLeave={(e: unknown) => {
+        handlers.onMouseLeave?.()
+        p.onMouseLeave?.(e)
       }}
       onFocus={(e) => {
         handlers.onFocus?.()

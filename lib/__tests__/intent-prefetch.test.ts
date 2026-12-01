@@ -7,6 +7,7 @@ import {
   allowsDwellPrefetch,
   INTENT_DWELL_BUDGET,
   INTENT_DWELL_MS,
+  INTENT_HOVER_MS,
   INTENT_TAP_SLOP_PX,
   intentPrefetchProp,
   pickDwellTarget,
@@ -71,6 +72,20 @@ describe("touch: a tap is intent, the start of a scroll is not", () => {
     expect(hook).not.toMatch(/onTouchStart: mark/)
     expect(hook).toMatch(/if \(e\.pointerType !== "touch"\) mark\(\)/)
     expect(hook).toMatch(/onTouchEnd: \(e\) => \{[\s\S]*touchIsTap\(touchStart\.current/)
+  })
+})
+
+describe("mouse: resting on a card is intent, crossing it is not", () => {
+  it("hover becomes intent only after a short rest, cancelled when the pointer leaves", () => {
+    expect(INTENT_HOVER_MS).toBeGreaterThanOrEqual(80)
+    expect(INTENT_HOVER_MS).toBeLessThanOrEqual(200)
+    const hook = fs.readFileSync(path.join(process.cwd(), "components/navigation/intent-prefetch.tsx"), "utf8")
+    expect(hook).toMatch(/hoverTimer\.current = setTimeout\(mark, INTENT_HOVER_MS\)/)
+    expect(hook).toMatch(/onMouseLeave: \(\) => \{[\s\S]*clearTimeout\(hoverTimer\.current\)/)
+    expect(hook).not.toMatch(/onMouseEnter: mark/)
+    expect(fs.readFileSync(path.join(process.cwd(), "components/catalog-card.tsx"), "utf8")).toMatch(
+      /onMouseLeave=\{intent\.handlers\.onMouseLeave\}/
+    )
   })
 })
 

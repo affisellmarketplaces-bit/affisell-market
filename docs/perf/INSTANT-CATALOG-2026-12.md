@@ -66,7 +66,7 @@ Données : `bench-2026-12-01/blur-up.json` ; scripts : `bench-2026-12-01/harness
 **Désormais** (API Next.js documentée uniquement) :
 - à l'écran, `prefetch={null}`, le mode « auto » : Next ne précharge que la coquille, jusqu'au `loading.tsx` de la fiche (squelette, sans données produit) ;
 - l'intention fait passer la carte à `true`, c'est-à-dire à la fiche complète. L'intention, c'est :
-  - le survol,
+  - **le pointeur posé** sur la carte pendant 120 ms (un pointeur qui ne fait que traverser la grille ne compte pas),
   - le focus clavier,
   - un clic souris ou stylet,
   - **un doigt relevé sans avoir glissé** (un toucher, pas le début d'un défilement),
@@ -101,6 +101,13 @@ Données : `bench-2026-12-01/intent-prefetch.json`.
 - **Gain** : le serveur ne rend plus 24 fiches pour une seule ouverte. Cela supprime des invocations de fonctions et des lectures en base, et libère la bande passante du téléphone pendant le chargement des photos.
 - La fiche de ce banc est légère. La vraie fiche (galerie, description, suggestions) pèse davantage, donc **l'économie d'octets réelle est supérieure** ; le nombre de rendus serveur, lui, est exact.
 - **Coût** : pour un toucher immédiat, sans survol ni regard, le contenu arrive environ 300 ms plus tard. Le cadre de la fiche apparaît toujours instantanément. Sur un vrai téléphone, le `touchstart` précède le clic de 50 à 150 ms et réduit cet écart ; l'automatisation du banc, elle, touche en 0 ms. C'est le pire cas.
+
+**Deuxième correction du 01/12 (souris).** Le survol immédiat avait le même défaut que le doigt posé : un pointeur qui traverse la grille pour aller ailleurs survole des cartes sans les viser. Mesuré au bureau (1280 × 800), zigzag sur 3 rangées puis arrêt en bas :
+- version sans délai : **5** fiches rendues ;
+- avec un repos de 120 ms : **3**, dont 1 qui est le vrai arrêt du pointeur en fin de geste ;
+- le prefetch complet d'avant #56 en rendait 8 dès le chargement.
+
+Données : `bench-2026-12-01/intent-prefetch-hover-sweep.json`.
 
 ## 3. Prochaines étapes de mesure
 
