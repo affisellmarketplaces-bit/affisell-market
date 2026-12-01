@@ -4,7 +4,6 @@ import { logAutoDsFulfillmentEvent, type AutoDsLogSource } from "@/lib/autods/fu
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import { registerPartnerTrackingForCarrierDelivery } from "@/lib/order-carrier-delivery"
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
-import { runAfterResponse } from "@/lib/after-response"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -25,24 +24,6 @@ export type ApplyAutoDsTrackingResult = {
 
 function normalizeStatus(status: string): string {
   return status.trim().toUpperCase() || "PROCESSING"
-}
-
-/**
- * How far an order has gone: DELIVERED > SHIPPED > anything before shipment (PROCESSING, ORDERED, FAILED…).
- * AutoDS — like any webhook sender — does not guarantee delivery order, and retries: a late "SHIPPED" after
- * "DELIVERED" used to put the order back to SHIPPED, a late "FAILED" after "SHIPPED" to MANUAL_REQUIRED.
- */
-export function autodsProgressRank(status: string | null | undefined): number {
-  const s = (status ?? "").trim().toUpperCase()
-  if (!s) return 0
-  if (s === "DELIVERED") return 3
-  if (s === "SHIPPED") return 2
-  return 1
-}
-
-function currentProgressRank(order: { autodsStatus: string | null; fulfillmentStatus: string | null }): number {
-  const f = (order.fulfillmentStatus ?? "").toUpperCase()
-  return Math.max(autodsProgressRank(order.autodsStatus), f === "DELIVERED" ? 3 : f === "SHIPPED" ? 2 : 0)
 }
 
 export async function applyAutoDsTrackingUpdate(args: {
@@ -107,82 +88,51 @@ export async function applyAutoDsTrackingUpdate(args: {
     return { ok: true, orderId: order.id, skipped: "unchanged", updated: false }
   }
 
-  // Out of order / replay: never move an order BACKWARDS. Same rank (e.g. a tracking-number correction) still applies.
-  if (autodsProgressRank(nextStatus) < currentProgressRank(order)) {
-    await logAutoDsFulfillmentEvent({
-      orderId: order.id,
-      event: `${args.event}:stale`,
-      response: args.response ?? { skipped: "stale_status", current: order.autodsStatus, incoming: nextStatus },
-      source: args.source,
-    })
-    console.log("[autods]", {
-      orderId: order.id,
-      autodsOrderId,
-      result: "stale_status",
-      current: order.autodsStatus,
-      incoming: nextStatus,
-    })
-    return { ok: true, orderId: order.id, skipped: "stale_status", updated: false }
-  }
+  const shippedNow =
+    nextStatus === "SHIPPED" &&
+    Boolean(nextTracking) &&
+    !order.autodsShippedEmailSentAt &&
+    !order.shippedAt
 
-  const wantsShippedNotice = nextStatus === "SHIPPED" && Boolean(nextTracking)
-
-  // The order write and the "shipped" notice CLAIM commit together or not at all. The claim is a conditional write
-  // (autodsShippedEmailSentAt AND shippedAt still empty): two identical deliveries at the same time cannot both win
-  // it, so the buyer gets ONE e-mail — before, both requests read "not sent yet" and both sent it. If the order write
-  // fails, the claim rolls back with it and AutoDS's retry can still notify.
-  const shippedNow = await prisma.$transaction(async (tx) => {
-    const claimed = wantsShippedNotice
-      ? (
-          await tx.order.updateMany({
-            where: { id: order.id, autodsShippedEmailSentAt: null, shippedAt: null },
-            data: { autodsShippedEmailSentAt: new Date() },
-          })
-        ).count === 1
-      : false
-
-    await tx.order.update({
-      where: { id: order.id },
-      data: {
-        autodsStatus: nextStatus,
-        ...(nextTracking ? { autodsTracking: nextTracking } : {}),
-        ...(nextTrackingUrl ? { autodsTrackingUrl: nextTrackingUrl } : {}),
-        ...(nextCarrier ? { autodsCarrier: nextCarrier } : {}),
-        ...(nextStatus === "SHIPPED" || nextStatus === "DELIVERED"
-          ? {
-              status: "shipped",
-              shippedAt: order.shippedAt ?? new Date(),
-              fulfillmentStatus:
-                nextStatus === "DELIVERED"
-                  ? "DELIVERED"
-                  : nextStatus === "SHIPPED"
-                    ? "SHIPPED"
-                    : "ORDERED",
-              fulfilledAt: new Date(),
-            }
-          : nextStatus === "FAILED"
-            ? { fulfillmentStatus: "MANUAL_REQUIRED" }
-            : {}),
-        ...(nextTracking
-          ? {
-              trackingNumber: order.trackingNumber ?? nextTracking,
-              trackingCarrier: nextCarrier ?? undefined,
-            }
+  await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      autodsStatus: nextStatus,
+      ...(nextTracking ? { autodsTracking: nextTracking } : {}),
+      ...(nextTrackingUrl ? { autodsTrackingUrl: nextTrackingUrl } : {}),
+      ...(nextCarrier ? { autodsCarrier: nextCarrier } : {}),
+      ...(nextStatus === "SHIPPED" || nextStatus === "DELIVERED"
+        ? {
+            status: "shipped",
+            shippedAt: order.shippedAt ?? new Date(),
+            fulfillmentStatus:
+              nextStatus === "DELIVERED"
+                ? "DELIVERED"
+                : nextStatus === "SHIPPED"
+                  ? "SHIPPED"
+                  : "ORDERED",
+            fulfilledAt: new Date(),
+          }
+        : nextStatus === "FAILED"
+          ? { fulfillmentStatus: "MANUAL_REQUIRED" }
           : {}),
-        ...(nextTracking && !order.trackingLockedAt ? trackingLockWriteFields("partner") : {}),
-      },
-    })
-    return claimed
+      ...(nextTracking
+        ? {
+            trackingNumber: order.trackingNumber ?? nextTracking,
+            trackingCarrier: nextCarrier ?? undefined,
+          }
+        : {}),
+      ...(nextTracking && !order.trackingLockedAt ? trackingLockWriteFields("partner") : {}),
+      ...(shippedNow ? { autodsShippedEmailSentAt: new Date() } : {}),
+    },
   })
 
   if (shippedNow && nextTracking) {
-    await runAfterResponse("autods:register-carrier-tracking", () =>
-      registerPartnerTrackingForCarrierDelivery({
-        orderId: order.id,
-        trackingNumber: nextTracking,
-        carrier: nextCarrier,
-      }),
-    )
+    void registerPartnerTrackingForCarrierDelivery({
+      orderId: order.id,
+      trackingNumber: nextTracking,
+      carrier: nextCarrier,
+    })
     await recordOrderTrackingEvent({
       orderId: order.id,
       eventType: "TRACKING_REGISTERED",
@@ -236,26 +186,19 @@ export async function applyAutoDsTrackingUpdate(args: {
   })
 
   if (shippedNow && nextTracking) {
-    // after(): kept alive by the platform once the response is sent — a floating promise could be cut off, losing
-    // the e-mail while the claim above says it was sent.
-    await runAfterResponse("autods:notify-shipped", () =>
-      notifyMarketplaceOrderShipped(order.id, {
-        trackingNumber: nextTracking,
-        trackingUrl: nextTrackingUrl,
-        carrier: nextCarrier,
-      }),
-    )
+    void notifyMarketplaceOrderShipped(order.id, {
+      trackingNumber: nextTracking,
+      trackingUrl: nextTrackingUrl,
+      carrier: nextCarrier,
+    })
 
-    const medusaOrderId = order.medusaOrderId
-    if (medusaOrderId) {
-      await runAfterResponse("autods:medusa-shipment-sync", () =>
-        syncAffisellShipmentToMedusaIfNeeded({
-          affisellOrderId: order.id,
-          medusaOrderId,
-          trackingNumber: nextTracking,
-          trackingCarrier: nextCarrier,
-        }),
-      )
+    if (order.medusaOrderId) {
+      void syncAffisellShipmentToMedusaIfNeeded({
+        affisellOrderId: order.id,
+        medusaOrderId: order.medusaOrderId,
+        trackingNumber: nextTracking,
+        trackingCarrier: nextCarrier,
+      })
     }
   }
 

@@ -1,12 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
- * Anti-replay / out-of-order / failure-atomicity hardening of the AutoDS and Shopify webhooks (2026-12-01).
+ * Anti-replay / out-of-order / failure-atomicity hardening of the Shopify webhook (2026-12-01).
+ * (AutoDS moved to its own branch stacked on session A's #72, which owns AutoDS order writes.)
  *
- * AutoDS (`applyAutoDsTrackingUpdate`, shared by the webhook, the open-orders sync and the WooCommerce bridge):
- *  - the "shipped" e-mail was decided by a READ: two identical deliveries at the same time both sent it;
- *  - a late SHIPPED after DELIVERED (or FAILED after SHIPPED) moved the order backwards;
- *  - the claim "e-mail sent" was written in the same update as the order, but the e-mail was a floating promise.
  * Shopify (`ShopifyProvider.handleWebhook`):
  *  - the event was recorded as received BEFORE its work ran: when the work failed, the route answered 500, Shopify
  *    retried with the same X-Shopify-Webhook-Id, the retry was answered "duplicate" — the update was LOST;
@@ -120,16 +117,9 @@ beforeAll(async () => {
     txChain = run.catch(() => undefined)
     return run
   }
-  await import("@/lib/autods/apply-tracking-update")
   await import("@/lib/supplier-sync/shopify/provider")
 }, 60_000)
 
-vi.mock("@/lib/emails/notify-order-shipped", () => ({ notifyMarketplaceOrderShipped: vi.fn(async () => void st.notified++) }))
-vi.mock("@/lib/medusa/sync-order-fulfillment", () => ({ syncAffisellShipmentToMedusaIfNeeded: vi.fn(async () => undefined) }))
-vi.mock("@/lib/autods/fulfillment-log", () => ({ logAutoDsFulfillmentEvent: vi.fn(async () => undefined) }))
-vi.mock("@/lib/order-tracking-event", () => ({ recordOrderTrackingEvent: vi.fn(async () => undefined) }))
-vi.mock("@/lib/order-carrier-delivery", () => ({ registerPartnerTrackingForCarrierDelivery: vi.fn(async () => undefined) }))
-vi.mock("@/lib/after-response", () => ({ runAfterResponse: vi.fn(async (_l: string, task: () => Promise<unknown>) => void (await task())) }))
 vi.mock("@/lib/integrations/orchestrator", () => ({ syncOrchestrator: { decouple: vi.fn(async () => undefined) } }))
 vi.mock("@/lib/supplier-sync/shopify/credentials", () => ({ resolveShopifyCredentials: () => ({ shopHost: "s.myshopify.com", accessToken: "t" }) }))
 vi.mock("@/lib/supplier-sync/queue", () => ({ enqueueShopifyRequest: (fn: () => unknown) => fn() }))
@@ -160,64 +150,6 @@ beforeEach(() => {
   st.upserts = []
   st.shopifyFetchOk = true
   st.throwInWork = false
-})
-
-// ------------------------------------------------------------------------------------------------------- AutoDS
-async function autods(status: string, tracking: string | null = "TRK1") {
-  const { applyAutoDsTrackingUpdate } = await import("@/lib/autods/apply-tracking-update")
-  return applyAutoDsTrackingUpdate({
-    payload: { autodsOrderId: "A1", status, trackingNumber: tracking, carrier: "UPS" },
-    source: "webhook",
-    event: `order.${status.toLowerCase()}`,
-  })
-}
-
-describe("AutoDS — concurrency, order, atomicity", () => {
-  it("5 identical SHIPPED deliveries at the same time → ONE e-mail", async () => {
-    const out = await Promise.all(Array.from({ length: 5 }, () => autods("SHIPPED")))
-    expect(st.notified).toBe(1)
-    expect(out.filter((r) => r.emailSent)).toHaveLength(1)
-    expect(st.order.fulfillmentStatus).toBe("SHIPPED")
-  })
-
-  it("a late SHIPPED after DELIVERED is ignored (no regression, no e-mail)", async () => {
-    await autods("SHIPPED")
-    await autods("DELIVERED")
-    const late = await autods("SHIPPED", "TRK1")
-    expect(late.skipped).toBe("stale_status")
-    expect([st.order.fulfillmentStatus, st.order.autodsStatus]).toEqual(["DELIVERED", "DELIVERED"])
-    expect(st.notified).toBe(1)
-  })
-
-  it("a late FAILED after SHIPPED does not send the order back to MANUAL_REQUIRED", async () => {
-    await autods("SHIPPED")
-    expect((await autods("FAILED", null)).skipped).toBe("stale_status")
-    expect(st.order.fulfillmentStatus).toBe("SHIPPED")
-  })
-
-  it("order write fails → the e-mail claim rolls back with it; AutoDS's retry then notifies once", async () => {
-    st.failNextOrderUpdate = true
-    await expect(autods("SHIPPED")).rejects.toThrow("db write failed")
-    expect(st.order.autodsShippedEmailSentAt).toBeNull()
-    expect(st.notified).toBe(0)
-    await autods("SHIPPED")
-    expect(st.notified).toBe(1)
-  })
-
-  it("a replay after a restart (fresh module state) does not notify again: the claim is in the row", async () => {
-    await autods("SHIPPED")
-    vi.resetModules()
-    await autods("SHIPPED", "TRK1")
-    expect(st.notified).toBe(1)
-  })
-
-  it("a tracking-number correction at the same stage is still applied", async () => {
-    await autods("SHIPPED", "TRK1")
-    const r = await autods("SHIPPED", "TRK2")
-    expect(r.updated).toBe(true)
-    expect(st.order.autodsTracking).toBe("TRK2")
-    expect(st.notified).toBe(1)
-  })
 })
 
 // ------------------------------------------------------------------------------------------------------ Shopify
