@@ -50,7 +50,8 @@ export function fakeOrderDb(rows: Row[], beforeEach?: (callIndex: number, rows: 
   return {
     calls,
     order: {
-      async updateMany(args: { where?: unknown; data: unknown }) {
+      async updateMany(raw: unknown) {
+        const args = raw as { where?: unknown; data: unknown }
         beforeEach?.(calls.length, rows)
         const where = (args.where ?? {}) as Record<string, unknown>
         const data = args.data as Record<string, unknown>

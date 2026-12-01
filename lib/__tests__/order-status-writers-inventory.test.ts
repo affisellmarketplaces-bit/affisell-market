@@ -34,14 +34,15 @@ const GUARD_MARKERS = [
   "settlementAfterTransfersSucceeded",
   "statusWhenDisputeOpens",
   "statusWhenDisputeReleased",
+  "order-write-guard",
+  "guarded-shipment-write",
 ]
 
 export const STATUS_WRITERS: Record<string, Entry> = {
   // ── Shipping / fulfilment (the #68 class of defect: can a "shipped" re-open a closed order?) ──────────────────────
   "app/api/webhooks/supplier-order/route.ts": { model: "order", event: "shipped/delivered (partner webhook)", guard: "guarded", risk: "low" },
-  "lib/suppliers/sync-order-status.ts": { model: "order", event: "shipped/delivered (partner status cron)", guard: "none", risk: "high" },
-  "lib/autods/apply-tracking-update.ts": { model: "order", event: "shipped/delivered (AutoDS)", guard: "none", risk: "high" },
-  "lib/fulfillment/orchestrator.ts": { model: "order", event: "preparing / shipped (fulfilment groups)", guard: "none", risk: "high" },
+  // Step 2: "preparing" is a conditional write (whereOrderAccepts); shipments go through writeOrderShipment.
+  "lib/fulfillment/orchestrator.ts": { model: "order", event: "preparing (auto-buy) — shipped via MIGRATED writer", guard: "guarded", risk: "low" },
   "lib/fulfillment/auto-buy.ts": { model: "order", event: "paid / fulfilling / shipped (auto-buy)", guard: "partial", risk: "medium" },
   "app/api/supplier/orders/[orderId]/route.ts": { model: "order", event: "preparing / shipped (supplier action)", guard: "partial", risk: "medium" },
   "app/api/orders/[id]/mark-shipped/route.ts": { model: "order", event: "shipped (manual)", guard: "partial", risk: "low" },
@@ -75,6 +76,18 @@ export const STATUS_WRITERS: Record<string, Entry> = {
   "scripts/seed-social-proof-local.ts": { model: "order", event: "local seed", guard: "none", risk: "script" },
   "scripts/verify-cgv-checkout-trace.ts": { model: "order", event: "test fixture", guard: "none", risk: "script" },
 }
+
+/**
+ * Writers MIGRATED to the guarded shipment writer (step 2). They must not write `status` / `paymentSettlementStatus`
+ * themselves any more (the scan must not find them) and must call `writeOrderShipment`; the central writer must keep
+ * its conditional clauses. A regression (someone re-adds `prisma.order.update({ … status: "shipped" })`) fails here.
+ */
+export const MIGRATED_WRITERS: Record<string, { event: string; via: string }> = {
+  "lib/suppliers/sync-order-status.ts": { event: "shipped/delivered (partner status cron)", via: "writeOrderShipment" },
+  "lib/autods/apply-tracking-update.ts": { event: "shipped/delivered (AutoDS)", via: "writeOrderShipment" },
+  "lib/fulfillment/orchestrator.ts": { event: "shipped (fulfilment group tracking)", via: "writeOrderShipment" },
+}
+const CENTRAL_WRITER = "lib/orders/guarded-shipment-write.server.ts"
 
 const ROOT = process.cwd()
 const DIRS = ["lib", "app", "scripts"]
@@ -155,15 +168,29 @@ describe("Order / BlindDropshipOrder status writers — inventory (state machine
     expect(raw).toEqual([])
   })
 
-  it("migration backlog: unguarded HIGH-risk writers are the ones the next steps must migrate", () => {
+  it("migration backlog: no unguarded HIGH-risk writer is left (step 2 migrated the three)", () => {
     const high = Object.entries(STATUS_WRITERS)
       .filter(([, e]) => e.risk === "high" && e.guard === "none")
       .map(([f]) => f)
-      .sort()
-    expect(high).toEqual([
-      "lib/autods/apply-tracking-update.ts",
-      "lib/fulfillment/orchestrator.ts",
-      "lib/suppliers/sync-order-status.ts",
-    ])
+    expect(high).toEqual([])
+  })
+
+  it("migrated writers call the guarded writer and no longer write a status directly", () => {
+    const problems: string[] = []
+    for (const [f, m] of Object.entries(MIGRATED_WRITERS)) {
+      const src = readFileSync(join(ROOT, f), "utf8")
+      if (!src.includes(`${m.via}(`)) problems.push(`${f}: does not call ${m.via}`)
+      if (/\b(?:prisma|tx|fulfillmentPrisma)\.order\.update\s*\(/.test(src)) problems.push(`${f}: unconditional order.update is back`)
+      if (/status:\s*"(shipped|delivered|completed)"/.test(src)) problems.push(`${f}: writes a shipped/delivered status itself`)
+    }
+    expect(problems).toEqual([])
+  })
+
+  it("the central writer keeps its conditional clauses and the first-shipment claim", () => {
+    const src = readFileSync(join(ROOT, CENTRAL_WRITER), "utf8")
+    expect(src).toContain('whereOrderAccepts(kind, orderId)')
+    expect(src).toContain("shippedAt: null")
+    expect(src).toContain('transitionOrder(')
+    expect(src).not.toMatch(/\.order\.update\s*\(/)
   })
 })

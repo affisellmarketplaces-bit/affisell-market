@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client"
 
+import { transitionOrder } from "@/lib/orders/order-state-machine"
+
 /**
  * DATABASE FORM of the order → money state machine (`order-state-machine.ts`) for fulfilment writes. Pure.
  *
@@ -65,4 +67,22 @@ export function whereOrderAccepts(kind: GuardedOrderWrite, orderId: string | rea
     case "preparing_status":
       return { id, AND: [notClosed(), notUnpaid(), { status: { in: PREPARABLE_STATUS_SPELLINGS } }] }
   }
+}
+
+/**
+ * Lines of a supplier purchase that must NOT be bought (goods would leave for an order nobody pays for): the machine
+ * refuses `fulfilment_started` for a money reason — closed (refunded / cancelled), never paid, or disputed. A line
+ * already further in the pipeline ("fulfilling", "preparing", "shipped") is not a money reason and is not blocked.
+ */
+export function ordersBlockingSupplierPurchase(
+  orders: ReadonlyArray<{ id: string; status: string; paymentSettlementStatus: string }>,
+): Array<{ id: string; reason: "order_closed" | "order_unpaid" | "dispute_open" }> {
+  const out: Array<{ id: string; reason: "order_closed" | "order_unpaid" | "dispute_open" }> = []
+  for (const o of orders) {
+    const t = transitionOrder({ status: o.status, paymentSettlementStatus: o.paymentSettlementStatus }, { type: "fulfilment_started" })
+    if (t.outcome === "refuse" && (t.reason === "order_closed" || t.reason === "order_unpaid" || t.reason === "dispute_open")) {
+      out.push({ id: o.id, reason: t.reason })
+    }
+  }
+  return out
 }
