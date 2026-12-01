@@ -4722,3 +4722,67 @@ model InvoiceSequence {
 
   @@id([issuerKey, year])
 }
+
+/// Durable inbox of incoming webhooks (session B, 2026-12-02 — prototype, NOT wired). One row per (provider, eventKey):
+/// atomic claim with an expiring lease and a fencing token; `done` is written in the SAME transaction as the business
+/// effect. Operational deduplication only (purge after the provider's retry window) — never the business journal or
+/// the financial ledger. Library: lib/reliability/inbox.server.ts · SQL proofs: scripts/sql/test-inbox-outbox.ts
+model WebhookInbox {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider      String
+  eventKey      String
+  status        String    @default("processing")
+  attempts      Int       @default(1)
+  leaseToken    String    @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  leaseUntil    DateTime  @db.Timestamptz(6)
+  resourceKey   String?
+  sourceVersion String?
+  payload       Json?
+  payloadSha256 String?
+  outcome       String?
+  lastErrorCode String?
+  receivedAt    DateTime  @default(now()) @db.Timestamptz(6)
+  lastAttemptAt DateTime  @default(now()) @db.Timestamptz(6)
+  doneAt        DateTime? @db.Timestamptz(6)
+
+  @@unique([provider, eventKey])
+  @@index([status, leaseUntil])
+  @@index([doneAt])
+}
+
+/// Last applied source version per (provider, resource) — ordering for providers that send one (prototype, NOT wired).
+model WebhookResourceVersion {
+  provider    String
+  resourceKey String
+  versionKind String
+  version     Decimal  @db.Decimal
+  updatedAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([provider, resourceKey])
+}
+
+/// Transactional outbox of side effects (e-mails, partner syncs) — prototype, NOT wired. Inserted in the business
+/// transaction (`dedupeKey` unique), sent after the commit by workers claiming with FOR UPDATE SKIP LOCKED, bounded
+/// retries with backoff, then `dead` + ops alert. At-least-once: an e-mail provider without idempotency can still
+/// receive a duplicate if a worker dies after the provider accepted and before `sent` is recorded.
+model Outbox {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind              String
+  dedupeKey         String    @unique
+  payload           Json
+  templateVersion   String?
+  status            String    @default("pending")
+  attempts          Int       @default(0)
+  maxAttempts       Int       @default(8)
+  nextAttemptAt     DateTime  @default(now()) @db.Timestamptz(6)
+  leaseToken        String?   @db.Uuid
+  leaseUntil        DateTime? @db.Timestamptz(6)
+  providerMessageId String?
+  lastErrorCode     String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+  sentAt            DateTime? @db.Timestamptz(6)
+  deadAt            DateTime? @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@index([status, leaseUntil])
+}
