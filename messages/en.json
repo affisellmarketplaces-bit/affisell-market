@@ -2169,6 +2169,30 @@
       "footnote": "Excl. VAT. Catalogue channel; the reseller's own markup comes on top and does not affect you.",
       "enterPrice": "Enter a price to see what you receive."
     },
+    "cardPreview": {
+      "title": "Your card preview",
+      "subtitle": "What buyers will see in the catalog. Hover the card to try the living preview.",
+      "statusReady": "Card ready",
+      "statusIncomplete": "Card incomplete",
+      "improveCount": "{count, plural, one {# possible improvement} other {# possible improvements}}",
+      "titlePlaceholder": "Product title",
+      "note": "Preview only: nothing is saved or changed here.",
+      "checks": {
+        "no_photo": "No photo: the card will show a generic image. Add at least one real photo of the product.",
+        "price_missing": "Missing price: the card cannot show a price.",
+        "title_missing": "Missing title.",
+        "photos_not_ready": "{count, plural, one {# photo is not usable yet} other {# photos are not usable yet}} by the living preview (still uploading or not a secure address).",
+        "single_photo": "Only one photo: the card will stay still. Add 1 to 3 more real photos (another angle, a detail, the product in use) so it comes alive when a buyer stops on it.",
+        "glimpse_ready": "{count, plural, one {# more photo will play} other {# more photos will play}} when a buyer stops on the card.",
+        "video_page_link": "The {host} link points to a page, not a video file: the card cannot play it. Upload the video file (MP4 or WebM).",
+        "video_not_playable": "{count, plural, one {# video cannot play} other {# videos cannot play}} in the card: an https address to an MP4, WebM or MOV file is required.",
+        "video_ready": "Your video will play as a muted preview on the card, labelled “Video”.",
+        "title_cleaned": "Buyers will see this title, cleaned automatically: “{shown}”",
+        "title_long": "{length}-character title: it will be cut on 2 lines. Put the key words first.",
+        "compare_at_ignored": "The strike-through price will not show: it must be higher than the selling price.",
+        "discount_shown": "Discount shown: −{percent}%."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "Buyers pay no shipping on top of this price — include your delivery cost in it.",
       "title": "Shipping is included in your price",

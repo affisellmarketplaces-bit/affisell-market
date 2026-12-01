@@ -83,6 +83,7 @@ import {
 } from "@/components/supplier/supplier-category-picker"
 import { SupplierDeliveryCountriesPicker } from "@/components/supplier/supplier-delivery-countries-picker"
 import { SupplierTrustQualityBlock } from "@/components/supplier/supplier-trust-quality-block"
+import { SupplierLivingCardPreview } from "@/components/supplier/supplier-living-card-preview"
 import { SupplierPhotoQualityHint } from "@/components/supplier/supplier-photo-quality-hint"
 import { SupplierTitleQualityHint } from "@/components/supplier/supplier-title-quality-hint"
 import { SupplierShippingCarriersPicker } from "@/components/supplier/supplier-shipping-carriers-picker"
@@ -2951,6 +2952,21 @@ export function SupplierAddProductForm({
     />
   )
 
+  // Read-only preview of the buyer card for the listing being added or edited (nothing here writes to the form).
+  // Desktop: placed ABOVE the sticky simulation card (an element below a sticky one would slide under it).
+  const renderCardPreview = (className: string) => (
+    <SupplierLivingCardPreview
+      input={{
+        name,
+        price,
+        compareAt,
+        images,
+        skuVideoUrls: variantFormMode === "advanced" ? advancedSkuRows.map((r) => r.videoUrl ?? null) : [],
+      }}
+      className={className}
+    />
+  )
+
   const publishValidationContext: Parameters<typeof collectClientPublishBlockers>[0] = {
     name,
     imagesCount: images.length,
@@ -3899,9 +3915,15 @@ export function SupplierAddProductForm({
                   )}
                 </SectionCard>
                     <SupplierSkuErrorsAlert issues={skuValidationIssues} />
-                    <div className="lg:hidden">{simulationCard}</div>
+                    <div className="lg:hidden">
+                      {simulationCard}
+                      {renderCardPreview("mt-4")}
+                    </div>
                   </div>
-                  <div className="hidden lg:block">{simulationCard}</div>
+                  <div className="hidden lg:block">
+                    {renderCardPreview("mb-4")}
+                    {simulationCard}
+                  </div>
                 </div>
 
                 <SupplierWizardSaveFooter

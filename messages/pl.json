@@ -2169,6 +2169,30 @@
       "footnote": "Bez VAT. Kanał katalogowy; marża odsprzedawcy jest doliczana osobno i Cię nie dotyczy.",
       "enterPrice": "Wpisz cenę, aby zobaczyć, ile otrzymasz."
     },
+    "cardPreview": {
+      "title": "Podgląd Twojej karty",
+      "subtitle": "Tak kupujący zobaczą kartę w katalogu. Najedź na kartę, aby wypróbować żywy podgląd.",
+      "statusReady": "Karta gotowa",
+      "statusIncomplete": "Karta niekompletna",
+      "improveCount": "{count, plural, one {# możliwa poprawka} few {# możliwe poprawki} many {# możliwych poprawek} other {# możliwej poprawki}}",
+      "titlePlaceholder": "Tytuł produktu",
+      "note": "Tylko podgląd: nic nie jest tu zapisywane ani zmieniane.",
+      "checks": {
+        "no_photo": "Brak zdjęcia: karta pokaże ogólny obraz. Dodaj co najmniej jedno prawdziwe zdjęcie produktu.",
+        "price_missing": "Brak ceny: karta nie może wyświetlić ceny.",
+        "title_missing": "Brak tytułu.",
+        "photos_not_ready": "{count, plural, one {# zdjęcie nie jest jeszcze dostępne} few {# zdjęcia nie są jeszcze dostępne} many {# zdjęć nie jest jeszcze dostępnych} other {# zdjęcia nie jest jeszcze dostępne}} dla żywego podglądu (trwa przesyłanie lub adres nie jest bezpieczny).",
+        "single_photo": "Tylko jedno zdjęcie: karta pozostanie nieruchoma. Dodaj 1–3 kolejne prawdziwe zdjęcia (inny kąt, detal, produkt w użyciu), aby ożyła, gdy kupujący się na niej zatrzyma.",
+        "glimpse_ready": "{count, plural, one {# kolejne zdjęcie zostanie pokazane} few {# kolejne zdjęcia zostaną pokazane} many {# kolejnych zdjęć zostanie pokazanych} other {# kolejnego zdjęcia zostanie pokazane}}, gdy kupujący zatrzyma się na karcie.",
+        "video_page_link": "Link {host} prowadzi do strony, a nie do pliku wideo: karta nie może go odtworzyć. Prześlij plik wideo (MP4 lub WebM).",
+        "video_not_playable": "{count, plural, one {# wideo nie może zostać odtworzone} few {# wideo nie mogą zostać odtworzone} many {# wideo nie może zostać odtworzonych} other {# wideo nie może zostać odtworzone}} na karcie: wymagany jest adres https do pliku MP4, WebM lub MOV.",
+        "video_ready": "Twoje wideo pojawi się na karcie jako wyciszony podgląd z oznaczeniem „Wideo”.",
+        "title_cleaned": "Kupujący zobaczą ten tytuł, oczyszczony automatycznie: „{shown}”",
+        "title_long": "Tytuł ma {length} znaków: zostanie ucięty po 2 wierszach. Umieść najważniejsze słowa na początku.",
+        "compare_at_ignored": "Przekreślona cena nie zostanie pokazana: musi być wyższa niż cena sprzedaży.",
+        "discount_shown": "Pokazany rabat: −{percent}%."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "Kupujący nie płaci kosztów wysyłki poza tą ceną – uwzględnij w niej koszt dostawy.",
       "title": "Wysyłka jest wliczona w Twoją cenę",

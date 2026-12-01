@@ -2169,6 +2169,30 @@
       "footnote": "Sin IVA. Canal catálogo; el margen propio del revendedor se suma aparte y no te afecta.",
       "enterPrice": "Introduce un precio para ver lo que recibes."
     },
+    "cardPreview": {
+      "title": "Vista previa de tu tarjeta",
+      "subtitle": "Lo que verán los compradores en el catálogo. Pasa el ratón por la tarjeta para probar la vista previa animada.",
+      "statusReady": "Tarjeta lista",
+      "statusIncomplete": "Tarjeta incompleta",
+      "improveCount": "{count, plural, one {# mejora posible} other {# mejoras posibles}}",
+      "titlePlaceholder": "Título del producto",
+      "note": "Solo vista previa: aquí no se guarda ni se modifica nada.",
+      "checks": {
+        "no_photo": "Sin foto: la tarjeta mostrará una imagen genérica. Añade al menos una foto real del producto.",
+        "price_missing": "Falta el precio: la tarjeta no puede mostrar un precio.",
+        "title_missing": "Falta el título.",
+        "photos_not_ready": "{count, plural, one {# foto aún no se puede usar} other {# fotos aún no se pueden usar}} en la vista previa animada (subida en curso o dirección no segura).",
+        "single_photo": "Una sola foto: la tarjeta quedará fija. Añade de 1 a 3 fotos reales más (otro ángulo, un detalle, el producto en uso) para que se anime cuando un comprador se detenga en ella.",
+        "glimpse_ready": "{count, plural, one {# foto más se mostrará} other {# fotos más se mostrarán}} cuando un comprador se detenga en la tarjeta.",
+        "video_page_link": "El enlace de {host} lleva a una página, no a un archivo de vídeo: la tarjeta no puede reproducirlo. Sube el archivo de vídeo (MP4 o WebM).",
+        "video_not_playable": "{count, plural, one {# vídeo no se puede reproducir} other {# vídeos no se pueden reproducir}} en la tarjeta: se necesita una dirección https a un archivo MP4, WebM o MOV.",
+        "video_ready": "Tu vídeo se mostrará como vista previa sin sonido en la tarjeta, con la mención «Vídeo».",
+        "title_cleaned": "Los compradores verán este título, limpiado automáticamente: «{shown}»",
+        "title_long": "Título de {length} caracteres: se cortará en 2 líneas. Pon las palabras clave al principio.",
+        "compare_at_ignored": "El precio tachado no aparecerá: debe ser mayor que el precio de venta.",
+        "discount_shown": "Descuento mostrado: −{percent} %."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "El comprador no paga gastos de envío además de este precio: incluya en él su coste de entrega.",
       "title": "El envío está incluido en su precio",

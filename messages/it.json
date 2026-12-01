@@ -2169,6 +2169,30 @@
       "footnote": "IVA esclusa. Canale catalogo; il ricarico del rivenditore si aggiunge e non ti riguarda.",
       "enterPrice": "Inserisci un prezzo per vedere quanto ricevi."
     },
+    "cardPreview": {
+      "title": "Anteprima della tua scheda",
+      "subtitle": "Ciò che vedranno gli acquirenti nel catalogo. Passa il mouse sulla scheda per provare l'anteprima animata.",
+      "statusReady": "Scheda pronta",
+      "statusIncomplete": "Scheda incompleta",
+      "improveCount": "{count, plural, one {# miglioramento possibile} other {# miglioramenti possibili}}",
+      "titlePlaceholder": "Titolo del prodotto",
+      "note": "Solo anteprima: qui non viene salvato né modificato nulla.",
+      "checks": {
+        "no_photo": "Nessuna foto: la scheda mostrerà un'immagine generica. Aggiungi almeno una foto reale del prodotto.",
+        "price_missing": "Prezzo mancante: la scheda non può mostrare un prezzo.",
+        "title_missing": "Titolo mancante.",
+        "photos_not_ready": "{count, plural, one {# foto non è ancora utilizzabile} other {# foto non sono ancora utilizzabili}} dall'anteprima animata (caricamento in corso o indirizzo non sicuro).",
+        "single_photo": "Una sola foto: la scheda resterà ferma. Aggiungi da 1 a 3 foto reali in più (altra angolazione, un dettaglio, il prodotto in uso) perché si animi quando un acquirente si ferma.",
+        "glimpse_ready": "{count, plural, one {# altra foto scorrerà} other {# altre foto scorreranno}} quando un acquirente si fermerà sulla scheda.",
+        "video_page_link": "Il link {host} porta a una pagina, non a un file video: la scheda non può riprodurlo. Carica il file video (MP4 o WebM).",
+        "video_not_playable": "{count, plural, one {# video non può essere riprodotto} other {# video non possono essere riprodotti}} nella scheda: serve un indirizzo https a un file MP4, WebM o MOV.",
+        "video_ready": "Il tuo video verrà mostrato come anteprima muta sulla scheda, con la dicitura «Video».",
+        "title_cleaned": "Gli acquirenti vedranno questo titolo, pulito automaticamente: «{shown}»",
+        "title_long": "Titolo di {length} caratteri: verrà tagliato su 2 righe. Metti le parole chiave all'inizio.",
+        "compare_at_ignored": "Il prezzo barrato non comparirà: deve essere superiore al prezzo di vendita.",
+        "discount_shown": "Sconto mostrato: −{percent}%."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "L'acquirente non paga spese di spedizione oltre a questo prezzo: includi in esso il tuo costo di consegna.",
       "title": "La spedizione è inclusa nel tuo prezzo",
