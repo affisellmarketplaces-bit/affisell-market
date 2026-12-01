@@ -267,6 +267,12 @@ async function dispatchStripeEvent(
       await handleStripeChargeRefunded(event.data.object as Stripe.Charge)
       return { orderId: null, status: "success", error: null }
     }
+    case "charge.refund.updated": {
+      // A refund that failed / was canceled AFTER we recorded it: alert for a human review — nothing is restored.
+      const { handleStripeRefundStatusChange } = await import("@/lib/stripe-refund-status-change")
+      const plan = await handleStripeRefundStatusChange(event.data.object as Stripe.Refund)
+      return { orderId: plan.action === "alert" ? plan.orderId : null, status: "success", error: null }
+    }
     case "charge.dispute.created":
     case "charge.dispute.updated":
     case "charge.dispute.closed":

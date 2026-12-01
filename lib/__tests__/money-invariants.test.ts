@@ -277,3 +277,37 @@ describe("summary and exit code", () => {
     expect(moneyInvariantsExitCode(summarizeMoneyInvariants(1, []))).toBe(0)
   })
 })
+
+describe("refund after a transfer an earlier refund had reduced (scheduled 50.00, paid 35.00, order fully refunded)", () => {
+  const reduced = (clawbackCents: number | null): OrderMoneySnapshot =>
+    healthy({
+      status: "refunded",
+      paymentSettlementStatus: "REFUNDED",
+      refunds: [{ amountCents: 3_000 }, { amountCents: 7_000 }],
+      attempts: [{ role: "SUPPLIER", amountCents: 5_000, status: "SUCCESS", stripeTransferId: "tr_s" }],
+      ledger: [
+        { beneficiaryRole: "SUPPLIER", entryType: "PAYOUT", amountCents: 3_500, stripeTransferId: "tr_s", payoutRail: "connect", createdAt: t0 },
+        ...(clawbackCents === null
+          ? []
+          : [{ beneficiaryRole: "SUPPLIER", entryType: "CLAWBACK", amountCents: clawbackCents, stripeTransferId: null, payoutRail: "ledger_only", createdAt: later(60) }]),
+      ],
+    })
+  const codes = (s: OrderMoneySnapshot) => evaluateOrderMoneyInvariants(s).map((v) => v.code)
+
+  it("stuck before the fix (reversal refused, no clawback): the 35.00 still out is CRITICAL paid_more_than_payable", () => {
+    expect(evaluateOrderMoneyInvariants(reduced(null))).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "paid_more_than_payable", severity: "critical", actualCents: 3_500 })]),
+    )
+  })
+
+  it("fixed (35.00 reversed and recorded): clean", () => {
+    expect(codes(reduced(3_500))).toEqual([])
+  })
+
+  it("ledger over-claim (50.00 recorded against 35.00 paid) is now detected: clawback_exceeds_paid, medium", () => {
+    expect(evaluateOrderMoneyInvariants(reduced(5_000))).toEqual([
+      expect.objectContaining({ code: "clawback_exceeds_paid", severity: "medium", role: "SUPPLIER", actualCents: -1_500 }),
+    ])
+  })
+})
+

@@ -115,6 +115,8 @@
     "stripe:ensure-radar": "tsx scripts/ensure-stripe-radar-prices.ts",
     "preflight:payouts": "tsx scripts/preflight-payouts.ts",
     "report:money-invariants": "tsx scripts/report-money-invariants.ts",
+    "report:money-radar": "tsx scripts/report-money-radar.ts",
+    "simulate:money": "tsx --conditions=react-server scripts/simulate-money.ts",
     "report:subscription-grace": "tsx scripts/report-subscription-grace.ts",
     "report:stripe-duplicates": "tsx scripts/report-stripe-transfer-duplicates.ts",
     "verify:stripe-webhooks": "tsx scripts/verify-stripe-webhook-events.ts",
