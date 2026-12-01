@@ -23,13 +23,23 @@ export function parseAdminAllowlist(raw: string | undefined | null): ReadonlySet
 }
 
 /** The role the application should act on. Only ever lowers ADMIN to CUSTOMER; never raises anything. */
+let warnedUnusableAllowlist = false
+
 export function effectiveRole(
   role: string,
   email: string | null | undefined,
   env: Record<string, string | undefined> = process.env
 ): string {
   if (role !== "ADMIN") return role
-  const allow = parseAdminAllowlist(env[ADMIN_ALLOWLIST_ENV])
-  if (!allow) return role
+  const raw = env[ADMIN_ALLOWLIST_ENV]
+  const allow = parseAdminAllowlist(raw)
+  if (!allow) {
+    // Set but unusable (no e-mail in it, e.g. a typo): the second key is OFF — say so instead of failing silently.
+    if (raw && raw.trim() && !warnedUnusableAllowlist) {
+      warnedUnusableAllowlist = true
+      console.warn("[admin-allowlist]", { result: "allowlist_set_but_unusable", note: "no e-mail address in the value; database role alone decides" })
+    }
+    return role
+  }
   return email && allow.has(email.trim().toLowerCase()) ? "ADMIN" : "CUSTOMER"
 }
