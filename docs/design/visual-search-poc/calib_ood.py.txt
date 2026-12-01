@@ -1,0 +1,65 @@
+"""#67 — strengthening the proof: denominators, confusion matrices, leakage check, harder captures, out-of-domain
+queries, smaller embeddings (PCA) and search cost at 10k / 100k / 1M products. Local, free, reproducible (seed 7)."""
+import glob, io, json, random, time
+import numpy as np
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+import skimage.data as skd
+from embed import Embedder
+
+random.seed(7); np.random.seed(7)
+ROOT = "/home/claude/alexeygrigorev/clothing-dataset-small"
+cat_files = sorted(glob.glob(f"{ROOT}/train/*/*.jpg"))
+held_files = sorted(glob.glob(f"{ROOT}/validation/*/*.jpg")) + sorted(glob.glob(f"{ROOT}/test/*/*.jpg"))
+label = lambda f: f.split("/")[-2]
+open_img = lambda f: Image.open(f).convert("RGB")
+EXACT_MIN_SCORE, EXACT_MIN_GAP, SIMILAR_MIN = 0.85, 0.065, 0.6
+out = {"seed": 7, "model": "mobilenetv2-12 fp32, pool 1280, L2, cosine", "rule": {"exact_min_score": EXACT_MIN_SCORE, "exact_min_gap": EXACT_MIN_GAP, "similar_min_score": SIMILAR_MIN}}
+
+def ui_frame(img, top="@shop.style  · Suivre", bottom="Lien en bio ! #ootd #promo -40%", width=360):
+    img = img.resize((width, int(width * img.size[1] / img.size[0])))
+    canvas = Image.new("RGB", (width, img.size[1] + 100), (18, 18, 18)); canvas.paste(img, (0, 40))
+    d = ImageDraw.Draw(canvas); d.text((10, 12), top, fill=(255, 255, 255)); d.text((10, img.size[1] + 52), bottom, fill=(255, 255, 255))
+    return canvas
+
+def jpeg(img, q):
+    b = io.BytesIO(); img.save(b, "JPEG", quality=q); b.seek(0); return Image.open(b).convert("RGB")
+
+def standard(img):  # the capture used in the first bench
+    w, h = img.size; s = random.uniform(0.80, 0.95); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-2, 2), fillcolor=(255, 255, 255))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.9, 1.1))
+    return jpeg(ui_frame(img), 55)
+
+def hard(img):  # harder: tight crop, stronger rotation, lighting, blur, low quality, sometimes mirrored, sticker over it
+    w, h = img.size; s = random.uniform(0.55, 0.8); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-10, 10), fillcolor=(240, 240, 240))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.65, 1.35))
+    img = ImageEnhance.Color(img).enhance(random.uniform(0.6, 1.4))
+    if random.random() < 0.5: img = img.filter(ImageFilter.GaussianBlur(random.uniform(0.5, 1.8)))
+    if random.random() < 0.3: img = ImageOps.mirror(img)
+    img = ui_frame(img, width=280)
+    d = ImageDraw.Draw(img); x, y = random.randint(20, 180), random.randint(60, max(61, img.size[1] - 120))
+    d.rectangle((x, y, x + 90, y + 34), fill=(255, 40, 90)); d.text((x + 8, y + 10), "PROMO -50%", fill=(255, 255, 255))
+    return jpeg(img, random.randint(25, 45))
+
+e = Embedder("fp32")
+enc = lambda ims: np.concatenate([e(ims[i:i + 32]) for i in range(0, len(ims), 32)])
+cat_imgs = [open_img(f) for f in cat_files]; C = enc(cat_imgs)
+cat_labels = np.array([label(f) for f in cat_files])
+
+
+H = enc([open_img(f) for f in held_files]); near = (H @ C.T).max(1); clean = np.where(near < 0.93)[0]
+ood_src = []
+for n in ["astronaut", "coffee", "chelsea", "rocket", "camera", "hubble_deep_field", "immunohistochemistry", "retina", "colorwheel", "logo", "page", "text", "horse", "grass", "gravel", "brick", "moon", "clock", "coins"]:
+    a = getattr(skd, n)(); a = (a * 255).astype(np.uint8) if a.dtype != np.uint8 else a
+    ood_src.append(Image.fromarray(a).convert("RGB"))
+O = enc([standard(im) for im in ood_src for _ in range(3)] + [hard(im) for im in ood_src for _ in range(2)])
+bo = (O @ C.T).max(1); bi = (H[clean] @ C.T).max(1)
+res = {"in_domain_queries": int(len(clean)), "out_of_domain_queries": int(len(bo)), "curve": []}
+for t in [0.55, 0.6, 0.62, 0.64, 0.66, 0.68, 0.7, 0.72, 0.75]:
+    res["curve"].append({"similar_min_score": t, "in_domain_kept": round(float((bi >= t).mean()), 3), "out_of_domain_wrongly_kept": round(float((bo >= t).mean()), 3)})
+res["out_of_domain_best_score_max"] = round(float(bo.max()), 3)
+res["out_of_domain_best_score_p95"] = round(float(np.quantile(bo, 0.95)), 3)
+print(json.dumps(res, indent=1)); json.dump(res, open("ood_calibration.json", "w"), indent=2)

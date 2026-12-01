@@ -19,7 +19,7 @@ describe("visual search — honest tiers instead of invented percentages", () =>
   })
 
   it("'similar' keeps only candidates above the floor, ranked, without exposing any score", () => {
-    const r = visualMatchTier([c("x", 0.4), c("a", 0.72), c("b", 0.66)], T)
+    const r = visualMatchTier([c("x", 0.4), c("a", 0.78), c("b", 0.74), c("y", 0.66)], T)
     expect(r).toEqual({ tier: "similar", ranked: ["a", "b"] })
   })
 
@@ -31,7 +31,9 @@ describe("visual search — honest tiers instead of invented percentages", () =>
 
   it("a single candidate can be exact only on its own score (no second to compare)", () => {
     expect(visualMatchTier([c("a", 0.9)], T).tier).toBe("exact")
-    expect(visualMatchTier([c("a", 0.7)], T).tier).toBe("similar")
+    expect(visualMatchTier([c("a", 0.75)], T).tier).toBe("similar")
+    // a photo unrelated to the catalogue (best match 0.66, typical of a cat or a rocket here) → nothing
+    expect(visualMatchTier([c("a", 0.66), c("b", 0.64)], T).tier).toBe("none")
   })
 
   it("cosine and int8 quantisation", () => {

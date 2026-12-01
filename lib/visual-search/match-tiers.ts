@@ -30,7 +30,10 @@ export const MOBILENETV2_FP32_THRESHOLDS: VisualMatchThresholds = {
   model: "mobilenetv2-12/fp32/pool1280/v1",
   exactMinScore: 0.85,
   exactMinGap: 0.065,
-  similarMinScore: 0.6,
+  // 0.70 (was 0.60): with 0.60, 44 % of NON-clothing photos (a cat, a rocket, a coin…) were shown "similar" products.
+  // At 0.70: 98.2 % of in-domain queries keep their results, 1.1 % of out-of-domain ones are wrongly kept
+  // (docs/design/visual-search-poc/ood-calibration.json — small out-of-domain set: 19 images × 5 captures).
+  similarMinScore: 0.7,
 }
 
 export type VisualMatchTier = "exact" | "similar" | "none"
