@@ -1,10 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { matchesWhere } from "@/lib/orders/where-eval"
+
 /**
  * AutoDS tracking on top of session A's guarded shipment writer (#72) — session B's cross-review, kept as a test.
  * Runs the REAL writer (`writeOrderShipment` + `whereOrderAccepts`) against an in-memory row whose `updateMany`
- * evaluates Prisma `where` semantics (AND / OR / NOT / in / notIn / equality / null) and applies the write in one step
- * (row lock). Reads are slowed down so concurrent deliveries all read before anyone writes.
+ * evaluates the statements with session A's own evaluator (`lib/orders/where-eval.ts`) and applies each write in one
+ * step. Reads are slowed down so concurrent deliveries all read before anyone writes.
+ * IN-MEMORY MODEL: it shows the decision logic and the interleavings, it is NOT a proof of PostgreSQL behaviour — the
+ * real two-session proof is scripts/sql/test-autods-progress-race.ts.
  *  - #72 guarantees: money state (closed / unpaid / disputed), refund race, ONE e-mail for concurrent duplicates.
  *  - this branch adds: no step backwards (late SHIPPED after DELIVERED, late FAILED after SHIPPED), side effects
  *    through after() instead of floating promises.
@@ -12,22 +16,6 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 type Row = Record<string, unknown>
 const st = vi.hoisted(() => ({ row: {} as Row, notified: 0, alerts: 0 }))
 const tick = () => new Promise((r) => setTimeout(r, 5))
-
-function match(row: Row, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([k, c]) => {
-    if (k === "AND") return (c as Record<string, unknown>[]).every((w) => match(row, w))
-    if (k === "OR") return (c as Record<string, unknown>[]).some((w) => match(row, w))
-    if (k === "NOT") return !(Array.isArray(c) ? (c as Record<string, unknown>[]).some((w) => match(row, w)) : match(row, c as Record<string, unknown>))
-    const v = row[k]
-    if (c === null) return v === null || v === undefined
-    if (typeof c !== "object" || c instanceof Date) return v === c
-    const f = c as { in?: unknown[]; notIn?: unknown[]; not?: unknown }
-    if (f.in) return f.in.includes(v)
-    if (f.notIn) return v !== null && v !== undefined && !f.notIn.includes(v)
-    if ("not" in f) return f.not === null ? v !== null && v !== undefined : v !== null && v !== f.not
-    throw new Error(`filter ${k}`)
-  })
-}
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -38,7 +26,7 @@ vi.mock("@/lib/prisma", () => ({
         return snap
       }),
       updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Row }) => {
-        if (!match(st.row, where)) return { count: 0 }
+        if (!matchesWhere(st.row, where)) return { count: 0 }
         Object.assign(st.row, data)
         return { count: 1 }
       }),
@@ -156,5 +144,53 @@ describe("progress guard (this branch) — late events never move an order backw
     await autods("SHIPPED")
     expect(st.alerts).toBe(1)
     expect(runAfterResponse).toHaveBeenCalledWith("autods:ops-alert-shipment-refused", expect.any(Function))
+  })
+})
+
+describe("progress guard in the STATEMENT (#73 progressGuard) — what the snapshot check cannot see", () => {
+  it("DELIVERED and a late SHIPPED processed at the same time (both read ORDERED) → stays DELIVERED, in both orders", async () => {
+    for (const order of [["DELIVERED", "SHIPPED"], ["SHIPPED", "DELIVERED"]]) {
+      st.row.fulfillmentStatus = "ORDERED"
+      st.row.shippedAt = null
+      st.row.autodsStatus = "PROCESSING"
+      st.notified = 0
+      const out = await Promise.all(order.map((s) => autods(s)))
+      expect(st.row.fulfillmentStatus, order.join(">")).toBe("DELIVERED")
+      expect(st.row.status).toBe("shipped")
+      expect(st.notified).toBeLessThanOrEqual(1)
+      if (order[0] === "DELIVERED") expect(out[1]!.skipped).toBe("stale_status")
+    }
+  })
+
+  it("SHIPPED and a late FAILED at the same time → stays SHIPPED, never back to MANUAL_REQUIRED", async () => {
+    const out = await Promise.all([autods("SHIPPED"), autods("FAILED", null)])
+    expect(st.row.fulfillmentStatus).toBe("SHIPPED")
+    expect(out[1]!.skipped).toBe("stale_status")
+  })
+
+  it("stale ≠ closed_meanwhile: a refund landing during the write → refused + ops alert; a stale event → no alert", async () => {
+    const { prisma } = await import("@/lib/prisma")
+    const orig = prisma.order.findUnique
+    ;(prisma.order as { findUnique: unknown }).findUnique = vi.fn(async () => {
+      const snap = { ...st.row }
+      Object.assign(st.row, { status: "refunded" })
+      return snap
+    })
+    const r = await autods("SHIPPED")
+    ;(prisma.order as { findUnique: unknown }).findUnique = orig
+    expect(r.skipped).toBe("closed_meanwhile")
+    expect(st.alerts).toBe(1)
+    st.row = { ...st.row, status: "paid", fulfillmentStatus: "DELIVERED", autodsStatus: "DELIVERED" }
+    st.alerts = 0
+    const late = await autods("SHIPPED")
+    expect(late.skipped).toBe("stale_status")
+    expect(st.alerts).toBe(0)
+  })
+
+  it("guard shape per stage (the mutation itself is checked by removing it from the writer call — see the commit message)", async () => {
+    const mod = await import("@/lib/autods/progress-guard")
+    expect(mod.autodsProgressGuard("SHIPPED")).toEqual({ fulfillmentStatus: { notIn: ["DELIVERED"] } })
+    expect(mod.autodsProgressGuard("FAILED")).toEqual({ fulfillmentStatus: { notIn: ["SHIPPED", "DELIVERED"] } })
+    expect(mod.autodsProgressGuard("DELIVERED")).toBeUndefined()
   })
 })

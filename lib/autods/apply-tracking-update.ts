@@ -7,6 +7,7 @@ import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
 import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { runAfterResponse } from "@/lib/after-response"
+import { autodsProgressGuard, autodsProgressRank, currentProgressRank } from "@/lib/autods/progress-guard"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -29,24 +30,6 @@ function normalizeStatus(status: string): string {
   return status.trim().toUpperCase() || "PROCESSING"
 }
 
-/**
- * How far an order has gone: DELIVERED > SHIPPED > any stage before shipment (PROCESSING, ORDERED, FAILED…).
- * AutoDS — like any webhook sender — retries and does not guarantee delivery order: a late "SHIPPED" after "DELIVERED"
- * put the order back to SHIPPED, a late "FAILED" after "SHIPPED" put a shipped order back in the ops MANUAL_REQUIRED
- * queue (risk of a manual re-purchase). Complements the guarded shipment writer (money state, first-shipment claim).
- */
-export function autodsProgressRank(status: string | null | undefined): number {
-  const s = (status ?? "").trim().toUpperCase()
-  if (!s) return 0
-  if (s === "DELIVERED") return 3
-  if (s === "SHIPPED") return 2
-  return 1
-}
-
-function currentProgressRank(order: { autodsStatus: string | null; fulfillmentStatus: string | null }): number {
-  const f = (order.fulfillmentStatus ?? "").toUpperCase()
-  return Math.max(autodsProgressRank(order.autodsStatus), f === "DELIVERED" ? 3 : f === "SHIPPED" ? 2 : 0)
-}
 
 export async function applyAutoDsTrackingUpdate(args: {
   payload: AutoDsTrackingPayload
@@ -154,7 +137,22 @@ export async function applyAutoDsTrackingUpdate(args: {
     },
     firstShipmentData: wantsShippedEmail ? { autodsShippedEmailSentAt: new Date() } : undefined,
     tracking: { trackingNumber: nextTracking, trackingCarrier: nextCarrier },
+    // Atomic form of the "never backwards" rule above (the snapshot check stays: it avoids useless writes).
+    progressGuard: autodsProgressGuard(nextStatus),
   })
+
+  if (outcome.kind === "stale") {
+    // Open order, but already further along when OUR statement ran (another event committed in between): nothing
+    // written but AutoDS's own fields — not an anomaly, so no ops alert (unlike `refused` / `closed_meanwhile`).
+    await logAutoDsFulfillmentEvent({
+      orderId: order.id,
+      event: `${args.event}:stale`,
+      response: { skipped: "stale_status", decidedBy: "statement", incoming: nextStatus },
+      source: args.source,
+    })
+    console.log("[autods]", { orderId: order.id, autodsOrderId, result: "stale_status", decidedBy: "statement", incoming: nextStatus })
+    return { ok: true, orderId: order.id, skipped: "stale_status", updated: false, emailSent: false }
+  }
 
   if (outcome.kind === "refused") {
     console.warn("[autods]", { orderId: order.id, autodsOrderId, autodsStatus: nextStatus, result: "shipment_refused", reason: outcome.reason })
