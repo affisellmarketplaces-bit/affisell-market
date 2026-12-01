@@ -179,6 +179,9 @@ export async function simulateOrderRaces(opts: RaceSimOptions): Promise<RaceSimR
           if (out.first) emailsByOrder.set(orderId, (emailsByOrder.get(orderId) ?? 0) + 1)
           outcome = out.kind === "shipped" ? "write" : "noop"
           reason = out.kind === "facts_recorded" ? out.reason : undefined
+        } else if (out.kind === "stale") {
+          outcome = "noop"
+          reason = "stale"
         } else {
           outcome = "refuse"
           reason = out.reason

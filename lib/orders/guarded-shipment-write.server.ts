@@ -42,6 +42,13 @@ export type ShipmentWriteInput = {
   firstShipmentData?: Prisma.OrderUpdateManyMutationInput
   /** Tracking kept on a refused order (only if it has none). */
   tracking?: { trackingNumber: string | null; trackingCarrier?: string | null }
+  /**
+   * Optional: "the order has not progressed past this event" as a DATABASE condition (e.g. for a SHIPPED event:
+   * `{ fulfillmentStatus: { notIn: ["DELIVERED"] } }`). Added to every write; when it is what stops the write, the
+   * outcome is `stale` (nothing but `alwaysData` written) — a late / out-of-order event decided in the statement
+   * itself, not on the snapshot, so two events of different stages processed at once cannot move the order backwards.
+   */
+  progressGuard?: Prisma.OrderWhereInput
   now?: Date
 }
 
@@ -55,6 +62,8 @@ export type ShipmentWriteOutcome =
       trackingFirst?: boolean
     }
   | { kind: "refused"; reason: "order_closed" | "order_unpaid" | "closed_meanwhile"; trackingKept: boolean }
+  /** Only with `progressGuard`: the order is open but already further along — nothing but `alwaysData` written. */
+  | { kind: "stale"; first: false }
 
 type Db = { order: { updateMany(args: Prisma.OrderUpdateManyArgs): Promise<{ count: number }> } }
 
@@ -96,8 +105,32 @@ export async function writeOrderShipment(db: Db, input: ShipmentWriteInput): Pro
     firstOnly: boolean,
     claim: Prisma.OrderWhereInput = {},
   ) =>
-    (await db.order.updateMany({ where: { ...whereOrderAccepts(kind, orderId), ...(firstOnly ? { shippedAt: null } : {}), ...claim }, data }))
-      .count > 0
+    (
+      await db.order.updateMany({
+        // One statement: the machine's clause AND the first-shipment claim AND the writer's claim AND its progress guard.
+        where: {
+          AND: [
+            whereOrderAccepts(kind, orderId),
+            firstOnly ? { shippedAt: null } : {},
+            claim,
+            input.progressGuard ?? {},
+          ],
+        },
+        data,
+      })
+    ).count > 0
+
+  /** Every write failed: closed meanwhile, or (with a progress guard) open but further along → stale. */
+  const notWritten = async (): Promise<ShipmentWriteOutcome> => {
+    if (input.progressGuard) {
+      const probe = await db.order.updateMany({
+        where: { ...whereOrderAccepts("shipment_facts", orderId), NOT: input.progressGuard },
+        data: input.alwaysData && Object.keys(input.alwaysData).length > 0 ? input.alwaysData : { id: orderId },
+      })
+      if (probe.count > 0) return { kind: "stale", first: false }
+    }
+    return refuse(db, input, "closed_meanwhile")
+  }
 
   if (!isShipEvent) {
     // A tracking number arriving before the shipment (e.g. PROCESSING + number): the statement that stores the FIRST
@@ -107,7 +140,7 @@ export async function writeOrderShipment(db: Db, input: ShipmentWriteInput): Pro
       return { kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: true }
     }
     if (await run("shipment_facts", base, false)) return { kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: false }
-    return refuse(db, input, "closed_meanwhile")
+    return notWritten()
   }
 
   const firstData = { ...base, ...(input.firstShipmentData ?? {}), shippedAt: now, fulfilledAt: now }
@@ -127,7 +160,7 @@ export async function writeOrderShipment(db: Db, input: ShipmentWriteInput): Pro
     : "status_moved"
   if (tryFirst && (await run("shipment_facts", firstData, true))) return { kind: "facts_recorded", first: true, reason }
   if (await run("shipment_facts", againData, false)) return { kind: "facts_recorded", first: false, reason }
-  return refuse(db, input, "closed_meanwhile")
+  return notWritten()
 }
 
 /** Snapshot fields a caller must read before `writeOrderShipment`. */
