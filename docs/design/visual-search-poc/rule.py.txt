@@ -1,0 +1,54 @@
+import glob, io, json, random, time, os
+import numpy as np, imagehash
+from PIL import Image, ImageDraw, ImageEnhance
+from embed import Embedder
+
+random.seed(7); np.random.seed(7)
+ROOT = "/home/claude/alexeygrigorev/clothing-dataset-small"
+cat_files = sorted(glob.glob(f"{ROOT}/train/*/*.jpg"))
+other_files = sorted(glob.glob(f"{ROOT}/validation/*/*.jpg")) + sorted(glob.glob(f"{ROOT}/test/*/*.jpg"))
+label = lambda f: f.split("/")[-2]
+
+def screenshot(img):
+    """A shopper's screenshot of a product seen on a social app: crop, UI bars + text, rescale, recompress, light shift."""
+    img = img.convert("RGB"); w, h = img.size
+    s = random.uniform(0.80, 0.95); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-2, 2), expand=False, fillcolor=(255, 255, 255))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.9, 1.1))
+    img = img.resize((360, int(360 * img.size[1] / img.size[0])))
+    canvas = Image.new("RGB", (360, img.size[1] + 100), (18, 18, 18)); canvas.paste(img, (0, 40))
+    d = ImageDraw.Draw(canvas)
+    d.text((10, 12), "@shop.style  · Suivre", fill=(255, 255, 255)); d.text((10, img.size[1] + 52), "Lien en bio ! #ootd #promo -40%", fill=(255, 255, 255))
+    b = io.BytesIO(); canvas.save(b, "JPEG", quality=55); b.seek(0)
+    return Image.open(b).convert("RGB")
+
+def hsv_hist(img):
+    a = np.asarray(img.convert("HSV").resize((64, 64)), dtype=np.int32)
+    h = np.histogramdd(a.reshape(-1, 3), bins=(8, 4, 4), range=((0, 256),) * 3)[0].ravel()
+    return h / (np.linalg.norm(h) + 1e-9)
+
+def phash(img):
+    return np.array(imagehash.phash(img, hash_size=8).hash, dtype=bool).ravel()
+
+open_img = lambda f: Image.open(f).convert("RGB")
+cat_imgs = [open_img(f) for f in cat_files]
+pos_idx = random.sample(range(len(cat_files)), 300)
+pos_q = [screenshot(cat_imgs[i]) for i in pos_idx]
+neg_q = [screenshot(open_img(f)) for f in random.sample(other_files, 300)]
+sem_files = random.sample(other_files, 300)
+sem_q = [open_img(f) for f in sem_files]
+cat_labels = np.array([label(f) for f in cat_files])
+out = {"catalogue": len(cat_files), "queries": {"near_dup_pos": 300, "near_dup_neg": 300, "semantic": 300}}
+
+
+e = Embedder("fp32"); enc = lambda ims: np.concatenate([e(ims[i:i + 32]) for i in range(0, len(ims), 32)])
+C = enc(cat_imgs); P = enc(pos_q); N = enc(neg_q)
+def tiers(Sm):
+    srt = -np.sort(-Sm, axis=1); return srt[:, 0], srt[:, 0] - srt[:, 1], Sm.argmax(1)
+bp, gp, tp = tiers(P @ C.T); bn, gn, _ = tiers(N @ C.T)
+res = {}
+for ms, mg in [(0.85, 0.065), (0.85, 0.05), (0.9, 0.065), (0.0, 0.065)]:
+    ex_p = (bp >= ms) & (gp >= mg); ex_n = (bn >= ms) & (gn >= mg)
+    res[f"score>={ms}_gap>={mg}"] = {"exact_recall": round(float(np.mean(ex_p & (tp == np.array(pos_idx)))), 3), "wrong_exact_on_screenshots_in_catalogue": int(np.sum(ex_p & (tp != np.array(pos_idx)))), "false_exact_rate_on_non_catalogue": round(float(ex_n.mean()), 4)}
+print(json.dumps(res, indent=1)); json.dump(res, open("rule.json", "w"), indent=2)

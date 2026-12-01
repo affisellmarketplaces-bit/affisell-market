@@ -1,0 +1,53 @@
+{
+  "in_domain_queries": 707,
+  "out_of_domain_queries": 95,
+  "curve": [
+    {
+      "similar_min_score": 0.55,
+      "in_domain_kept": 1.0,
+      "out_of_domain_wrongly_kept": 0.779
+    },
+    {
+      "similar_min_score": 0.6,
+      "in_domain_kept": 1.0,
+      "out_of_domain_wrongly_kept": 0.442
+    },
+    {
+      "similar_min_score": 0.62,
+      "in_domain_kept": 0.999,
+      "out_of_domain_wrongly_kept": 0.295
+    },
+    {
+      "similar_min_score": 0.64,
+      "in_domain_kept": 0.997,
+      "out_of_domain_wrongly_kept": 0.179
+    },
+    {
+      "similar_min_score": 0.66,
+      "in_domain_kept": 0.996,
+      "out_of_domain_wrongly_kept": 0.137
+    },
+    {
+      "similar_min_score": 0.68,
+      "in_domain_kept": 0.994,
+      "out_of_domain_wrongly_kept": 0.053
+    },
+    {
+      "similar_min_score": 0.7,
+      "in_domain_kept": 0.982,
+      "out_of_domain_wrongly_kept": 0.011
+    },
+    {
+      "similar_min_score": 0.72,
+      "in_domain_kept": 0.959,
+      "out_of_domain_wrongly_kept": 0.0
+    },
+    {
+      "similar_min_score": 0.75,
+      "in_domain_kept": 0.891,
+      "out_of_domain_wrongly_kept": 0.0
+    }
+  ],
+  "out_of_domain_best_score_max": 0.712,
+  "out_of_domain_best_score_p95": 0.676
+}

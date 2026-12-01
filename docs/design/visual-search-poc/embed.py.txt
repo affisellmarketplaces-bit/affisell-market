@@ -1,0 +1,38 @@
+import onnx, onnxruntime as ort, numpy as np
+from PIL import Image
+from onnx import helper, numpy_helper
+
+def build(path, feat):
+    m = onnx.load(path)
+    m.graph.output.append(helper.make_tensor_value_info(feat, onnx.TensorProto.UINT8 if feat.endswith("_quantized") else onnx.TensorProto.FLOAT, None))
+    so = ort.SessionOptions(); so.intra_op_num_threads = 2
+    s = ort.InferenceSession(m.SerializeToString(), so, providers=["CPUExecutionProvider"])
+    inits = {i.name: numpy_helper.to_array(i) for i in m.graph.initializer}
+    return s, inits
+
+MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32); STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+def prep(img):
+    img = img.convert("RGB")
+    w, h = img.size; s = 256 / min(w, h)
+    img = img.resize((max(224, round(w * s)), max(224, round(h * s))), Image.BILINEAR)
+    w, h = img.size; l, t = (w - 224) // 2, (h - 224) // 2
+    a = (np.asarray(img.crop((l, t, l + 224, t + 224)), dtype=np.float32) / 255 - MEAN) / STD
+    return a.transpose(2, 0, 1)
+
+class Embedder:
+    def __init__(self, kind="fp32"):
+        self.kind = kind
+        if kind == "fp32":
+            self.s, _ = build("mobilenetv2-12.onnx", "472")
+        else:
+            self.s, self.inits = build("mobilenetv2-12-int8.onnx", "472_quantized")
+    def __call__(self, imgs):
+        x = np.stack([prep(i) for i in imgs]).astype(np.float32)
+        if self.kind == "fp32":
+            f = self.s.run(["472"], {"input": x})[0]
+        else:
+            q = self.s.run(["472_quantized"], {"input": x})[0].astype(np.float32)
+            f = (q - float(self.inits["464_zero_point"])) * float(self.inits["464_scale"])
+        f = f.reshape(len(imgs), -1)
+        return f / (np.linalg.norm(f, axis=1, keepdims=True) + 1e-9)

@@ -1,0 +1,81 @@
+import glob, io, json, random, time, os
+import numpy as np, imagehash
+from PIL import Image, ImageDraw, ImageEnhance
+from embed import Embedder
+
+random.seed(7); np.random.seed(7)
+ROOT = "/home/claude/alexeygrigorev/clothing-dataset-small"
+cat_files = sorted(glob.glob(f"{ROOT}/train/*/*.jpg"))
+other_files = sorted(glob.glob(f"{ROOT}/validation/*/*.jpg")) + sorted(glob.glob(f"{ROOT}/test/*/*.jpg"))
+label = lambda f: f.split("/")[-2]
+
+def screenshot(img):
+    """A shopper's screenshot of a product seen on a social app: crop, UI bars + text, rescale, recompress, light shift."""
+    img = img.convert("RGB"); w, h = img.size
+    s = random.uniform(0.80, 0.95); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-2, 2), expand=False, fillcolor=(255, 255, 255))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.9, 1.1))
+    img = img.resize((360, int(360 * img.size[1] / img.size[0])))
+    canvas = Image.new("RGB", (360, img.size[1] + 100), (18, 18, 18)); canvas.paste(img, (0, 40))
+    d = ImageDraw.Draw(canvas)
+    d.text((10, 12), "@shop.style  · Suivre", fill=(255, 255, 255)); d.text((10, img.size[1] + 52), "Lien en bio ! #ootd #promo -40%", fill=(255, 255, 255))
+    b = io.BytesIO(); canvas.save(b, "JPEG", quality=55); b.seek(0)
+    return Image.open(b).convert("RGB")
+
+def hsv_hist(img):
+    a = np.asarray(img.convert("HSV").resize((64, 64)), dtype=np.int32)
+    h = np.histogramdd(a.reshape(-1, 3), bins=(8, 4, 4), range=((0, 256),) * 3)[0].ravel()
+    return h / (np.linalg.norm(h) + 1e-9)
+
+def phash(img):
+    return np.array(imagehash.phash(img, hash_size=8).hash, dtype=bool).ravel()
+
+open_img = lambda f: Image.open(f).convert("RGB")
+cat_imgs = [open_img(f) for f in cat_files]
+pos_idx = random.sample(range(len(cat_files)), 300)
+pos_q = [screenshot(cat_imgs[i]) for i in pos_idx]
+neg_q = [screenshot(open_img(f)) for f in random.sample(other_files, 300)]
+sem_files = random.sample(other_files, 300)
+sem_q = [open_img(f) for f in sem_files]
+cat_labels = np.array([label(f) for f in cat_files])
+out = {"catalogue": len(cat_files), "queries": {"near_dup_pos": 300, "near_dup_neg": 300, "semantic": 300}}
+
+def evaluate(name, enc, sim, per_item_bytes):
+    t = time.time(); C = enc(cat_imgs); t_index = time.time() - t
+    t = time.time(); P = enc(pos_q); N = enc(neg_q); S = enc(sem_q); t_q = (time.time() - t) / 900
+    sp, sn, ss = sim(P, C), sim(N, C), sim(S, C)
+    top1 = np.argmax(sp, axis=1); acc = float(np.mean(top1 == np.array(pos_idx)))
+    best_pos = sp[np.arange(300), pos_idx]; best_neg = sn.max(axis=1)
+    thr = float(np.quantile(best_neg, 0.99))  # threshold with ≤ 1 % false "exact match"
+    recall = float(np.mean((best_pos > thr) & (top1 == np.array(pos_idx))))
+    # decision on the gap between the best and the second-best match (a true duplicate stands out)
+    def gap(sm):
+        part = -np.partition(-sm, 1, axis=1)
+        return part[:, 0] - part[:, 1]
+    gp, gn = gap(sp), gap(sn)
+    thr_g = float(np.quantile(gn, 0.99))
+    recall_gap = float(np.mean((gp > thr_g) & (top1 == np.array(pos_idx))))
+    sem_labels = np.array([label(f) for f in sem_files])
+    top5 = np.argsort(-ss, axis=1)[:, :5]
+    p5 = float(np.mean(cat_labels[top5] == sem_labels[:, None]))
+    t = time.time(); sim(P[:1], C); t_search = time.time() - t
+    r = {"near_dup_top1": round(acc, 3), "exact_match_recall_at_1pct_false_match": round(recall, 3), "exact_match_recall_gap_rule": round(recall_gap, 3), "threshold_score": round(thr, 4), "threshold_gap": round(thr_g, 4), "semantic_precision_at_5": round(p5, 3),
+         "encode_ms_per_image": round(t_q * 1000, 1), "search_ms_over_catalogue": round(t_search * 1000, 2), "index_bytes_per_product": per_item_bytes,
+         "index_build_s": round(t_index, 1)}
+    out[name] = r; print(name, json.dumps(r)); return C
+
+evaluate("phash_64bit", lambda ims: np.stack([phash(i) for i in ims]), lambda Q, C: -(Q[:, None, :] != C[None, :, :]).sum(-1).astype(np.float32), 8)
+evaluate("couleurs_hsv", lambda ims: np.stack([hsv_hist(i) for i in ims]), lambda Q, C: Q @ C.T, 128 * 4)
+for kind in ["int8", "fp32"]:
+    e = Embedder(kind)
+    enc = lambda ims, e=e: np.concatenate([e(ims[i:i + 32]) for i in range(0, len(ims), 32)])
+    C = evaluate(f"mobilenetv2_{kind}", enc, lambda Q, C: Q @ C.T, 1280 * 4)
+    # compressed index: int8 scalar quantization of the vectors (4× smaller)
+    if kind == "fp32":
+        q = lambda X: np.clip(np.round(X * 127 / np.abs(C).max()), -127, 127).astype(np.int8)
+        evaluate("mobilenetv2_fp32_index_int8", lambda ims: q(enc(ims)).astype(np.float32), lambda Q, Cq: Q @ Cq.T, 1280)
+counts = {c: int((cat_labels == c).sum()) for c in set(cat_labels)}
+out["semantic_chance_precision"] = round(sum((v / len(cat_labels)) ** 2 for v in counts.values()), 3)
+out["categories"] = counts
+json.dump(out, open("results.json", "w"), indent=2)

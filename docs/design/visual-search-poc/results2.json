@@ -1,0 +1,237 @@
+{
+  "seed": 7,
+  "model": "mobilenetv2-12 fp32, pool 1280, L2, cosine",
+  "rule": {
+    "exact_min_score": 0.85,
+    "exact_min_gap": 0.065,
+    "similar_min_score": 0.6
+  },
+  "leakage": {
+    "held_out_photos": 713,
+    "catalogue_photos": 3068,
+    "files_in_both": 0,
+    "held_out_with_catalogue_twin_cos_ge_0_97": 0,
+    "held_out_with_catalogue_twin_cos_ge_0_93": 6
+  },
+  "exact_standard_capture": {
+    "in_catalogue_queries": 300,
+    "absent_queries": 300,
+    "in_catalogue": {
+      "right_product_ranked_first": 300,
+      "said_exact_and_right": 234,
+      "said_exact_but_wrong_product": 0,
+      "said_similar": 66,
+      "said_none": 0
+    },
+    "absent": {
+      "said_exact_FALSE_ALARM": 0,
+      "said_similar": 300,
+      "said_none": 0
+    },
+    "rates": {
+      "recognition_rate_exact": 0.78,
+      "top1_rate": 1.0,
+      "false_exact_rate_on_absent": 0.0
+    }
+  },
+  "exact_hard_capture": {
+    "in_catalogue_queries": 300,
+    "absent_queries": 300,
+    "in_catalogue": {
+      "right_product_ranked_first": 199,
+      "said_exact_and_right": 31,
+      "said_exact_but_wrong_product": 0,
+      "said_similar": 268,
+      "said_none": 1
+    },
+    "absent": {
+      "said_exact_FALSE_ALARM": 0,
+      "said_similar": 299,
+      "said_none": 1
+    },
+    "rates": {
+      "recognition_rate_exact": 0.103,
+      "top1_rate": 0.663,
+      "false_exact_rate_on_absent": 0.0
+    }
+  },
+  "semantic": {
+    "queries": 400,
+    "precision_at_1": 0.745,
+    "precision_at_5": 0.707,
+    "chance_precision": 0.143,
+    "confusion_top1_rows_truth_cols_predicted": {
+      "dress": {
+        "dress": 12,
+        "hat": 0,
+        "longsleeve": 5,
+        "outwear": 1,
+        "pants": 2,
+        "shirt": 2,
+        "shoes": 0,
+        "shorts": 0,
+        "skirt": 1,
+        "t-shirt": 5
+      },
+      "hat": {
+        "dress": 0,
+        "hat": 8,
+        "longsleeve": 1,
+        "outwear": 0,
+        "pants": 0,
+        "shirt": 0,
+        "shoes": 1,
+        "shorts": 0,
+        "skirt": 0,
+        "t-shirt": 0
+      },
+      "longsleeve": {
+        "dress": 1,
+        "hat": 0,
+        "longsleeve": 41,
+        "outwear": 5,
+        "pants": 2,
+        "shirt": 10,
+        "shoes": 0,
+        "shorts": 1,
+        "skirt": 0,
+        "t-shirt": 12
+      },
+      "outwear": {
+        "dress": 1,
+        "hat": 0,
+        "longsleeve": 5,
+        "outwear": 25,
+        "pants": 1,
+        "shirt": 3,
+        "shoes": 0,
+        "shorts": 0,
+        "skirt": 0,
+        "t-shirt": 0
+      },
+      "pants": {
+        "dress": 0,
+        "hat": 0,
+        "longsleeve": 0,
+        "outwear": 0,
+        "pants": 47,
+        "shirt": 1,
+        "shoes": 0,
+        "shorts": 2,
+        "skirt": 0,
+        "t-shirt": 0
+      },
+      "shirt": {
+        "dress": 2,
+        "hat": 0,
+        "longsleeve": 4,
+        "outwear": 3,
+        "pants": 1,
+        "shirt": 21,
+        "shoes": 0,
+        "shorts": 1,
+        "skirt": 0,
+        "t-shirt": 1
+      },
+      "shoes": {
+        "dress": 0,
+        "hat": 2,
+        "longsleeve": 0,
+        "outwear": 0,
+        "pants": 0,
+        "shirt": 0,
+        "shoes": 52,
+        "shorts": 1,
+        "skirt": 0,
+        "t-shirt": 0
+      },
+      "shorts": {
+        "dress": 0,
+        "hat": 0,
+        "longsleeve": 2,
+        "outwear": 1,
+        "pants": 4,
+        "shirt": 4,
+        "shoes": 0,
+        "shorts": 21,
+        "skirt": 2,
+        "t-shirt": 0
+      },
+      "skirt": {
+        "dress": 0,
+        "hat": 0,
+        "longsleeve": 2,
+        "outwear": 0,
+        "pants": 0,
+        "shirt": 0,
+        "shoes": 0,
+        "shorts": 4,
+        "skirt": 7,
+        "t-shirt": 1
+      },
+      "t-shirt": {
+        "dress": 0,
+        "hat": 0,
+        "longsleeve": 3,
+        "outwear": 0,
+        "pants": 0,
+        "shirt": 1,
+        "shoes": 0,
+        "shorts": 1,
+        "skirt": 0,
+        "t-shirt": 64
+      }
+    }
+  },
+  "out_of_domain": {
+    "queries": 95,
+    "source_images": 19,
+    "said_exact_FALSE_ALARM": 0,
+    "said_similar": 37,
+    "said_none": 58
+  },
+  "pca_1280": {
+    "top1_standard_capture": 0.99,
+    "semantic_precision_at_5": 0.707,
+    "int8_index_bytes_per_product": 1280
+  },
+  "pca_256": {
+    "top1_standard_capture": 0.99,
+    "semantic_precision_at_5": 0.712,
+    "int8_index_bytes_per_product": 256
+  },
+  "pca_128": {
+    "top1_standard_capture": 0.99,
+    "semantic_precision_at_5": 0.711,
+    "int8_index_bytes_per_product": 128
+  },
+  "pca_64": {
+    "top1_standard_capture": 0.983,
+    "semantic_precision_at_5": 0.709,
+    "int8_index_bytes_per_product": 64
+  },
+  "search_d1280_n10000": {
+    "ms_per_query": 23.1,
+    "index_MB": 12.8
+  },
+  "search_d1280_n100000": {
+    "ms_per_query": 314.9,
+    "index_MB": 128.0
+  },
+  "search_d1280_n1000000": {
+    "ms_per_query": 3800.5,
+    "index_MB": 1280.0
+  },
+  "search_d256_n10000": {
+    "ms_per_query": 4.6,
+    "index_MB": 2.6
+  },
+  "search_d256_n100000": {
+    "ms_per_query": 61.2,
+    "index_MB": 25.6
+  },
+  "search_d256_n1000000": {
+    "ms_per_query": 575.0,
+    "index_MB": 256.0
+  }
+}

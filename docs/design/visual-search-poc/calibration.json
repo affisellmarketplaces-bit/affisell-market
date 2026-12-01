@@ -1,0 +1,41 @@
+{
+  "queries": 713,
+  "precision_at_1_all": 0.752,
+  "curve": [
+    {
+      "min_score": 0.5,
+      "coverage": 1.0,
+      "precision_at_1": 0.752
+    },
+    {
+      "min_score": 0.55,
+      "coverage": 1.0,
+      "precision_at_1": 0.752
+    },
+    {
+      "min_score": 0.6,
+      "coverage": 1.0,
+      "precision_at_1": 0.752
+    },
+    {
+      "min_score": 0.65,
+      "coverage": 0.996,
+      "precision_at_1": 0.754
+    },
+    {
+      "min_score": 0.7,
+      "coverage": 0.982,
+      "precision_at_1": 0.759
+    },
+    {
+      "min_score": 0.75,
+      "coverage": 0.892,
+      "precision_at_1": 0.77
+    },
+    {
+      "min_score": 0.8,
+      "coverage": 0.637,
+      "precision_at_1": 0.786
+    }
+  ]
+}

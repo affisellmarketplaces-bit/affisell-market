@@ -1,0 +1,128 @@
+"""#67 — strengthening the proof: denominators, confusion matrices, leakage check, harder captures, out-of-domain
+queries, smaller embeddings (PCA) and search cost at 10k / 100k / 1M products. Local, free, reproducible (seed 7)."""
+import glob, io, json, random, time
+import numpy as np
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+import skimage.data as skd
+from embed import Embedder
+
+random.seed(7); np.random.seed(7)
+ROOT = "/home/claude/alexeygrigorev/clothing-dataset-small"
+cat_files = sorted(glob.glob(f"{ROOT}/train/*/*.jpg"))
+held_files = sorted(glob.glob(f"{ROOT}/validation/*/*.jpg")) + sorted(glob.glob(f"{ROOT}/test/*/*.jpg"))
+label = lambda f: f.split("/")[-2]
+open_img = lambda f: Image.open(f).convert("RGB")
+EXACT_MIN_SCORE, EXACT_MIN_GAP, SIMILAR_MIN = 0.85, 0.065, 0.6
+out = {"seed": 7, "model": "mobilenetv2-12 fp32, pool 1280, L2, cosine", "rule": {"exact_min_score": EXACT_MIN_SCORE, "exact_min_gap": EXACT_MIN_GAP, "similar_min_score": SIMILAR_MIN}}
+
+def ui_frame(img, top="@shop.style  · Suivre", bottom="Lien en bio ! #ootd #promo -40%", width=360):
+    img = img.resize((width, int(width * img.size[1] / img.size[0])))
+    canvas = Image.new("RGB", (width, img.size[1] + 100), (18, 18, 18)); canvas.paste(img, (0, 40))
+    d = ImageDraw.Draw(canvas); d.text((10, 12), top, fill=(255, 255, 255)); d.text((10, img.size[1] + 52), bottom, fill=(255, 255, 255))
+    return canvas
+
+def jpeg(img, q):
+    b = io.BytesIO(); img.save(b, "JPEG", quality=q); b.seek(0); return Image.open(b).convert("RGB")
+
+def standard(img):  # the capture used in the first bench
+    w, h = img.size; s = random.uniform(0.80, 0.95); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-2, 2), fillcolor=(255, 255, 255))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.9, 1.1))
+    return jpeg(ui_frame(img), 55)
+
+def hard(img):  # harder: tight crop, stronger rotation, lighting, blur, low quality, sometimes mirrored, sticker over it
+    w, h = img.size; s = random.uniform(0.55, 0.8); cw, ch = int(w * s), int(h * s)
+    l, t = random.randint(0, w - cw), random.randint(0, h - ch)
+    img = img.crop((l, t, l + cw, t + ch)).rotate(random.uniform(-10, 10), fillcolor=(240, 240, 240))
+    img = ImageEnhance.Brightness(img).enhance(random.uniform(0.65, 1.35))
+    img = ImageEnhance.Color(img).enhance(random.uniform(0.6, 1.4))
+    if random.random() < 0.5: img = img.filter(ImageFilter.GaussianBlur(random.uniform(0.5, 1.8)))
+    if random.random() < 0.3: img = ImageOps.mirror(img)
+    img = ui_frame(img, width=280)
+    d = ImageDraw.Draw(img); x, y = random.randint(20, 180), random.randint(60, max(61, img.size[1] - 120))
+    d.rectangle((x, y, x + 90, y + 34), fill=(255, 40, 90)); d.text((x + 8, y + 10), "PROMO -50%", fill=(255, 255, 255))
+    return jpeg(img, random.randint(25, 45))
+
+e = Embedder("fp32")
+enc = lambda ims: np.concatenate([e(ims[i:i + 32]) for i in range(0, len(ims), 32)])
+cat_imgs = [open_img(f) for f in cat_files]; C = enc(cat_imgs)
+cat_labels = np.array([label(f) for f in cat_files])
+
+# 1. Leakage: are some held-out photos (near-)copies of catalogue photos? (would inflate "semantic" and corrupt negatives)
+H = enc([open_img(f) for f in held_files]); SH = H @ C.T
+near = SH.max(1)
+out["leakage"] = {
+    "held_out_photos": len(held_files), "catalogue_photos": len(cat_files), "files_in_both": len(set(map(lambda f: f.split('/')[-1], held_files)) & set(map(lambda f: f.split('/')[-1], cat_files))),
+    "held_out_with_catalogue_twin_cos_ge_0_97": int((near >= 0.97).sum()), "held_out_with_catalogue_twin_cos_ge_0_93": int((near >= 0.93).sum()),
+}
+clean = np.where(near < 0.93)[0]  # negatives and semantic queries are drawn ONLY from held-out photos without a catalogue twin
+
+def tiers(Q):
+    S = Q @ C.T; srt = -np.sort(-S, axis=1); best, gap = srt[:, 0], srt[:, 0] - srt[:, 1]
+    tier = np.where((best >= EXACT_MIN_SCORE) & (gap >= EXACT_MIN_GAP), "exact", np.where(best >= SIMILAR_MIN, "similar", "none"))
+    return S, tier, S.argmax(1)
+
+def exact_report(name, transform, n=300):
+    pos_idx = random.sample(range(len(cat_files)), n)
+    P = enc([transform(cat_imgs[i]) for i in pos_idx])
+    neg_idx = random.sample(list(clean), n)
+    N = enc([transform(open_img(held_files[i])) for i in neg_idx])
+    _, tp_tier, tp_top = tiers(P); _, tn_tier, _ = tiers(N)
+    right = tp_top == np.array(pos_idx)
+    r = {
+        "in_catalogue_queries": n, "absent_queries": n,
+        "in_catalogue": {"right_product_ranked_first": int(right.sum()), "said_exact_and_right": int(((tp_tier == "exact") & right).sum()),
+                          "said_exact_but_wrong_product": int(((tp_tier == "exact") & ~right).sum()), "said_similar": int((tp_tier == "similar").sum()), "said_none": int((tp_tier == "none").sum())},
+        "absent": {"said_exact_FALSE_ALARM": int((tn_tier == "exact").sum()), "said_similar": int((tn_tier == "similar").sum()), "said_none": int((tn_tier == "none").sum())},
+    }
+    r["rates"] = {"recognition_rate_exact": round(r["in_catalogue"]["said_exact_and_right"] / n, 3), "top1_rate": round(int(right.sum()) / n, 3),
+                  "false_exact_rate_on_absent": round(r["absent"]["said_exact_FALSE_ALARM"] / n, 4)}
+    out[f"exact_{name}"] = r; print(name, json.dumps(r["rates"]))
+
+exact_report("standard_capture", standard)
+exact_report("hard_capture", hard)
+
+# 3. Semantic: held-out photos without a catalogue twin, confusion matrix of the top-1 category
+sem = random.sample(list(clean), 400)
+S = H[sem] @ C.T; top1 = cat_labels[S.argmax(1)]; truth = np.array([label(held_files[i]) for i in sem])
+classes = sorted(set(cat_labels)); cm = {t: {p: 0 for p in classes} for t in classes}
+for t, p in zip(truth, top1): cm[t][p] += 1
+top5 = np.argsort(-S, axis=1)[:, :5]
+counts = {c: int((cat_labels == c).sum()) for c in classes}
+out["semantic"] = {"queries": len(sem), "precision_at_1": round(float((top1 == truth).mean()), 3), "precision_at_5": round(float((cat_labels[top5] == truth[:, None]).mean()), 3),
+                   "chance_precision": round(sum((v / len(cat_labels)) ** 2 for v in counts.values()), 3), "confusion_top1_rows_truth_cols_predicted": cm}
+print("semantic", out["semantic"]["precision_at_1"], out["semantic"]["precision_at_5"])
+
+# 4. Out of domain (not clothing at all): 20 bundled public-domain images × 5 captures
+ood_src = []
+for n in ["astronaut", "coffee", "chelsea", "rocket", "camera", "hubble_deep_field", "immunohistochemistry", "retina", "colorwheel", "logo", "page", "text", "horse", "grass", "gravel", "brick", "moon", "clock", "coins"]:
+    a = getattr(skd, n)(); a = (a * 255).astype(np.uint8) if a.dtype != np.uint8 else a
+    im = Image.fromarray(a).convert("RGB"); ood_src.append(im)
+ood_q = [standard(im) for im in ood_src for _ in range(3)] + [hard(im) for im in ood_src for _ in range(2)]
+_, ood_tier, _ = tiers(enc(ood_q))
+out["out_of_domain"] = {"queries": len(ood_q), "source_images": len(ood_src), "said_exact_FALSE_ALARM": int((ood_tier == "exact").sum()),
+                        "said_similar": int((ood_tier == "similar").sum()), "said_none": int((ood_tier == "none").sum())}
+print("ood", json.dumps(out["out_of_domain"]))
+
+# 5. Smaller embeddings (PCA fitted on the catalogue only)
+mu = C.mean(0); U, Sv, Vt = np.linalg.svd(C - mu, full_matrices=False)
+pos_idx = random.sample(range(len(cat_files)), 300); P = enc([standard(cat_imgs[i]) for i in pos_idx])
+for k in [1280, 256, 128, 64]:
+    proj = (lambda X: X) if k == 1280 else (lambda X, k=k: ((X - mu) @ Vt[:k].T))
+    norm = lambda X: X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-9)
+    Ck, Pk, Hk = norm(proj(C)), norm(proj(P)), norm(proj(H[sem]))
+    t1 = float(((Pk @ Ck.T).argmax(1) == np.array(pos_idx)).mean())
+    p5 = float((cat_labels[np.argsort(-(Hk @ Ck.T), axis=1)[:, :5]] == truth[:, None]).mean())
+    out[f"pca_{k}"] = {"top1_standard_capture": round(t1, 3), "semantic_precision_at_5": round(p5, 3), "int8_index_bytes_per_product": k}
+    print("pca", k, out[f"pca_{k}"])
+
+# 6. Exhaustive search cost on synthetic int8 indexes (one query, numpy, this sandbox's CPU)
+for d in [1280, 256]:
+    for n in [10_000, 100_000, 1_000_000]:
+        X = np.random.randint(-127, 128, size=(n, d), dtype=np.int8); q = np.random.randint(-127, 128, size=(d,), dtype=np.int8)
+        t = time.time()
+        for _ in range(3): s = X.astype(np.int32, copy=False) @ q.astype(np.int32) if n <= 100_000 else np.concatenate([X[i:i + 100_000].astype(np.int32) @ q.astype(np.int32) for i in range(0, n, 100_000)])
+        out[f"search_d{d}_n{n}"] = {"ms_per_query": round((time.time() - t) / 3 * 1000, 1), "index_MB": round(n * d / 1e6, 1)}
+        print("search", d, n, out[f"search_d{d}_n{n}"]); del X
+json.dump(out, open("results2.json", "w"), indent=2)
