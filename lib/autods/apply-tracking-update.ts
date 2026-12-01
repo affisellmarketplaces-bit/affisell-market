@@ -4,6 +4,8 @@ import { logAutoDsFulfillmentEvent, type AutoDsLogSource } from "@/lib/autods/fu
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import { registerPartnerTrackingForCarrierDelivery } from "@/lib/order-carrier-delivery"
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
+import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -46,8 +48,7 @@ export async function applyAutoDsTrackingUpdate(args: {
       autodsTrackingUrl: true,
       autodsCarrier: true,
       autodsShippedEmailSentAt: true,
-      trackingNumber: true,
-      shippedAt: true,
+      ...SHIPMENT_SNAPSHOT_SELECT,
       trackingLockedAt: true,
       fulfillmentStatus: true,
       medusaOrderId: true,
@@ -88,44 +89,55 @@ export async function applyAutoDsTrackingUpdate(args: {
     return { ok: true, orderId: order.id, skipped: "unchanged", updated: false }
   }
 
-  const shippedNow =
-    nextStatus === "SHIPPED" &&
-    Boolean(nextTracking) &&
-    !order.autodsShippedEmailSentAt &&
-    !order.shippedAt
+  const isShipEvent = nextStatus === "SHIPPED" || nextStatus === "DELIVERED"
+  const wantsShippedEmail = nextStatus === "SHIPPED" && Boolean(nextTracking) && !order.autodsShippedEmailSentAt
 
-  await prisma.order.update({
-    where: { id: order.id },
-    data: {
+  // State machine step 2: AutoDS facts (autods* columns) are always kept; the order's status, dates and fulfilment
+  // status go through the guarded writer — a refunded / cancelled / unpaid order is never moved to "shipped", a
+  // dispute keeps "disputed", a refund landing meanwhile wins, and only ONE delivery claims the first shipment
+  // (AutoDS retries the same webhook: the e-mail flag is now written by the statement that wins that claim).
+  const outcome = await writeOrderShipment(prisma, {
+    orderId: order.id,
+    snapshot: order,
+    isShipEvent,
+    alwaysData: {
       autodsStatus: nextStatus,
       ...(nextTracking ? { autodsTracking: nextTracking } : {}),
       ...(nextTrackingUrl ? { autodsTrackingUrl: nextTrackingUrl } : {}),
       ...(nextCarrier ? { autodsCarrier: nextCarrier } : {}),
-      ...(nextStatus === "SHIPPED" || nextStatus === "DELIVERED"
-        ? {
-            status: "shipped",
-            shippedAt: order.shippedAt ?? new Date(),
-            fulfillmentStatus:
-              nextStatus === "DELIVERED"
-                ? "DELIVERED"
-                : nextStatus === "SHIPPED"
-                  ? "SHIPPED"
-                  : "ORDERED",
-            fulfilledAt: new Date(),
-          }
+    },
+    facts: {
+      ...(isShipEvent
+        ? { fulfillmentStatus: nextStatus === "DELIVERED" ? ("DELIVERED" as const) : ("SHIPPED" as const) }
         : nextStatus === "FAILED"
-          ? { fulfillmentStatus: "MANUAL_REQUIRED" }
+          ? { fulfillmentStatus: "MANUAL_REQUIRED" as const }
           : {}),
       ...(nextTracking
-        ? {
-            trackingNumber: order.trackingNumber ?? nextTracking,
-            trackingCarrier: nextCarrier ?? undefined,
-          }
+        ? { trackingNumber: order.trackingNumber ?? nextTracking, ...(nextCarrier ? { trackingCarrier: nextCarrier } : {}) }
         : {}),
       ...(nextTracking && !order.trackingLockedAt ? trackingLockWriteFields("partner") : {}),
-      ...(shippedNow ? { autodsShippedEmailSentAt: new Date() } : {}),
     },
+    firstShipmentData: wantsShippedEmail ? { autodsShippedEmailSentAt: new Date() } : undefined,
+    tracking: { trackingNumber: nextTracking, trackingCarrier: nextCarrier },
   })
+
+  if (outcome.kind === "refused") {
+    console.warn("[autods]", { orderId: order.id, autodsOrderId, autodsStatus: nextStatus, result: "shipment_refused", reason: outcome.reason })
+    if (isShipEvent) {
+      void opsWebhookAlert(
+        `[autods] ${nextStatus} for order ${order.id} (${outcome.reason}): goods may have left — recall or recover`,
+      )
+    }
+    await logAutoDsFulfillmentEvent({
+      orderId: order.id,
+      event: `${args.event}:refused`,
+      response: { reason: outcome.reason, payload: args.response ?? args.payload },
+      source: args.source,
+    })
+    return { ok: true, orderId: order.id, skipped: outcome.reason, updated: false, emailSent: false }
+  }
+
+  const shippedNow = wantsShippedEmail && outcome.first
 
   if (shippedNow && nextTracking) {
     void registerPartnerTrackingForCarrierDelivery({
