@@ -83,3 +83,10 @@ jobs:
         env:
           RUN_DB_TESTS: "1"
         run: npx vitest run --no-file-parallelism lib/__tests__/lightning-a3-db.test.ts lib/__tests__/money-e2e-db.test.ts
+
+      # State machine step 3: guarded shipment writes with TWO overlapping connections (refund / dispute / cancel vs
+      # shipment, duplicate webhooks through the real route, first-shipment claim, killed session, rollback, replay).
+      - name: Order shipment races (real database, two connections)
+        env:
+          RUN_DB_TESTS: "1"
+        run: npx vitest run --no-file-parallelism lib/__tests__/order-shipment-race-db.test.ts
