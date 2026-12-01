@@ -30,6 +30,18 @@ describe("cleanListingTitle — real supplier titles", () => {
     expect(cleanListingTitle("BLUETOOTH WIRELESS HEADPHONES NOISE CANCELLING WH-1000XM5")).toBe("Bluetooth wireless headphones noise cancelling WH-1000XM5")
   })
 
+  it("lowers short FUNCTION words when un-shouting, keeps real acronyms and model codes", () => {
+    expect(cleanListingTitle("LAMPE DE BUREAU EN LAITON AVEC PORT USB-C ET LED", { light: true })).toBe(
+      "Lampe de bureau en laiton avec PORT USB-C et LED"
+    )
+    expect(cleanListingTitle("CASQUE SANS FIL POUR LA COURSE XL 4K", { light: true })).toBe(
+      "Casque sans FIL pour la course XL 4K"
+    )
+    expect(cleanListingTitle("KABELLOSE KOPFHÖRER MIT LADEETUI UND USB", { light: true })).toBe(
+      "Kabellose kopfhörer mit ladeetui und USB"
+    )
+  })
+
   it("leaves a good short title untouched and never returns an empty string", () => {
     expect(cleanListingTitle("Casque Sony WH-1000XM5")).toBe("Casque Sony WH-1000XM5")
     expect(cleanListingTitle("✔✔✔")).not.toBe("")

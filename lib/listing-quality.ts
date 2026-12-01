@@ -30,12 +30,31 @@ function isShoutingCase(s: string): boolean {
   return upper / letters.length > 0.6
 }
 
+/**
+ * Short function words of the 8 catalogue languages: never acronyms, so they are lowered like any word
+ * ("LAMPE DE BUREAU EN LAITON" used to become "Lampe DE bureau EN laiton").
+ */
+const SHORT_FUNCTION_WORDS = new Set([
+  // fr
+  "de", "du", "des", "la", "le", "les", "un", "une", "en", "et", "ou", "à", "au", "aux", "sur", "par", "pour", "avec", "sans", "dans", "son", "sa", "ses",
+  // en
+  "the", "and", "or", "of", "in", "on", "a", "an", "to", "for", "with", "by", "from", "set", "pack", "new",
+  // de
+  "mit", "für", "und", "oder", "der", "die", "das", "ein", "eine", "aus", "von", "zum", "zur",
+  // es / it
+  "con", "per", "y", "o", "el", "los", "las", "del", "para", "sin", "il", "lo", "gli", "di", "da", "e",
+  // nl / pl
+  "en", "van", "met", "voor", "het", "een", "z", "w", "i", "na", "do", "dla", "bez",
+])
+
 /** ALL CAPS → sentence case, keeping short acronyms / model codes (≤4 letters or containing digits) as written. */
 function unshout(s: string): string {
   return s
     .split(" ")
     .map((w, i) => {
-      if (/\d/.test(w) || w.replace(/[^\p{L}]/gu, "").length <= 4) return w
+      const letters = w.replace(/[^\p{L}]/gu, "")
+      const isFunctionWord = SHORT_FUNCTION_WORDS.has(letters.toLowerCase())
+      if (/\d/.test(w) || (letters.length <= 4 && !isFunctionWord)) return w
       const lower = w.toLowerCase()
       return i === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower
     })
