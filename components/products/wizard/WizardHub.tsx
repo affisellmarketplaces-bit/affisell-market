@@ -12,7 +12,7 @@ import { SmartMarginAiPanel } from "@/components/supplier/smart-margin-ai-panel"
 import { ListingComplianceSection } from "@/components/supplier/listing-compliance/listing-compliance-section"
 import type { ReadinessIssue } from "@/lib/listing-compliance/evaluate"
 import { CANONICAL_LABELS, LISTING_COMPLIANCE_KEYS } from "@/lib/listing-compliance/keys"
-import { ProductLivePreview } from "@/components/supplier/product-live-preview"
+import { SupplierLivingCardPreview } from "@/components/supplier/supplier-living-card-preview"
 import type { BrowsePayload } from "@/components/supplier/supplier-category-picker"
 import { SupplierAddProductForm } from "@/components/supplier/supplier-add-product-form"
 import {
@@ -45,6 +45,7 @@ import {
   type SupplierSimpleColorRow,
 } from "@/lib/supplier-add-product-draft-cache"
 import { DELIVERY_WORLDWIDE } from "@/lib/supplier-delivery-countries"
+import type { SupplierCardPreviewInput } from "@/lib/supplier-card-preview"
 import { buildUrlImportFormPatch, type UrlImportFormPatch } from "@/lib/url-import-apply"
 import { publishBlockedUploadMessage } from "@/lib/upload/zero-wait-uploader"
 import { cn } from "@/lib/utils"
@@ -184,6 +185,7 @@ type ExpressTabProps = {
   openFullWizardPrefilled: () => void
   publish: () => void
   previewData: { name: string; description: string; price: number; imageUrl: string | null }
+  cardPreviewInput: SupplierCardPreviewInput
   /** Product-identity + product-safety values keyed by attribute key (same record shape as the classic form). */
   compliance: Record<string, string>
   onComplianceChange: (key: string, value: string) => void
@@ -227,7 +229,7 @@ function WizardExpressTab(props: ExpressTabProps) {
     expressImportPatch,
     openFullWizardPrefilled,
     publish,
-    previewData,
+    cardPreviewInput,
     compliance,
     onComplianceChange,
     complianceIssues,
@@ -430,8 +432,9 @@ function WizardExpressTab(props: ExpressTabProps) {
         </div>
       </div>
 
-      <ProductLivePreview data={previewData} variant="sidebar" />
-      <ProductLivePreview data={previewData} variant="drawer" />
+      {/* The real buyer card (living preview included) + what the catalog will do with each element. */}
+      <SupplierLivingCardPreview input={cardPreviewInput} variant="sidebar" />
+      <SupplierLivingCardPreview input={cardPreviewInput} variant="drawer" />
     </div>
   )
 }
@@ -573,6 +576,17 @@ export function WizardHub({ ownerUserId, initialMode = "pro" }: Props) {
       imageUrl: images[0] ?? null,
     }),
     [name, previewDescription, price, images]
+  )
+
+  const cardPreviewInput = useMemo<SupplierCardPreviewInput>(
+    () => ({
+      name,
+      price,
+      compareAt: expressImportPatch?.compareAt ?? null,
+      images,
+      skuVideoUrls: skuVariants?.hasVariants ? skuVariants.variants.map((v) => v.videoUrl ?? null) : [],
+    }),
+    [name, price, expressImportPatch?.compareAt, images, skuVariants]
   )
 
   const completeStep = useCallback(
@@ -980,6 +994,7 @@ export function WizardHub({ ownerUserId, initialMode = "pro" }: Props) {
               onComplianceChange={onComplianceChange}
               complianceIssues={complianceIssues}
               previewData={previewData}
+              cardPreviewInput={cardPreviewInput}
             />
           )}
         </div>

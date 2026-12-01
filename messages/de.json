@@ -2169,6 +2169,30 @@
       "footnote": "Netto, ohne MwSt. Katalogkanal; der Aufschlag des Wiederverkäufers kommt obendrauf und betrifft Sie nicht.",
       "enterPrice": "Geben Sie einen Preis ein, um Ihren Erlös zu sehen."
     },
+    "cardPreview": {
+      "title": "Vorschau Ihrer Karte",
+      "subtitle": "So sehen Käufer Ihre Karte im Katalog. Fahren Sie mit der Maus über die Karte, um die Live-Vorschau zu testen.",
+      "statusReady": "Karte bereit",
+      "statusIncomplete": "Karte unvollständig",
+      "improveCount": "{count, plural, one {# mögliche Verbesserung} other {# mögliche Verbesserungen}}",
+      "titlePlaceholder": "Produkttitel",
+      "note": "Nur Vorschau: Hier wird nichts gespeichert oder geändert.",
+      "checks": {
+        "no_photo": "Kein Foto: Die Karte zeigt ein Platzhalterbild. Fügen Sie mindestens ein echtes Produktfoto hinzu.",
+        "price_missing": "Preis fehlt: Die Karte kann keinen Preis anzeigen.",
+        "title_missing": "Titel fehlt.",
+        "photos_not_ready": "{count, plural, one {# Foto ist} other {# Fotos sind}} für die Live-Vorschau noch nicht nutzbar (Upload läuft oder keine sichere Adresse).",
+        "single_photo": "Nur ein Foto: Die Karte bleibt statisch. Fügen Sie 1 bis 3 weitere echte Fotos hinzu (anderer Winkel, Detail, Produkt im Einsatz), damit sie lebendig wird, wenn ein Käufer verweilt.",
+        "glimpse_ready": "{count, plural, one {# weiteres Foto wird} other {# weitere Fotos werden}} gezeigt, wenn ein Käufer auf der Karte verweilt.",
+        "video_page_link": "Der {host}-Link führt zu einer Seite, nicht zu einer Videodatei: Die Karte kann ihn nicht abspielen. Laden Sie die Videodatei hoch (MP4 oder WebM).",
+        "video_not_playable": "{count, plural, one {# Video kann} other {# Videos können}} in der Karte nicht abgespielt werden: Eine https-Adresse zu einer MP4-, WebM- oder MOV-Datei ist erforderlich.",
+        "video_ready": "Ihr Video wird als stumme Vorschau auf der Karte gezeigt, mit dem Hinweis „Video“.",
+        "title_cleaned": "Käufer sehen diesen automatisch bereinigten Titel: „{shown}“",
+        "title_long": "Titel mit {length} Zeichen: Er wird nach 2 Zeilen abgeschnitten. Stellen Sie die wichtigsten Wörter an den Anfang.",
+        "compare_at_ignored": "Der Streichpreis wird nicht angezeigt: Er muss höher als der Verkaufspreis sein.",
+        "discount_shown": "Angezeigter Rabatt: −{percent} %."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "Käufer zahlen zusätzlich zu diesem Preis keine Versandkosten – rechnen Sie Ihre Lieferkosten in den Preis ein.",
       "title": "Der Versand ist in Ihrem Preis enthalten",

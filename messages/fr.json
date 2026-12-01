@@ -2169,6 +2169,30 @@
       "footnote": "HT. Canal catalogue ; la marge propre du revendeur s'ajoute par-dessus et ne vous concerne pas.",
       "enterPrice": "Indiquez un prix pour voir ce que vous recevez."
     },
+    "cardPreview": {
+      "title": "Aperçu de votre carte",
+      "subtitle": "Ce que verront les acheteurs dans le catalogue. Survolez la carte pour tester l'aperçu vivant.",
+      "statusReady": "Carte prête",
+      "statusIncomplete": "Carte incomplète",
+      "improveCount": "{count, plural, one {# amélioration possible} other {# améliorations possibles}}",
+      "titlePlaceholder": "Titre du produit",
+      "note": "Aperçu seulement : rien n'est enregistré ni modifié ici.",
+      "checks": {
+        "no_photo": "Aucune photo : la carte affichera une image générique. Ajoutez au moins une photo réelle du produit.",
+        "price_missing": "Prix manquant : la carte ne peut pas afficher de prix.",
+        "title_missing": "Titre manquant.",
+        "photos_not_ready": "{count, plural, one {# photo n'est pas encore utilisable} other {# photos ne sont pas encore utilisables}} par l'aperçu vivant (envoi en cours ou adresse non sécurisée).",
+        "single_photo": "Une seule photo : la carte restera fixe. Ajoutez 1 à 3 autres photos réelles (autre angle, détail, produit en situation) pour qu'elle s'anime quand un acheteur s'y arrête.",
+        "glimpse_ready": "{count, plural, one {# autre photo défilera} other {# autres photos défileront}} quand un acheteur s'arrêtera sur la carte.",
+        "video_page_link": "Le lien {host} mène à une page, pas à un fichier vidéo : la carte ne peut pas le lire. Importez le fichier vidéo (MP4 ou WebM).",
+        "video_not_playable": "{count, plural, one {# vidéo ne peut pas être lue} other {# vidéos ne peuvent pas être lues}} dans la carte : il faut une adresse https vers un fichier MP4, WebM ou MOV.",
+        "video_ready": "Votre vidéo s'affichera en aperçu muet sur la carte, avec la mention « Vidéo ».",
+        "title_cleaned": "Les acheteurs verront ce titre, nettoyé automatiquement : « {shown} »",
+        "title_long": "Titre de {length} caractères : il sera coupé sur 2 lignes. Placez les mots essentiels au début.",
+        "compare_at_ignored": "Le prix barré n'apparaîtra pas : il doit être supérieur au prix de vente.",
+        "discount_shown": "Réduction affichée : −{percent} %."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "L'acheteur ne paie aucun frais de port en plus de ce prix : intégrez-y votre coût de livraison.",
       "title": "Le port est inclus dans votre prix",

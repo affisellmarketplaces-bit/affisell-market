@@ -2169,6 +2169,30 @@
       "footnote": "不含增值税。目录渠道；分销商自己的加价另计，与您无关。",
       "enterPrice": "输入价格即可查看您将收到的金额。"
     },
+    "cardPreview": {
+      "title": "您的商品卡片预览",
+      "subtitle": "买家在目录中看到的效果。将鼠标悬停在卡片上即可试用动态预览。",
+      "statusReady": "卡片已就绪",
+      "statusIncomplete": "卡片不完整",
+      "improveCount": "{count, plural, other {# 项可改进}}",
+      "titlePlaceholder": "商品标题",
+      "note": "仅为预览：此处不会保存或修改任何内容。",
+      "checks": {
+        "no_photo": "没有照片：卡片将显示通用图片。请至少添加一张真实的商品照片。",
+        "price_missing": "缺少价格：卡片无法显示价格。",
+        "title_missing": "缺少标题。",
+        "photos_not_ready": "{count, plural, other {# 张照片}}暂时无法用于动态预览（仍在上传或地址不安全）。",
+        "single_photo": "只有一张照片：卡片将保持静态。请再添加 1 到 3 张真实照片（其他角度、细节、使用场景），买家停留时卡片才会动起来。",
+        "glimpse_ready": "买家在卡片上停留时，将轮播另外 {count, plural, other {# 张照片}}。",
+        "video_page_link": "{host} 链接指向的是网页，而不是视频文件：卡片无法播放。请上传视频文件（MP4 或 WebM）。",
+        "video_not_playable": "{count, plural, other {# 个视频}}无法在卡片中播放：需要指向 MP4、WebM 或 MOV 文件的 https 地址。",
+        "video_ready": "您的视频将以静音预览的形式显示在卡片上，并标注“视频”。",
+        "title_cleaned": "买家将看到自动整理后的标题：“{shown}”",
+        "title_long": "标题共 {length} 个字符：将在 2 行后被截断。请把关键词放在前面。",
+        "compare_at_ignored": "划线价不会显示：它必须高于售价。",
+        "discount_shown": "显示折扣：−{percent}%。"
+      }
+    },
     "shippingIncluded": {
       "priceHint": "买家不会在此价格之外另付运费——请把您的配送成本计入价格。",
       "title": "运费已包含在您的价格中",

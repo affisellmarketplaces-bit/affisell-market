@@ -2169,6 +2169,30 @@
       "footnote": "Excl. btw. Cataloguskanaal; de eigen marge van de wederverkoper komt erbovenop en raakt jou niet.",
       "enterPrice": "Vul een prijs in om te zien wat je ontvangt."
     },
+    "cardPreview": {
+      "title": "Voorbeeld van je kaart",
+      "subtitle": "Wat kopers in de catalogus zien. Beweeg over de kaart om de levende preview te testen.",
+      "statusReady": "Kaart klaar",
+      "statusIncomplete": "Kaart onvolledig",
+      "improveCount": "{count, plural, one {# mogelijke verbetering} other {# mogelijke verbeteringen}}",
+      "titlePlaceholder": "Producttitel",
+      "note": "Alleen een voorbeeld: hier wordt niets opgeslagen of gewijzigd.",
+      "checks": {
+        "no_photo": "Geen foto: de kaart toont een algemene afbeelding. Voeg minstens één echte productfoto toe.",
+        "price_missing": "Prijs ontbreekt: de kaart kan geen prijs tonen.",
+        "title_missing": "Titel ontbreekt.",
+        "photos_not_ready": "{count, plural, one {# foto is} other {# foto's zijn}} nog niet bruikbaar voor de levende preview (upload bezig of geen veilig adres).",
+        "single_photo": "Slechts één foto: de kaart blijft stil. Voeg 1 tot 3 extra echte foto's toe (andere hoek, detail, product in gebruik) zodat ze tot leven komt wanneer een koper stopt.",
+        "glimpse_ready": "{count, plural, one {# extra foto wordt} other {# extra foto's worden}} getoond wanneer een koper op de kaart stopt.",
+        "video_page_link": "De {host}-link verwijst naar een pagina, niet naar een videobestand: de kaart kan hem niet afspelen. Upload het videobestand (MP4 of WebM).",
+        "video_not_playable": "{count, plural, one {# video kan} other {# video's kunnen}} niet in de kaart worden afgespeeld: een https-adres naar een MP4-, WebM- of MOV-bestand is nodig.",
+        "video_ready": "Je video wordt als stille preview op de kaart getoond, met de vermelding “Video”.",
+        "title_cleaned": "Kopers zien deze automatisch opgeschoonde titel: “{shown}”",
+        "title_long": "Titel van {length} tekens: hij wordt na 2 regels afgekapt. Zet de belangrijkste woorden vooraan.",
+        "compare_at_ignored": "De doorgestreepte prijs wordt niet getoond: hij moet hoger zijn dan de verkoopprijs.",
+        "discount_shown": "Getoonde korting: −{percent}%."
+      }
+    },
     "shippingIncluded": {
       "priceHint": "De koper betaalt geen verzendkosten bovenop deze prijs: reken uw leverkosten erin mee.",
       "title": "Verzending is inbegrepen in uw prijs",
