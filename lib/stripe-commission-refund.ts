@@ -82,6 +82,10 @@ export async function handleStripeChargeRefundedWithCommission(
     let refundedSum = 0
     let lastStripeRefundId: string | null = null
 
+    // Pass 1: this order's refunds, and what is ALREADY recorded. Stripe lists a charge's refunds newest first, so a
+    // delivery that carries several new refunds (webhook lag) used to process the newest first and judge every one of
+    // them "full" from the charge's total — an earlier partial refund then reversed everything under its own key.
+    const attributed: Stripe.Refund[] = []
     for (const refund of fullCharge.refunds?.data ?? []) {
       const attribution = attributeRefundToOrder({
         chargeOrderCount: orderIds.length,
@@ -119,14 +123,29 @@ export async function handleStripeChargeRefundedWithCommission(
         })
         continue
       }
+      attributed.push(refund)
+    }
+    // Pass 2: the new ones in the order they happened (`created`, then id for a stable tie-break).
+    attributed.sort((a, b) => (a.created ?? 0) - (b.created ?? 0) || a.id.localeCompare(b.id))
+    const newest = attributed.length > 0 ? attributed[attributed.length - 1]!.id : null
 
+    for (const refund of attributed) {
       const amountCents = refund.amount ?? 0
-      const isFullRefund = isOrderFullyRefunded({
-        chargeOrderCount: orderIds.length,
-        chargeAmountRefundedCents: fullCharge.amount_refunded,
-        orderRefundedSumCents: refundedSum + amountCents,
-        orderChargedTotalCents: totalCents,
-      })
+      // Cumulative in time order. The charge-level total (which also covers refunds beyond the listed page) is only a
+      // safety net for the NEWEST refund: it may never make an earlier one "full".
+      const isFullRefund =
+        isOrderFullyRefunded({
+          chargeOrderCount: Math.max(2, orderIds.length),
+          orderRefundedSumCents: refundedSum + amountCents,
+          orderChargedTotalCents: totalCents,
+        }) ||
+        (refund.id === newest &&
+          isOrderFullyRefunded({
+            chargeOrderCount: orderIds.length,
+            chargeAmountRefundedCents: fullCharge.amount_refunded,
+            orderRefundedSumCents: refundedSum + amountCents,
+            orderChargedTotalCents: totalCents,
+          }))
       lastStripeRefundId = refund.id
 
       await reverseConnectTransfersForRefund({

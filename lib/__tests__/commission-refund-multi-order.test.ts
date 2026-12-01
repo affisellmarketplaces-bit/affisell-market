@@ -205,3 +205,68 @@ describe("a refund that already failed / was canceled at Stripe is never recorde
   })
 })
 
+
+describe("single-order charge: several refunds processed in ONE delivery (webhook lag)", () => {
+  beforeEach(() => {
+    for (const k of Object.keys(orders)) delete orders[k]
+    orders.A = row("A", 10_000)
+    recordedRefunds.length = 0
+    orderUpdates.length = 0
+    reverse.mockClear()
+    clawbackFull.mockClear()
+    clawbackPartial.mockClear()
+  })
+
+  const single = (refunds: Array<{ id: string; amount: number; created: number }>, refunded: number) =>
+    ({
+      id: "ch_1",
+      amount: 10_000,
+      amount_refunded: refunded,
+      // Stripe lists a charge's refunds NEWEST first.
+      refunds: { data: refunds.map((r) => ({ ...r, reason: null, status: "succeeded", metadata: {} })) },
+    }) as never
+
+  const calls = () =>
+    (reverse.mock.calls as unknown as Array<[{ stripeRefundId: string; isFullRefund: boolean }]>).map(([a]) => [
+      a.stripeRefundId,
+      a.isFullRefund,
+    ])
+
+  it("an EARLIER partial refund is not treated as 'full' because a later one completed the charge", async () => {
+    await handleStripeChargeRefundedWithCommission(
+      single(
+        [
+          { id: "re_2", amount: 7000, created: 200 },
+          { id: "re_1", amount: 3000, created: 100 },
+        ],
+        10_000,
+      ),
+    )
+    // Chronological: re_1 takes its 30 % share, re_2 completes the refund and takes what is left.
+    expect(calls()).toEqual([
+      ["re_1", false],
+      ["re_2", true],
+    ])
+    expect(clawbackPartial).toHaveBeenCalledTimes(1)
+  })
+
+  it("a refund already recorded counts BEFORE the new one, whatever the listing order", async () => {
+    recordedRefunds.push({ orderId: "A", stripeRefundId: "re_0", amountCents: 2000 })
+    await handleStripeChargeRefundedWithCommission(
+      single(
+        [
+          { id: "re_1", amount: 3000, created: 200 },
+          { id: "re_0", amount: 2000, created: 100 },
+        ],
+        5000,
+      ),
+    )
+    expect(calls()).toEqual([["re_1", false]])
+  })
+
+  it("the charge total still completes the NEWEST refund when older ones are beyond the listed page", async () => {
+    // Stripe returned only the newest refund (7 000); the charge says 10 000 were refunded in all.
+    await handleStripeChargeRefundedWithCommission(single([{ id: "re_9", amount: 7000, created: 900 }], 10_000))
+    expect(calls()).toEqual([["re_9", true]])
+  })
+})
