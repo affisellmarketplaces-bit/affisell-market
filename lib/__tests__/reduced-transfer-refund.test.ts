@@ -160,6 +160,34 @@ describe("refund after a transfer an earlier refund had reduced", () => {
     expect(db.stripe.reversed).toBe(3500)
   })
 
+  it("the same transfer recorded twice in the ledger (legacy + Stripe row) counts ONCE — never a doubled ceiling", async () => {
+    db.ledger.push({ entryType: "PAYOUT", stripeTransferId: TR, amountCents: 3500, payoutRail: "connect" })
+    await refund("re_full", 7000, true)
+    expect(db.stripe.calls).toEqual([3500])
+    expect(await evaluateClawbackSafety(ORDER, { stripeRefundId: "re_full", requireFullRecovery: true })).toMatchObject({ allowed: true })
+  })
+
+  it("refund while the transfer is in flight (ledger row not written yet): refused once, then the retry recovers exactly what was paid", async () => {
+    db.ledger = [] // transfer created at Stripe, its PAYOUT row not committed yet
+    await refund("re_full", 7000, true)
+    expect(db.stripe.calls).toEqual([5000]) // falls back to the scheduled share → Stripe refuses, nothing moves
+    expect(db.stripe.reversed).toBe(0)
+    expect(db.reversals).toEqual([expect.objectContaining({ status: "FAILED" })])
+    expect(await evaluateClawbackSafety(ORDER, { stripeRefundId: "re_full", requireFullRecovery: true })).toMatchObject({ allowed: false })
+    db.ledger = [{ entryType: "PAYOUT", stripeTransferId: TR, amountCents: 3500, payoutRail: "connect" }] // committed
+    await refund("re_full", 7000, true) // retry-pending-clawback replays the same refund
+    expect(db.stripe.calls).toEqual([5000, 3500])
+    expect(db.reversals).toEqual([expect.objectContaining({ status: "SUCCESS", amountCents: 3500 })]) // FAILED upgraded, same key
+    expect(await evaluateClawbackSafety(ORDER, { stripeRefundId: "re_full", requireFullRecovery: true })).toMatchObject({ allowed: true })
+  })
+
+  it("out of order: a partial refund delivered AFTER the full one reverses nothing more", async () => {
+    await refund("re_full", 7000, true)
+    await refund("re_partial_late", 1000, false)
+    expect(db.stripe.calls).toEqual([3500])
+    expect(db.stripe.reversed).toBe(3500)
+  })
+
   it("legacy order without a ledger PAYOUT row: unchanged (scheduled share is the base)", async () => {
     db.ledger = []
     db.stripe.amount = 5000

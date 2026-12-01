@@ -157,6 +157,13 @@ describe("a clawback never exceeds what was really transferred (Vercel review on
     expect(realizedTransferCents("AFFILIATE", mockOrder())).toBeNull()
   })
 
+  it("a transfer recorded twice (legacy + Stripe row, same transfer id) counts once; distinct transfers add up", () => {
+    const twice = reducedOrder([payout("SUPPLIER", 3500), payout("SUPPLIER", 3500, { idempotencyKey: "payout:supplier:ord_1" })])
+    expect(realizedTransferCents("SUPPLIER", twice)).toBe(3500)
+    const two = reducedOrder([payout("SUPPLIER", 3500), payout("SUPPLIER", 500, { stripeTransferId: "tr_other", idempotencyKey: "k2" })])
+    expect(realizedTransferCents("SUPPLIER", two)).toBe(4000)
+  })
+
   it("FULL refund after the reduced transfer → claws back 35.00 (what was paid), not the scheduled 50.00", () => {
     const order = reducedOrder()
     expect(resolvedClawbackAmountCents("SUPPLIER", order)).toBe(5000) // the scheduled share — the old base

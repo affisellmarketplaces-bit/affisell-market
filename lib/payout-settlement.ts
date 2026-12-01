@@ -13,6 +13,7 @@ import {
 } from "@/lib/payout-settlement.shared"
 import { recordMerchantPayoutEntry } from "@/lib/payout-ledger"
 import { prisma } from "@/lib/prisma"
+import { realizedTransferCentsById } from "@/lib/transfer-reversal-amounts"
 
 type Tx = Prisma.TransactionClient
 
@@ -297,15 +298,12 @@ export function realizedTransferCents(
   role: "SUPPLIER" | "AFFILIATE",
   order: Pick<NonNullable<Awaited<ReturnType<typeof loadOrderClawbackContext>>>, "merchantPayoutLedger">
 ): number | null {
+  // Per distinct transfer (a transfer recorded twice counts once), then summed over the role's transfers.
+  const byTransfer = realizedTransferCentsById(order.merchantPayoutLedger.filter((e) => e.beneficiaryRole === role))
+  if (byTransfer.size === 0) return null
   let sum = 0
-  let found = false
-  for (const e of order.merchantPayoutLedger) {
-    if (e.beneficiaryRole !== role || e.entryType !== "PAYOUT" || !e.stripeTransferId) continue
-    if (e.payoutRail === "phantom_legacy") continue
-    found = true
-    sum += e.amountCents
-  }
-  return found ? sum : null
+  for (const cents of byTransfer.values()) sum += cents
+  return sum
 }
 
 /**

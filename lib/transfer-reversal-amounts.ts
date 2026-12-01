@@ -88,7 +88,9 @@ export function realizedTransferCentsById(
   for (const row of ledger) {
     const id = row.stripeTransferId?.trim()
     if (row.entryType !== "PAYOUT" || !id || row.payoutRail === "phantom_legacy") continue
-    out.set(id, (out.get(id) ?? 0) + Math.max(0, Math.round(row.amountCents)))
+    // One transfer carries one amount: if the ledger holds it twice (a legacy row and a Stripe row with the same
+    // transfer id), counting it twice would double the ceiling — keep the largest, never the sum.
+    out.set(id, Math.max(out.get(id) ?? 0, Math.max(0, Math.round(row.amountCents))))
   }
   return out
 }
