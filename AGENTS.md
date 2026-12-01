@@ -71,6 +71,14 @@
 - Paid-model public routes (`search/visual`, `dona/chat-*`, `agent`, `agent/support`, `agent/affiliate`, `agent/vision`, `merchandise/generate`) use the async limiter; with the default switch they behave exactly as before.
 - **Client IP** (`clientIpFromRequest`, `rateLimitClientKey`): same rule as the firewall (`trustedClientIp`) — behind Cloudflare the first `x-forwarded-for` entry is the Cloudflare edge, so CGU proofs recorded an edge address and every visitor of one PoP shared ONE anonymous try-on (lifetime quota per `ipHash`).
 
+## AI spend fuse — prototype, NOT wired (`lib/ai-spend-fuse.ts`)
+
+- **Problem**: per-visitor limits bound what ONE visitor costs, not the bill. A botnet of N addresses each staying under its limit costs N × limit — nothing caps the total.
+- **Fuse**: a global per-route budget per window in the shared store (atomic `SPEND_SCRIPT`: add only if it stays under the cap; garbage counters reset), cut by TRUST tier as it fills — anonymous at 60 %, signed-in at 85 %, trusted (supplier / admin / paying) at 100 %. Every decision is explained (`reason`, `tier`, `spentRatio`, `ceiling`, `retryAfterSec`) with no personal data. Store down = ALLOWED (second layer behind the per-visitor limits; its outage never takes AI features down).
+- **Switch `AI_SPEND_FUSE`** = `off` (**default**) · `shadow` (logs `shadow_would_refuse`, always allows) · `enforce`. Budgets/costs are owner estimates per route (`FuseRouteConfig`), not measured prices.
+- **Measured** (`lib/__tests__/ai-spend-fuse.test.ts`, deterministic 1-hour simulation, botnet of 3 000 addresses at exactly the per-visitor limit, 0.002 €/call, budget 20 €/h): per-visitor limits only → **3 003 €/h**; with the fuse → **13 €/h**, trusted and signed-in users **100 %** served, legitimate anonymous calls 16 % served during the attack (the known trade-off).
+- **Wiring** (not done): call `checkAiSpend({ route, tier: trustTierFromSession(session), config, store })` right after the per-visitor limit in each paid-model route; owner decides the budgets, then `shadow`, then `enforce`.
+
 ## Database cold start — post-deploy wake-up + last-good home cache
 
 - **Incident 2026-11-30 17:57**: ~36 s after a production deploy, the first request found Neon unreachable; the Prisma circuit breaker opened and 14 home loaders failed in 0.5 s. "Safe" loaders cached their `[]` inside `unstable_cache` (empty blocks for 60 s); throwing loaders were kept by Next's own stale-on-error **with no age limit** (old prices after a long outage).
