@@ -34,6 +34,28 @@ export type InitiateMarketplaceRefundResult = {
 
 const NOT_OUTSTANDING = new Set(["failed", "canceled"])
 
+/**
+ * Pure: what to refund for one order now. At most what is not refunded yet; full by default. The idempotency key is
+ * the order + the CUMULATIVE total this refund reaches: two concurrent calls that saw the same state send the same key
+ * and Stripe creates ONE refund (a second call with other parameters is refused by Stripe, never paid); a later,
+ * legitimate refund reaches a higher total and gets a new key. Null = nothing left to refund.
+ */
+export function planMarketplaceRefund(args: {
+  orderId: string
+  orderTotalCents: number
+  alreadyRefundedCents: number
+  wantedCents?: number | null
+}): { requestedCents: number; idempotencyKey: string } | null {
+  const total = Math.max(0, Math.round(args.orderTotalCents))
+  const already = Math.max(0, Math.round(args.alreadyRefundedCents))
+  const remaining = Math.max(0, total - already)
+  if (remaining === 0) return null
+  const wanted = args.wantedCents != null && args.wantedCents > 0 ? Math.min(Math.round(args.wantedCents), total) : total
+  const requestedCents = Math.min(wanted, remaining)
+  if (requestedCents < 1) return null
+  return { requestedCents, idempotencyKey: `mkt_refund:${args.orderId}:${already + requestedCents}` }
+}
+
 /** Sum of this order's refunds on the charge that did not fail / get cancelled (pending ones count: money is leaving). */
 export async function refundedForOrderOnCharge(
   stripe: { refunds: { list: (p: Stripe.RefundListParams) => AsyncIterable<Stripe.Refund> } },
@@ -101,18 +123,14 @@ export async function initiateMarketplaceOrderRefund(
     console.log("[stripe-refund]", { orderId, result: "error", reason: `refund_list_failed: ${msg}` })
     return { ok: false, error: "refund_list_failed" }
   }
-  const remainingCents = Math.max(0, orderTotalCents - alreadyRefundedCents)
-  if (remainingCents === 0) return { ok: false, skipped: "already_refunded" }
-
-  const wantedCents =
-    options?.amountCents != null && options.amountCents > 0
-      ? Math.min(Math.round(options.amountCents), orderTotalCents)
-      : orderTotalCents
-  const requestedCents = Math.min(wantedCents, remainingCents)
-  // Keyed on the CUMULATIVE refunded amount this call would reach: two concurrent calls that saw the same state send
-  // the same key and Stripe creates ONE refund (a second call with other parameters is refused by Stripe, never paid);
-  // a later, legitimate second refund reaches a higher total and gets a new key.
-  const idempotencyKey = `mkt_refund:${orderId}:${alreadyRefundedCents + requestedCents}`
+  const plan = planMarketplaceRefund({
+    orderId,
+    orderTotalCents,
+    alreadyRefundedCents,
+    wantedCents: options?.amountCents,
+  })
+  if (!plan) return { ok: false, skipped: "already_refunded" }
+  const { requestedCents, idempotencyKey } = plan
 
   try {
     const refund = await stripe.refunds.create(
