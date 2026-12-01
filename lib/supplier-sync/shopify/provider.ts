@@ -12,7 +12,11 @@ import {
   setSupplierLiveSyncFlag,
   upsertSyncedProduct,
 } from "@/lib/supplier-sync/sync-engine"
-import { recordSupplierWebhookEvent } from "@/lib/supplier-sync/webhook-idempotency"
+import {
+  recordSupplierWebhookEvent,
+  releaseSupplierWebhookEvent,
+  shopifyUpdatedAtMs,
+} from "@/lib/supplier-sync/webhook-idempotency"
 import type {
   FullSyncResult,
   SupplierIntegrationRow,
@@ -122,6 +126,20 @@ export class ShopifyProvider implements SupplierProvider {
       return { ok: true, topic: ctx.topic, action: "duplicate" }
     }
 
+    // The claim above is only KEPT if the work below completes. Before, a failure (Shopify API error, crash of the
+    // handler) left the event marked as received: Shopify's retry was answered "duplicate" and the update was lost.
+    let result: WebhookHandleResult
+    try {
+      result = await this.processWebhook(ctx)
+    } catch (e) {
+      await releaseSupplierWebhookEvent(ctx.webhookId)
+      throw e
+    }
+    if (!result.ok) await releaseSupplierWebhookEvent(ctx.webhookId)
+    return result
+  }
+
+  private async processWebhook(ctx: WebhookContext): Promise<WebhookHandleResult> {
     if (ctx.topic === "app/uninstalled") {
       await syncOrchestrator.decouple(ctx.integration.id, ctx.integration.userId)
       return { ok: true, topic: ctx.topic, action: "decoupled" }
@@ -131,6 +149,23 @@ export class ShopifyProvider implements SupplierProvider {
       const product = ctx.payload as Record<string, unknown>
       const mapped = this.mapProduct(product, ctx.shopDomain)
       if (!mapped) return { ok: true, topic: ctx.topic, action: "ignored" }
+      // Shopify does not guarantee delivery order: an older products/update (a retry, a slow delivery) must not
+      // overwrite a newer one. Compare the payload's `updated_at` with the one stored from the last applied payload.
+      const incomingAt = shopifyUpdatedAtMs(product.updated_at)
+      if (incomingAt !== null && mapped.externalId) {
+        const stored = await prisma.product.findFirst({
+          where: {
+            supplierId: ctx.integration.userId,
+            externalProvider: IntegrationProvider.SHOPIFY,
+            externalId: mapped.externalId, // same normalisation as the write (digits of the Shopify id)
+          },
+          select: { externalRaw: true },
+        })
+        const storedAt = shopifyUpdatedAtMs((stored?.externalRaw as Record<string, unknown> | null)?.updated_at)
+        if (storedAt !== null && incomingAt < storedAt) {
+          return { ok: true, topic: ctx.topic, action: "stale" }
+        }
+      }
       const out = await upsertSyncedProduct({
         supplierId: ctx.integration.userId,
         provider: IntegrationProvider.SHOPIFY,
