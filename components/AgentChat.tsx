@@ -15,6 +15,8 @@ import { AgentCommandBrief } from "@/components/agent/agent-command-brief"
 import type { AgentHistoryApiResponse } from "@/lib/agent-history"
 import type { AgentSearchToolResult } from "@/lib/agent-product-card-types"
 import { getOrCreateAgentSessionId } from "@/lib/agent-session"
+import { aiOutcomeMessageFr, interpretAiResponse, type AiOutcome } from "@/lib/ai/ai-response-outcome"
+import { dedupedVisionCall, visionCacheKey } from "@/lib/ai/vision-request.client"
 import { compressImageFileToDataUrl } from "@/lib/client-image-compress"
 import { safeRandomId } from "@/lib/safe-random-id"
 import type { UIMessage } from "ai"
@@ -58,28 +60,8 @@ type VisionResponse = AgentSearchToolResult & { keywords?: string; error?: strin
 /** Phone photos are compressed before upload (`compressImageFileToDataUrl`, ≤ 768 px), so the pick limit is generous. */
 const MAX_PICKED_IMAGE_BYTES = 20 * 1024 * 1024
 
-/**
- * Same photo analysed twice in one visit (retry, back-and-forth) → one paid vision call. Keyed by a SHA-256 of the
- * compressed image; tab memory only (no storage, nothing kept after the visit), at most 8 entries.
- */
-const visionResultCache = new Map<string, VisionResponse>()
-function rememberVisionResult(key: string, value: VisionResponse) {
-  visionResultCache.set(key, value)
-  while (visionResultCache.size > 8) {
-    const oldest = visionResultCache.keys().next().value
-    if (oldest === undefined) break
-    visionResultCache.delete(oldest)
-  }
-}
-async function visionCacheKey(dataUrl: string): Promise<string | null> {
-  try {
-    if (!dataUrl || typeof crypto === "undefined" || !crypto.subtle) return null
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(dataUrl))
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")
-  } catch {
-    return null
-  }
-}
+/** The agent gives up waiting after this: the route may run up to 60 s, a shopper should not. */
+const VISION_CLIENT_TIMEOUT_MS = 25_000
 
 export function AgentChat() {
   const searchParams = useSearchParams()
@@ -168,21 +150,35 @@ export function AgentChat() {
         // The compressed photo (≤ 768 px JPEG, `onPickImage`) — never the original file: a phone photo is 3–12 MB.
         const image = visionPreview ?? ""
         const key = await visionCacheKey(image)
-        let data = key ? visionResultCache.get(key) : undefined
-        if (!data) {
-          const res = await fetch("/api/agent/vision", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ image }),
-          })
-          const fresh = (await res.json()) as VisionResponse
-          if (!res.ok || !Array.isArray(fresh.products)) {
-            setVisionError(fresh.error ?? "Analyse visuelle indisponible.")
-            return
+        // Same photo twice in the visit (retry, double tap) → one paid call (`lib/ai/vision-request.client.ts`).
+        const result = await dedupedVisionCall<VisionResponse | AiOutcome>("agent-vision", key, async () => {
+          const ctrl = new AbortController()
+          const timer = setTimeout(() => ctrl.abort(), VISION_CLIENT_TIMEOUT_MS)
+          try {
+            const res = await fetch("/api/agent/vision", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ image }),
+              signal: ctrl.signal,
+            })
+            // A platform error (413, 504…) is not JSON: never let that become a crash or a raw code on screen.
+            const body = (await res.json().catch(() => null)) as VisionResponse | null
+            const outcome = interpretAiResponse(res.status, body, res.headers.get("retry-after"))
+            if (outcome.kind !== "ok" || !body || !Array.isArray(body.products)) {
+              return { ok: false, value: outcome.kind === "ok" ? ({ kind: "unavailable" } as AiOutcome) : outcome }
+            }
+            return { ok: true, value: body }
+          } catch {
+            return { ok: false, value: { kind: "unavailable" } as AiOutcome }
+          } finally {
+            clearTimeout(timer)
           }
-          data = fresh
-          if (key) rememberVisionResult(key, fresh)
+        })
+        if (!result.ok) {
+          setVisionError(aiOutcomeMessageFr(result.value as AiOutcome) ?? "Analyse visuelle indisponible.")
+          return
         }
+        const data = result.value as VisionResponse
         const output: string[] = []
         for (const p of data.products) {
           output.push(

@@ -131,7 +131,9 @@
     "photoSearch": {
       "label": "Nach Foto suchen",
       "invalidFile": "Bitte wählen Sie eine Bilddatei.",
-      "failed": "Dieses Foto konnte nicht analysiert werden — versuchen Sie es erneut oder suchen Sie per Text."
+      "failed": "Dieses Foto konnte nicht analysiert werden — versuchen Sie es erneut oder suchen Sie per Text.",
+      "rateLimited": "Viele Fotosuchen in kurzer Zeit — versuchen Sie es in {seconds} s erneut oder suchen Sie per Text.",
+      "paused": "Die Fotosuche pausiert für heute — die Textsuche findet dieselben Produkte."
     },
     "shipToLanguage": {
       "title": "Lieferland & Sprache",

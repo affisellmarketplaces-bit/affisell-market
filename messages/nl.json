@@ -131,7 +131,9 @@
     "photoSearch": {
       "label": "Zoeken met foto",
       "invalidFile": "Kies een afbeeldingsbestand.",
-      "failed": "Deze foto kon niet worden geanalyseerd — probeer opnieuw of zoek op tekst."
+      "failed": "Deze foto kon niet worden geanalyseerd — probeer opnieuw of zoek op tekst.",
+      "rateLimited": "Veel zoekopdrachten met foto in korte tijd — probeer het over {seconds} s opnieuw of zoek op tekst.",
+      "paused": "Zoeken met foto pauzeert voor vandaag — zoeken op tekst vindt dezelfde producten."
     },
     "shipToLanguage": {
       "title": "Verzenden naar & taal",

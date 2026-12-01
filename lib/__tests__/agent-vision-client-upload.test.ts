@@ -12,10 +12,18 @@ describe("agent photo search sends a compressed copy, once per photo (client sid
     expect(src).toMatch(/body: JSON\.stringify\(\{ image \}\)/)
   })
 
-  it("reuses the result for the same photo in the same visit (bounded, memory only)", () => {
-    expect(src).toMatch(/visionResultCache\.get\(key\)/)
-    expect(src).toMatch(/visionResultCache\.size > 8/)
+  it("goes through the shared per-photo dedupe, with a client timeout and a readable outcome", () => {
+    expect(src).toMatch(/dedupedVisionCall<[^>]+>\("agent-vision", key/)
+    expect(src).toMatch(/VISION_CLIENT_TIMEOUT_MS/)
+    expect(src).toMatch(/interpretAiResponse\(res\.status, body, res\.headers\.get\("retry-after"\)\)/)
+    expect(src).toMatch(/res\.json\(\)\.catch\(\(\) => null\)/)
     expect(src).not.toMatch(/localStorage|sessionStorage/)
+  })
+
+  it("the header camera search uses the same dedupe and quota messages", () => {
+    const cam = fs.readFileSync(path.join(process.cwd(), "components/marketplace/PhotoSearchButton.tsx"), "utf8")
+    expect(cam).toMatch(/dedupedVisionCall<[^>]+>\("search-by-photo", key/)
+    expect(cam).toMatch(/t\("rateLimited", \{ seconds: outcome\.retryAfterSec \}\)/)
   })
 
   it("the vision route still accepts the JSON payload the client now sends", () => {

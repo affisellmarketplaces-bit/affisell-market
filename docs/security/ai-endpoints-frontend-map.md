@@ -71,3 +71,37 @@ L'agent d'achat (`components/AgentChat.tsx`) :
 **Mesure** (Chrome, la vraie fonction de compression) : sur une photo de téléphone de 12 Mpx (4032 × 3024, 4 607 Ko), l'envoi passe à **115 Ko**, soit **−97,5 %**. La compression prend 119 ms. Avant, la route recevait le fichier brut et l'envoyait au modèle en base64, soit environ 6,1 Mo par analyse. Avec l'upload d'un réseau 4G lent (750 kbit/s), l'envoi seul passe d'environ 49 s à environ 1,2 s.
 
 Ces changements n'empêchent pas un abus : un script appelle la route directement. Ils réduisent le coût et le temps de chaque usage légitime. La protection contre l'abus reste du côté serveur (§3, points 1 à 3, domaine de B).
+
+## 5. Compatibilité avec #53 (session B), vérifiée le 01/12 sur `7e819676a`
+
+Vérification faite par lecture du diff de #53, sans refaire son audit.
+
+| Point | #53 (backend) | #54 (frontend) | Compatible ? |
+| --- | --- | --- | --- |
+| `/api/agent/vision` | Limite par visiteur : 10 requêtes par minute (`rateLimitResponse`, mémoire) ; réponse 429 `{ error: "rate_limit", retry_after_sec }` | Envoie `{ image }` en JSON (format déjà accepté) ; lit le 429 et affiche « réessayez dans N s » avec la recherche texte comme alternative | **Oui** |
+| Clé de la limite | `rateLimitClientKey` : vraie IP du visiteur derrière Cloudflare (`trustedClientIp`) | Aucune influence : le frontend n'envoie aucun en-tête d'IP | Oui |
+| `fill-specs`, `suggest-specs`, `inpaint` | Fournisseur ou admin connecté, plus limite par utilisateur | Non concernés : `fill-specs` n'est appelée que depuis le tableau de bord fournisseur (session présente) ; les deux autres n'ont pas d'appelant | Oui |
+| `/api/marketplace/search-by-photo` | Inchangée (Redis, 10 par minute) | Même lecture du 429, message dédié dans les 8 langues | Oui |
+
+**La compression ne contourne aucune protection.**
+- Les limites comptent des **requêtes**, pas des octets. Une photo compressée reste une requête.
+- La déduplication côté client **réduit** le nombre de requêtes ; elle ne contourne rien.
+- Un script qui appelle la route directement ignore de toute façon le frontend : c'est bien le serveur qui protège.
+
+**Bug latent corrigé au passage.** Vercel refuse tout corps de requête au-delà de 4,5 Mo (erreur 413 `FUNCTION_PAYLOAD_TOO_LARGE`). L'agent acceptait des fichiers jusqu'à 5 Mo envoyés bruts, donc une photo entre 4,5 et 5 Mo échouait. L'envoi compressé pèse désormais environ 115 Ko.
+
+**Expérience en cas d'erreur.** Aucun code brut n'est jamais affiché (avant : `rate_limit` pouvait apparaître tel quel). La photo reste en place pour réessayer, et chaque message propose la recherche texte.
+- Délai d'attente côté client : 25 s (la route peut aller jusqu'à 60 s).
+- Réponse non JSON (413, 504…) : message lisible, sans plantage.
+- Lecture centralisée dans `lib/ai/ai-response-outcome.ts`, testée.
+
+### Contrat proposé à B, que le frontend sait déjà lire
+1. **Budget journalier atteint** : réponse `503 { error: "ai_budget_exhausted" }`. L'interface affiche « la recherche par photo fait une pause pour aujourd'hui » et oriente vers la recherche texte. Aucun appel au modèle n'est fait.
+2. **Quota anonyme** sur 24 h, en plus de la limite par minute de #53. Proposition : 5 analyses par jour par visiteur anonyme, 30 pour un compte connecté (clé `user:<id>`). Le 429 porte alors `signInRaisesLimit: true`, et seulement dans ce cas l'interface invite à se connecter. Aujourd'hui, se connecter ne relève pas la limite de #53, qui est par IP pour tous : l'interface ne fait donc pas cette promesse.
+3. **Cache serveur par empreinte** SHA-256 de l'image reçue, valable 24 h, qui renvoie les mêmes mots-clés. Il complète la déduplication par visite faite côté client et couvre les captures d'écran identiques entre visiteurs.
+4. **Limite #53 en mémoire** (`rateLimitResponse`) : sur Vercel, chaque instance a son propre compteur. `rateLimitResponseAsync` (Redis), déjà utilisé par `search-by-photo`, rend la limite réelle quand plusieurs instances tournent.
+
+## 6. Ajouts côté frontend (#54, deuxième commit)
+- `lib/ai/vision-request.client.ts` : une photo n'est payée qu'une fois par visite. Les requêtes en cours sont partagées (double tap) et les derniers résultats réussis sont gardés en mémoire de l'onglet (8 au plus). Les échecs ne sont pas mémorisés.
+- `lib/ai/ai-response-outcome.ts` : une seule interprétation des réponses IA (succès, quota, budget, trop lourd, illisible, indisponible), avec des messages qui proposent toujours la recherche texte.
+- Branchés sur l'agent (`AgentChat`) et sur la caméra de la barre de recherche (`PhotoSearchButton`, messages en 8 langues).

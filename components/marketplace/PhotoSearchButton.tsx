@@ -5,6 +5,8 @@ import { useTranslations } from "next-intl"
 import { useId, useRef, useState } from "react"
 import { toast } from "sonner"
 
+import { interpretAiResponse } from "@/lib/ai/ai-response-outcome"
+import { dedupedVisionCall, visionCacheKey } from "@/lib/ai/vision-request.client"
 import { compressImageFileToDataUrl } from "@/lib/client-image-compress"
 import { cn } from "@/lib/utils"
 
@@ -36,17 +38,31 @@ export function PhotoSearchButton({ onQuery, className }: Props) {
     setBusy(true)
     try {
       const dataUrl = await compressImageFileToDataUrl(file)
-      const res = await fetch("/api/marketplace/search-by-photo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageDataUrl: dataUrl }),
+      // Same photo again in the visit (retry, double tap) → one paid call; a quota or a paused budget gets its own
+      // message with the text search as the way out, never a dead end.
+      const key = await visionCacheKey(dataUrl)
+      const result = await dedupedVisionCall<string | { message: string }>("search-by-photo", key, async () => {
+        const res = await fetch("/api/marketplace/search-by-photo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageDataUrl: dataUrl }),
+        })
+        const data = (await res.json().catch(() => ({}))) as { query?: string; error?: string }
+        const outcome = interpretAiResponse(res.status, data, res.headers.get("retry-after"))
+        if (outcome.kind === "ok" && data.query) return { ok: true, value: data.query }
+        const message =
+          outcome.kind === "rate_limited"
+            ? t("rateLimited", { seconds: outcome.retryAfterSec })
+            : outcome.kind === "budget_exhausted"
+              ? t("paused")
+              : t("failed")
+        return { ok: false, value: { message } }
       })
-      const data = (await res.json().catch(() => ({}))) as { query?: string; error?: string }
-      if (!res.ok || !data.query) {
-        toast.error(t("failed"))
+      if (!result.ok) {
+        toast.error((result.value as { message: string }).message)
         return
       }
-      onQuery(data.query)
+      onQuery(result.value as string)
     } catch {
       toast.error(t("failed"))
     } finally {
