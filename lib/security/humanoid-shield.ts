@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server"
+import { trustedClientIp } from "@/lib/security/trusted-client-ip"
 
 import {
   HUMAN_PASS_COOKIE,
@@ -226,18 +227,8 @@ export class HumanoidShield {
   }
 
   static extractIp(req: NextRequest): string {
-    const cfIp = req.headers.get("cf-connecting-ip")?.trim()
-    if (cfIp) return cfIp
-    const trueClient = req.headers.get("true-client-ip")?.trim()
-    if (trueClient) return trueClient
-    const forwarded = req.headers.get("x-forwarded-for")
-    if (forwarded) {
-      const first = forwarded.split(",")[0]?.trim()
-      if (first) return first
-    }
-    const realIp = req.headers.get("x-real-ip")?.trim()
-    if (realIp) return realIp
-    return "127.0.0.1"
+    // Never a client-chosen header on the direct Vercel origin: see lib/security/trusted-client-ip.ts.
+    return trustedClientIp(req.headers)
   }
 
   static hasValidHumanPass(req: NextRequest, ip: string): boolean {
