@@ -1,7 +1,7 @@
 "use client"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { allowsDwellPrefetch, INTENT_DWELL_BUDGET, INTENT_DWELL_MS, intentPrefetchProp, pickDwellTarget, touchIsTap } from "../lib/intent-prefetch"
+import { allowsDwellPrefetch, INTENT_DWELL_BUDGET, INTENT_DWELL_MS, intentPrefetchProp, pickDwellTarget, touchIsTap, INTENT_HOVER_MS } from "../lib/intent-prefetch"
 
 // Same tracker as components/navigation/intent-prefetch.tsx (copied: the app hook depends on next-intl).
 type Entry = { el: HTMLElement; upgrade: () => void }
@@ -22,11 +22,14 @@ function useIntent() {
   const mark = useCallback(() => setIntent(true), [])
   useEffect(() => { if (intent || !ref.current) return; return register(key, { el: ref.current, upgrade: mark }) }, [intent, key, mark])
   const ts = useRef<{ x: number; y: number } | null>(null)
+  const ht = useRef<any>(null)
   const legacy = process.env.NEXT_PUBLIC_TOUCHSTART_INTENT === "1"
   return { ref, prefetch: intentPrefetchProp(intent), handlers: legacy
     ? { onMouseEnter: mark, onFocus: mark, onTouchStart: mark, onPointerDown: mark }
     : {
-      onMouseEnter: mark, onFocus: mark,
+      onMouseEnter: () => { clearTimeout(ht.current); ht.current = setTimeout(mark, INTENT_HOVER_MS) },
+      onMouseLeave: () => { clearTimeout(ht.current); ht.current = null },
+      onFocus: mark,
       onPointerDown: (e: any) => { if (e.pointerType !== "touch") mark() },
       onTouchStart: (e: any) => { const t = e.touches[0]; ts.current = t ? { x: t.clientX, y: t.clientY } : null },
       onTouchMove: (e: any) => { const t = e.touches[0]; if (!t || !touchIsTap(ts.current, { x: t.clientX, y: t.clientY })) ts.current = null },

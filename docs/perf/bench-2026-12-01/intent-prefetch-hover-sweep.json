@@ -1,0 +1,54 @@
+{
+  "description": "Bureau 1280x800 : le pointeur traverse 3 rangées de cartes en zigzag puis s’arrête en bas (sur une carte), puis se pose 600 ms sur une carte. Fiches rendues côté serveur (prefetch complet).",
+  "avant_prefetch_complet": [
+    {
+      "atLoad": 8,
+      "fullRendersFromSweep": 0,
+      "fullRendersFromRest": 0
+    },
+    {
+      "atLoad": 8,
+      "fullRendersFromSweep": 0,
+      "fullRendersFromRest": 0
+    },
+    {
+      "atLoad": 8,
+      "fullRendersFromSweep": 0,
+      "fullRendersFromRest": 0
+    }
+  ],
+  "intention_sans_delai": [
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 5,
+      "fullRendersFromRest": 0
+    },
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 5,
+      "fullRendersFromRest": 0
+    },
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 5,
+      "fullRendersFromRest": 0
+    }
+  ],
+  "intention_avec_repos_120ms": [
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 3,
+      "fullRendersFromRest": 1
+    },
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 3,
+      "fullRendersFromRest": 1
+    },
+    {
+      "atLoad": 0,
+      "fullRendersFromSweep": 3,
+      "fullRendersFromRest": 1
+    }
+  ]
+}
