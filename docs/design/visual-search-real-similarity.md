@@ -58,7 +58,7 @@ Ce sont deux mesures différentes, sur les **mêmes 300 captures de produits pr�
   - La règle affirme seulement quand le score est d'au moins 0,85 **et** que le 1er résultat a au moins 0,065 d'avance sur le 2e.
   - Les 66 autres captures sont présentées en « Produits ressemblants », avec le bon produit en tête.
   - **0 fois sur 300, la règle affirme « Ce produit » avec un mauvais produit.**
-- **Fausses alertes sur les 300 captures de produits absents** : **0** « Ce produit » ; les 300 sont présentées en « ressemblants ».
+- **Fausses alertes sur les 300 captures de produits absents** : **0** « Ce produit » ; les 300 sont présentées en « ressemblants ». Le premier banc, avec un autre tirage, en comptait 1 sur 300 : l'ordre de grandeur honnête est **≤ 0,3 %**.
 
 ### Matrice de décision par type de capture
 
