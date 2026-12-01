@@ -267,6 +267,7 @@ describe.skipIf(!RUN_DB)("guarded shipment writes — real PostgreSQL, two conne
     const stale = await snap(id)
     let signal!: () => void
     const locked = new Promise<void>((r) => (signal = r))
+    let terminated = false
     const killed = other
       .$transaction(
         async (tx) => {
@@ -274,7 +275,8 @@ describe.skipIf(!RUN_DB)("guarded shipment writes — real PostgreSQL, two conne
           const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
           signal()
           await untilBlocked()
-          await prisma.$queryRaw`SELECT pg_terminate_backend(${pid})` // the crash, while A waits on the lock
+          const [{ ok }] = await prisma.$queryRaw<Array<{ ok: boolean }>>`SELECT pg_terminate_backend(${pid}) AS ok` // the crash, while A waits
+          terminated = ok
           await new Promise((r) => setTimeout(r, 2_000))
         },
         { timeout: 30_000 },
@@ -284,6 +286,7 @@ describe.skipIf(!RUN_DB)("guarded shipment writes — real PostgreSQL, two conne
         () => "crashed",
       )
     const [state, outcome] = await Promise.all([killed, locked.then(() => writeOrderShipment(prisma, shipInput(id, stale)))])
+    expect(terminated).toBe(true) // the session really was killed while A was blocked (untilBlocked passed first)
     expect(state).toBe("crashed")
     expect(outcome).toEqual({ kind: "shipped", first: true }) // the refund never committed
     expect((await read(id)).status).toBe("shipped")
