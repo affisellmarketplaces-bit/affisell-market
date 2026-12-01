@@ -1,0 +1,183 @@
+{
+  "description": "8 défilements au doigt (chaque geste commence SUR une carte), 4G lente, CPU x4, vrai build Next 16.2.6 ; fiches rendues côté serveur",
+  "avant_prefetch_complet": [
+    {
+      "atLoad": 8,
+      "afterTouchScroll": 18,
+      "dwell": 0,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 8,
+      "afterTouchScroll": 20,
+      "dwell": 0,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 8,
+      "afterTouchScroll": 18,
+      "dwell": 0,
+      "scrollY": 2773
+    }
+  ],
+  "intention_v1_touchstart": [
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 7,
+      "dwell": 1,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 7,
+      "dwell": 1,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 7,
+      "dwell": 1,
+      "scrollY": 2773
+    }
+  ],
+  "intention_v2_tap_seulement": [
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 1,
+      "dwell": 1,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 1,
+      "dwell": 1,
+      "scrollY": 2773
+    },
+    {
+      "atLoad": 0,
+      "afterTouchScroll": 1,
+      "dwell": 1,
+      "scrollY": 2773
+    }
+  ],
+  "taps_v2": {
+    "regarde_puis_touche_apres_intention": {
+      "rendus_serveur_pages_produit_au_chargement": 0,
+      "rendus_serveur_avant_le_tap": 2,
+      "rsc_KiB_avant_le_tap": 43,
+      "tap_vers_cadre_ms": 113,
+      "tap_vers_contenu_ms": 125,
+      "upgrades_par_regard": [
+        2,
+        2,
+        2
+      ],
+      "runs": [
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 2,
+            "rscKiB": 43
+          },
+          "tapToFrameMs": 159,
+          "tapToContentMs": 178,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 2
+        },
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 2,
+            "rscKiB": 43
+          },
+          "tapToFrameMs": 100,
+          "tapToContentMs": 121,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 2
+        },
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 2,
+            "rscKiB": 43
+          },
+          "tapToFrameMs": 113,
+          "tapToContentMs": 125,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 2
+        }
+      ]
+    },
+    "touche_aussitot_apres_intention": {
+      "rendus_serveur_pages_produit_au_chargement": 0,
+      "rendus_serveur_avant_le_tap": 1,
+      "rsc_KiB_avant_le_tap": 41,
+      "tap_vers_cadre_ms": 107,
+      "tap_vers_contenu_ms": 428,
+      "upgrades_par_regard": [
+        1,
+        1,
+        1
+      ],
+      "runs": [
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 1,
+            "rscKiB": 41
+          },
+          "tapToFrameMs": 113,
+          "tapToContentMs": 437,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 1
+        },
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 1,
+            "rscKiB": 41
+          },
+          "tapToFrameMs": 107,
+          "tapToContentMs": 428,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 1
+        },
+        {
+          "atLoad": {
+            "renders": 0,
+            "rscKiB": 13
+          },
+          "beforeTap": {
+            "renders": 1,
+            "rscKiB": 41
+          },
+          "tapToFrameMs": 90,
+          "tapToContentMs": 412,
+          "serverRendersTotal": 2,
+          "prefetchRenders": 0,
+          "dwellUpgrades": 1
+        }
+      ]
+    }
+  }
+}

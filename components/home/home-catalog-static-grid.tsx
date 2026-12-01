@@ -57,6 +57,7 @@ export async function HomeCatalogStaticGrid({ shell, limit = 20 }: Props) {
                     <CatalogCardImage
                       src={item.image}
                       fallbackSrc={item.fallbackImage}
+                      placeholderSrc={item.placeholderImage}
                       alt={item.title}
                       priority={index < 4}
                     />

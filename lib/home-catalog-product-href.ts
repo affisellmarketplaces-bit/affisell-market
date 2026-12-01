@@ -35,6 +35,7 @@ export function normalizeHomeCatalogProduct(raw: unknown): {
   priceLabel: string
   image: string
   fallbackImage: string | null
+  placeholderImage: string | null
   href: string
 } | null {
   if (!raw || typeof raw !== "object") return null
@@ -72,6 +73,11 @@ export function normalizeHomeCatalogProduct(raw: unknown): {
     typeof o.imageOriginal === "string" && isDisplayableListingImageUrl(o.imageOriginal) ? o.imageOriginal.trim() : null
   const fallbackImage = serializedOriginal || listingPrimaryImageUrl(customImages, productImages) || null
 
+  const placeholderImage =
+    serializedImage && typeof o.imagePlaceholder === "string" && isDisplayableListingImageUrl(o.imagePlaceholder)
+      ? o.imagePlaceholder.trim()
+      : null
+
   const priceLabel = new Intl.NumberFormat(undefined, {
     style: "currency",
     currency: "EUR",
@@ -85,6 +91,7 @@ export function normalizeHomeCatalogProduct(raw: unknown): {
     image,
     fallbackImage:
       fallbackImage && fallbackImage !== image ? fallbackImage : null,
+    placeholderImage,
     href: homeCatalogProductHref(o),
   }
 }

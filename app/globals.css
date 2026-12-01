@@ -4432,3 +4432,23 @@ button,
     transition: none;
   }
 }
+
+/* Blur-up (`components/product/card-photo-placeholder.tsx`): the same photo at 50 px, blurred under the card photo
+   until it has loaded, then hidden. Same box + object-contain as the photo, so nothing shifts. */
+.affisell-card-photo-placeholder {
+  filter: blur(10px);
+  transform: scale(1.04);
+  opacity: 1;
+  transition:
+    opacity 0.25s ease,
+    visibility 0s linear 0.25s;
+}
+.affisell-card-photo-placeholder[data-settled] {
+  opacity: 0;
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .affisell-card-photo-placeholder {
+    transition: none;
+  }
+}

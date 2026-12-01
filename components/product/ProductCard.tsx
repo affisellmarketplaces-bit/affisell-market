@@ -5,6 +5,8 @@ import { Heart, Sparkles } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { FastLink } from "@/components/navigation/fast-link"
+import { useIntentPrefetch } from "@/components/navigation/intent-prefetch"
+import { CardPhotoPlaceholder, markCardPhotoSettled } from "@/components/product/card-photo-placeholder"
 import {
   isDisplayableListingImageUrl,
   PRODUCT_CARD_IMAGE_FALLBACK,
@@ -329,6 +331,8 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
   const showMargin = mode === "affiliate"
   const isBuyer = mode === "customer"
   const LinkComp = mode === "customer" ? FastLink : Link
+  // Full product-page prefetch only on the shopper's intent (`lib/intent-prefetch.ts`); business previews: none.
+  const intent = useIntentPrefetch(mode === "customer")
 
   /** Next source for a card photo that failed: rendition → original → remote (proxy case) → placeholder. */
   const applyImageFallback = (img: HTMLImageElement) => {
@@ -360,7 +364,11 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
    */
   const recoverImageFailedBeforeHydration = (img: HTMLImageElement | null) => {
     if (img && img.complete && img.naturalWidth === 0 && img.currentSrc) applyImageFallback(img)
+    // Same for a photo that already LOADED before hydration: its blur-up placeholder must still be hidden.
+    else if (img && img.complete && img.naturalWidth > 0) markCardPhotoSettled(img)
   }
+  const placeholder =
+    mode === "customer" && typeof o.imagePlaceholder === "string" ? o.imagePlaceholder : null
 
   // Ghost guard: never leave an empty grid slot (no title → invisible article).
   if (!p.title.trim()) return null
@@ -368,7 +376,9 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
   return (
     <LinkComp
       href={href}
-      prefetch={mode === "customer" ? undefined : false}
+      ref={intent.ref}
+      prefetch={intent.prefetch}
+      {...intent.handlers}
       className={cn(
         "affisell-product-card-surface group flex h-full w-full touch-manipulation flex-col rounded-[1.35rem] border outline-none ring-offset-2 backdrop-blur-sm transition-[transform,box-shadow,border-color] duration-200 active:scale-[0.99] sm:rounded-3xl",
         isBuyer ? "p-1 sm:p-1.5" : "p-1.5 sm:p-2",
@@ -395,6 +405,7 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
             </span>
           )}
         </div>
+        <CardPhotoPlaceholder src={placeholder} priority={imagePriority} />
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URLs + placeholder */}
         <img
           src={src}
@@ -412,6 +423,7 @@ export function ProductCard({ product, mode = "customer", href: hrefProp, imageP
           decoding="async"
           draggable={false}
           onError={(e) => applyImageFallback(e.currentTarget)}
+          onLoad={(e) => markCardPhotoSettled(e.currentTarget)}
           ref={recoverImageFailedBeforeHydration}
         />
       </div>

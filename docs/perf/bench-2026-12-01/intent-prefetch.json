@@ -1,0 +1,238 @@
+{
+  "regarde_puis_touche_avant_prefetch_complet": {
+    "rendus_serveur_pages_produit_au_chargement": 8,
+    "rendus_serveur_avant_le_tap": 24,
+    "rsc_KiB_avant_le_tap": 77,
+    "tap_vers_cadre_ms": 107,
+    "tap_vers_contenu_ms": 120,
+    "upgrades_par_regard": [
+      0,
+      0,
+      0
+    ],
+    "runs": [
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 183,
+        "tapToContentMs": 199,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      },
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 88,
+        "tapToContentMs": 108,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      },
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 107,
+        "tapToContentMs": 120,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      }
+    ]
+  },
+  "regarde_puis_touche_apres_intention": {
+    "rendus_serveur_pages_produit_au_chargement": 0,
+    "rendus_serveur_avant_le_tap": 2,
+    "rsc_KiB_avant_le_tap": 43,
+    "tap_vers_cadre_ms": 100,
+    "tap_vers_contenu_ms": 112,
+    "upgrades_par_regard": [
+      2,
+      2,
+      2
+    ],
+    "runs": [
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 2,
+          "rscKiB": 43
+        },
+        "tapToFrameMs": 100,
+        "tapToContentMs": 112,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 2
+      },
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 2,
+          "rscKiB": 43
+        },
+        "tapToFrameMs": 82,
+        "tapToContentMs": 97,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 2
+      },
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 2,
+          "rscKiB": 43
+        },
+        "tapToFrameMs": 153,
+        "tapToContentMs": 169,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 2
+      }
+    ]
+  },
+  "touche_aussitot_avant_prefetch_complet": {
+    "rendus_serveur_pages_produit_au_chargement": 8,
+    "rendus_serveur_avant_le_tap": 24,
+    "rsc_KiB_avant_le_tap": 77,
+    "tap_vers_cadre_ms": 105,
+    "tap_vers_contenu_ms": 123,
+    "upgrades_par_regard": [
+      0,
+      0,
+      0
+    ],
+    "runs": [
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 105,
+        "tapToContentMs": 123,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      },
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 98,
+        "tapToContentMs": 109,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      },
+      {
+        "atLoad": {
+          "renders": 8,
+          "rscKiB": 26
+        },
+        "beforeTap": {
+          "renders": 24,
+          "rscKiB": 77
+        },
+        "tapToFrameMs": 108,
+        "tapToContentMs": 125,
+        "serverRendersTotal": 24,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 0
+      }
+    ]
+  },
+  "touche_aussitot_apres_intention": {
+    "rendus_serveur_pages_produit_au_chargement": 0,
+    "rendus_serveur_avant_le_tap": 1,
+    "rsc_KiB_avant_le_tap": 41,
+    "tap_vers_cadre_ms": 113,
+    "tap_vers_contenu_ms": 436,
+    "upgrades_par_regard": [
+      1,
+      1,
+      1
+    ],
+    "runs": [
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 1,
+          "rscKiB": 41
+        },
+        "tapToFrameMs": 113,
+        "tapToContentMs": 436,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 1
+      },
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 1,
+          "rscKiB": 41
+        },
+        "tapToFrameMs": 108,
+        "tapToContentMs": 428,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 1
+      },
+      {
+        "atLoad": {
+          "renders": 0,
+          "rscKiB": 13
+        },
+        "beforeTap": {
+          "renders": 1,
+          "rscKiB": 41
+        },
+        "tapToFrameMs": 117,
+        "tapToContentMs": 441,
+        "serverRendersTotal": 2,
+        "prefetchRenders": 0,
+        "dwellUpgrades": 1
+      }
+    ]
+  }
+}

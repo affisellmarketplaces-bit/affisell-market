@@ -1,0 +1,9 @@
+import fs from "node:fs"
+import { headers } from "next/headers"
+export default async function P({ params }: { params: Promise<{ id: string }> }) {
+  const [{ id }, h] = await Promise.all([params, headers()])
+  fs.appendFileSync("/tmp/nextbench/renders.log", `${Date.now()} ${id} ${h.get("next-router-prefetch") ? "prefetch" : "nav"}\n`)
+  await new Promise((r) => setTimeout(r, 150)) // simulated database read
+  const para = "Description detaillee du produit, matieres, dimensions, entretien, garantie et conditions de retour. ".repeat(4)
+  return <article data-pdp={id}><h1>Produit {id}</h1>{Array.from({ length: 60 }, (_, k) => <p key={k}>{para}</p>)}</article>
+}

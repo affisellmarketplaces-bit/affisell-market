@@ -1,0 +1,27 @@
+import https from "node:https"
+import fs from "node:fs"
+import path from "node:path"
+const dir = "/home/claude/harness/real"
+https.createServer({ key: fs.readFileSync(dir + "/key.pem"), cert: fs.readFileSync(dir + "/cert.pem") }, (req, res) => {
+  let name = path.basename(new URL(req.url, "https://x").pathname)
+  // Source-CDN emulation (AliExpress convention): <file>_640x640q75.jpg_.webp → pre-encoded 640 px WebP q75.
+  const lq = /^(.*)_50x50q50\.jpg_\.webp$/.exec(name)
+  if (lq) name = lq[1] + ".r50.webp"
+  const m = /^(.*)_640x640q75\.jpg_\.webp$/.exec(name)
+  if (m) {
+    if (m[1] === "photo-4.jpg" && process.env.REFUSE_RENDITION_4 !== "0") { res.writeHead(404); return res.end() }
+    name = m[1] + ".r640.webp"
+  }
+  const f = path.join(dir, name)
+  if (!fs.existsSync(f)) { res.writeHead(404); return res.end() }
+  const size = fs.statSync(f).size
+  const type = f.endsWith(".mp4") ? "video/mp4" : f.endsWith(".webp") ? "image/webp" : "image/jpeg"
+  const range = req.headers.range
+  const cors = { "Access-Control-Allow-Origin": "*", "Accept-Ranges": "bytes", "Content-Type": type, "Cache-Control": "public, max-age=86400" }
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range)
+    const start = m[1] ? +m[1] : 0, end = m[2] ? +m[2] : size - 1
+    res.writeHead(206, { ...cors, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 })
+    fs.createReadStream(f, { start, end }).pipe(res)
+  } else { res.writeHead(200, { ...cors, "Content-Length": size }); fs.createReadStream(f).pipe(res) }
+}).listen(8443, "127.0.0.1", () => console.log("https on 8443"))

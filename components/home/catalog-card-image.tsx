@@ -1,5 +1,6 @@
 "use client"
 
+import { CardPhotoPlaceholder, markCardPhotoSettled } from "@/components/product/card-photo-placeholder"
 import { PRODUCT_CARD_IMAGE_FALLBACK } from "@/lib/affiliate-listing-display"
 
 type Props = {
@@ -11,6 +12,8 @@ type Props = {
   fallbackSrc?: string | null
   /** Buyer home grid uses square hero frame (matches ProductCard customer mode). */
   variant?: "buyer" | "legacy"
+  /** 50 px rendition of the same photo, shown blurred until the photo loads (`card-photo-placeholder.tsx`). */
+  placeholderSrc?: string | null
 }
 
 /** Grid card image with CDN-safe referrer + lightweight fallback on load error. */
@@ -20,6 +23,7 @@ export function CatalogCardImage({
   priority = false,
   fallbackSrc,
   variant = "buyer",
+  placeholderSrc,
 }: Props) {
   const isBuyer = variant === "buyer"
   const applyFallback = (img: HTMLImageElement) => {
@@ -33,7 +37,9 @@ export function CatalogCardImage({
     img.src = PRODUCT_CARD_IMAGE_FALLBACK
   }
   return (
-    // eslint-disable-next-line @next/next/no-img-element
+    <>
+    {isBuyer ? <CardPhotoPlaceholder src={placeholderSrc} priority={priority} /> : null}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
     <img
       src={src || PRODUCT_CARD_IMAGE_FALLBACK}
       alt={alt}
@@ -50,10 +56,13 @@ export function CatalogCardImage({
       sizes={isBuyer ? "(max-width: 768px) 50vw, 25vw" : undefined}
       draggable={false}
       onError={(e) => applyFallback(e.currentTarget)}
-      // A server-rendered image that failed before hydration lost its `error` event: recover it on mount.
+      onLoad={(e) => markCardPhotoSettled(e.currentTarget)}
+      // A server-rendered image that failed (or loaded) before hydration lost its event: recover it on mount.
       ref={(img) => {
         if (img && img.complete && img.naturalWidth === 0 && img.currentSrc) applyFallback(img)
+        else if (img && img.complete && img.naturalWidth > 0) markCardPhotoSettled(img)
       }}
     />
+    </>
   )
 }

@@ -1,0 +1,16 @@
+import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import zlib from "node:zlib"
+const root = "/home/claude/harness/public"
+const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".png": "image/png", ".webp": "image/webp", ".mp4": "video/mp4" }
+const cache = new Map()
+http.createServer((req, res) => {
+  const f = path.join(root, decodeURIComponent(new URL(req.url, "http://x").pathname))
+  if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end() }
+  const ext = path.extname(f); const type = types[ext] || "application/octet-stream"
+  if (/\.(html|css|js)$/.test(ext) && /gzip/.test(req.headers["accept-encoding"] || "")) {
+    const key = f + fs.statSync(f).mtimeMs
+    if (!cache.has(key)) cache.set(key, zlib.gzipSync(fs.readFileSync(f), { level: 9 }))
+    const body = cache.get(key)
+    res.writeHead(200, { "Content-Type": type, "Content-Encoding": "gzip", "Content-Length": body.length, "Cache-Control": "no-cache" }); return res.end(body)
+  }
+  res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" }); fs.createReadStream(f).pipe(res)
+}).listen(4174, "127.0.0.1", () => console.log("gzip static on 4174"))

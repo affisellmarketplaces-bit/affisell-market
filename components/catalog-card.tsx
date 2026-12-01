@@ -4,6 +4,8 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import type { ReactNode } from "react"
 
+import { useIntentPrefetch } from "@/components/navigation/intent-prefetch"
+
 type Props = {
   href: string
   children: ReactNode
@@ -11,9 +13,13 @@ type Props = {
   prefetch?: boolean
 }
 
-/** Catalog link with intent-based route warmup (hover / touch) + default Link prefetch. */
+/**
+ * Catalog link with intent-based route warmup (hover / touch). `prefetch` (default on) now means: the page frame while
+ * the card is visible, the FULL product page only once the shopper shows intent (`lib/intent-prefetch.ts`).
+ */
 export function CatalogCard({ href, children, className, prefetch = true }: Props) {
   const router = useRouter()
+  const intent = useIntentPrefetch(prefetch)
 
   const warmRoute = () => {
     try {
@@ -26,10 +32,22 @@ export function CatalogCard({ href, children, className, prefetch = true }: Prop
   return (
     <Link
       href={href}
-      prefetch={prefetch}
+      ref={intent.ref}
+      prefetch={intent.prefetch}
       className={className}
-      onMouseEnter={warmRoute}
-      onTouchStart={warmRoute}
+      onMouseEnter={() => {
+        intent.handlers.onMouseEnter?.()
+        warmRoute()
+      }}
+      onTouchStart={(e) => {
+        intent.handlers.onTouchStart?.(e)
+        warmRoute()
+      }}
+      onMouseLeave={intent.handlers.onMouseLeave}
+      onTouchMove={intent.handlers.onTouchMove}
+      onTouchEnd={intent.handlers.onTouchEnd}
+      onFocus={intent.handlers.onFocus}
+      onPointerDown={intent.handlers.onPointerDown}
     >
       {children}
     </Link>
