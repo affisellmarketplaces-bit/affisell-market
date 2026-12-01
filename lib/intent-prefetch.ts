@@ -10,9 +10,12 @@
  * Now (documented Next.js API only — `prefetch={null}` is the default "auto" mode):
  *   - in the viewport: `null` → Next prefetches the route down to its `loading.tsx` boundary (layouts + skeleton, no
  *     product data), so a tap still shows the page frame instantly;
- *   - on intent: `true` → the full page (data included) is prefetched. Intent = pointer over the card, keyboard focus,
- *     finger down (touchstart / pointerdown, ~100–300 ms before the click), or — on touch screens, where nothing
- *     hovers — a DWELL: the scroll has stopped for `INTENT_DWELL_MS` with one card clearly in the middle of the screen.
+ *   - on intent: `true` → the full page (data included) is prefetched. Intent = mouse over the card, keyboard focus,
+ *     a mouse/pen press, a finger lifted WITHOUT having moved (a tap or a press, not the start of a scroll), or — on
+ *     touch screens, where nothing hovers — a DWELL: the scroll has stopped for `INTENT_DWELL_MS` with one card
+ *     clearly in the middle of the screen.
+ *     A finger DOWN is not intent on a phone: every scroll starts with a touchstart on whatever card is under the
+ *     finger. Measured (bench, 8 finger flicks): counting touchstart upgraded 6 cards that were only scrolled past.
  *   - dwell is bounded (`INTENT_DWELL_BUDGET` per page) and off with Data Saver or a 2G/3G connection (the shopper's
  *     bandwidth goes to the photos first). Pointer / focus / touch intents are always honoured: the shopper is
  *     about to open that page.
@@ -24,6 +27,15 @@ export const INTENT_DWELL_BUDGET = 6
 export const INTENT_DWELL_MIN_VISIBLE = 0.6
 /** The card's centre must sit in the middle band of the viewport (fraction of its height). */
 export const INTENT_DWELL_CENTER_BAND = 0.5
+
+/** Max finger travel (px) for a touch to count as a tap/press rather than the start of a scroll. */
+export const INTENT_TAP_SLOP_PX = 10
+
+/** A touch that ended within `INTENT_TAP_SLOP_PX` of where it started is a tap/press (intent), otherwise a scroll. */
+export function touchIsTap(start: { x: number; y: number } | null, end: { x: number; y: number } | null): boolean {
+  if (!start || !end) return false
+  return Math.hypot(end.x - start.x, end.y - start.y) <= INTENT_TAP_SLOP_PX
+}
 
 export type ConnectionHints = {
   saveData?: boolean | null

@@ -68,8 +68,14 @@ Données : `bench-2026-12-01/blur-up.json` ; scripts : `bench-2026-12-01/harness
 - l'intention fait passer la carte à `true`, c'est-à-dire à la fiche complète. L'intention, c'est :
   - le survol,
   - le focus clavier,
-  - le doigt posé (`touchstart` ou `pointerdown`),
+  - un clic souris ou stylet,
+  - **un doigt relevé sans avoir glissé** (un toucher, pas le début d'un défilement),
   - **un regard** : sur mobile, le défilement s'arrête 1,2 s avec une carte au milieu de l'écran (au moins 60 % visible et centrée).
+- **Correction du 01/12 après mesure** : la première version comptait le doigt posé (`touchstart`). Sur téléphone, chaque défilement commence par un doigt posé sur la carte qui se trouve dessous. Mesuré avec 8 défilements au doigt :
+  - avant (`prefetch={true}`) : 18 à 20 fiches rendues côté serveur ;
+  - version 1 (doigt posé) : 7 ;
+  - **version 2 (toucher sans glisser) : 1**, qui est le regard final.
+  - Les temps de toucher sont inchangés : contenu en 125 ms après un regard, 428 ms pour un toucher immédiat. Données : `bench-2026-12-01/intent-prefetch-touch-scroll.json`.
 - Le regard est limité à 6 cartes par page. Il est coupé en Data Saver et sur une connexion 2G ou 3G.
 - `FastLink` respecte désormais un `null` explicite ; ses autres usages ne changent pas.
 

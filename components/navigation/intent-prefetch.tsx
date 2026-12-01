@@ -1,6 +1,16 @@
 "use client"
 
-import { useCallback, useEffect, useId, useRef, useState, type ComponentProps } from "react"
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type PointerEvent,
+  type TouchEvent,
+} from "react"
 
 import { FastLink } from "@/components/navigation/fast-link"
 import {
@@ -9,6 +19,7 @@ import {
   INTENT_DWELL_MS,
   intentPrefetchProp,
   pickDwellTarget,
+  touchIsTap,
   type ConnectionHints,
 } from "@/lib/intent-prefetch"
 
@@ -89,13 +100,50 @@ export function useIntentPrefetch(enabled = true) {
     return register(key, { el, upgrade: mark })
   }, [enabled, intent, key, mark])
 
+  // Touch: intent only when the finger lifts without having travelled (`touchIsTap`) — a touchstart alone is how every
+  // scroll begins. Mouse/pen presses count immediately.
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const handlers = useMemo<IntentHandlers>(
+    () =>
+      enabled
+        ? {
+            onMouseEnter: mark,
+            onFocus: mark,
+            onPointerDown: (e) => {
+              if (e.pointerType !== "touch") mark()
+            },
+            onTouchStart: (e) => {
+              const t = e.touches[0]
+              touchStart.current = t ? { x: t.clientX, y: t.clientY } : null
+            },
+            onTouchMove: (e) => {
+              const t = e.touches[0]
+              if (!t || !touchIsTap(touchStart.current, { x: t.clientX, y: t.clientY })) touchStart.current = null
+            },
+            onTouchEnd: (e) => {
+              const t = e.changedTouches[0]
+              if (t && touchIsTap(touchStart.current, { x: t.clientX, y: t.clientY })) mark()
+              touchStart.current = null
+            },
+          }
+        : {},
+    [enabled, mark]
+  )
+
   return {
     ref,
     prefetch: enabled ? intentPrefetchProp(intent) : (false as const),
-    handlers: enabled
-      ? { onMouseEnter: mark, onFocus: mark, onTouchStart: mark, onPointerDown: mark }
-      : ({} as Record<string, never>),
+    handlers,
   }
+}
+
+type IntentHandlers = {
+  onMouseEnter?: () => void
+  onFocus?: () => void
+  onPointerDown?: (e: PointerEvent<HTMLAnchorElement>) => void
+  onTouchStart?: (e: TouchEvent<HTMLAnchorElement>) => void
+  onTouchMove?: (e: TouchEvent<HTMLAnchorElement>) => void
+  onTouchEnd?: (e: TouchEvent<HTMLAnchorElement>) => void
 }
 
 type FastLinkProps = ComponentProps<typeof FastLink>
@@ -103,11 +151,13 @@ type FastLinkProps = ComponentProps<typeof FastLink>
 /** `FastLink` whose full-page prefetch waits for the shopper's intent (glass home shell, other product rails). */
 export function IntentFastLink(props: Omit<FastLinkProps, "prefetch" | "ref">) {
   const { ref, prefetch, handlers } = useIntentPrefetch(true)
-  const p = props as Record<string, unknown> & {
+  const p = props as {
     onMouseEnter?: (e: unknown) => void
     onFocus?: (e: unknown) => void
-    onTouchStart?: (e: unknown) => void
-    onPointerDown?: (e: unknown) => void
+    onPointerDown?: (e: PointerEvent<HTMLAnchorElement>) => void
+    onTouchStart?: (e: TouchEvent<HTMLAnchorElement>) => void
+    onTouchMove?: (e: TouchEvent<HTMLAnchorElement>) => void
+    onTouchEnd?: (e: TouchEvent<HTMLAnchorElement>) => void
   }
   return (
     <FastLink
@@ -122,13 +172,21 @@ export function IntentFastLink(props: Omit<FastLinkProps, "prefetch" | "ref">) {
         handlers.onFocus?.()
         p.onFocus?.(e)
       }}
-      onTouchStart={(e) => {
-        handlers.onTouchStart?.()
+      onPointerDown={(e: PointerEvent<HTMLAnchorElement>) => {
+        handlers.onPointerDown?.(e)
+        p.onPointerDown?.(e)
+      }}
+      onTouchStart={(e: TouchEvent<HTMLAnchorElement>) => {
+        handlers.onTouchStart?.(e)
         p.onTouchStart?.(e)
       }}
-      onPointerDown={(e) => {
-        handlers.onPointerDown?.()
-        p.onPointerDown?.(e)
+      onTouchMove={(e: TouchEvent<HTMLAnchorElement>) => {
+        handlers.onTouchMove?.(e)
+        p.onTouchMove?.(e)
+      }}
+      onTouchEnd={(e: TouchEvent<HTMLAnchorElement>) => {
+        handlers.onTouchEnd?.(e)
+        p.onTouchEnd?.(e)
       }}
     />
   )

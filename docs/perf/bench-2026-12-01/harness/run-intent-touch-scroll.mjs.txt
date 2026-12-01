@@ -1,0 +1,35 @@
+import { createRequire } from "node:module"
+import fs from "node:fs"
+const require = createRequire("/home/claude/affisell-market/package.json")
+const { chromium } = require("playwright")
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-proxy-server"] })
+const NET = { offline: false, latency: 150, downloadThroughput: (1638.4 * 1024) / 8, uploadThroughput: (750 * 1024) / 8 }
+const LOG = "/tmp/nextbench/renders.log"
+const renders = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean) : [])
+async function run(mode) {
+  fs.writeFileSync(LOG, "")
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  const page = await ctx.newPage(); const cdp = await ctx.newCDPSession(page)
+  await cdp.send("Network.enable"); await cdp.send("Network.emulateNetworkConditions", NET); await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+  await page.goto(`http://127.0.0.1:4300/?mode=${mode}`, { waitUntil: "load" })
+  await page.waitForTimeout(3000)
+  const atLoad = renders().length
+  // a shopper flicks through the grid with a finger (each gesture starts ON a card), without stopping long
+  for (let k = 0; k < 8; k++) {
+    const x = 100 + (k % 2) * 170
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: 560 }] })
+    for (let s = 1; s <= 8; s++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: 560 - s * 50 }] }); await page.waitForTimeout(16) }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    await page.waitForTimeout(500)
+  }
+  await page.waitForTimeout(4000)
+  const all = renders()
+  const dwell = await page.evaluate(() => window.__dwell || 0)
+  const scrollY = await page.evaluate(() => scrollY)
+  await ctx.close()
+  return { atLoad, afterTouchScroll: all.length, dwell, scrollY }
+}
+const out = {}
+for (const mode of (process.env.MODES||"full,intent").split(",")) { const runs = []; for (let i = 0; i < (+process.env.N||3); i++) runs.push(await run(mode)); out[mode] = runs; console.log(mode, JSON.stringify(runs)) }
+await browser.close()
+fs.writeFileSync(process.env.OUT || "/tmp/nextbench/touch-results.json", JSON.stringify(out, null, 2))

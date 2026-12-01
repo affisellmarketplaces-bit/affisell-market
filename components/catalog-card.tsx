@@ -39,10 +39,12 @@ export function CatalogCard({ href, children, className, prefetch = true }: Prop
         intent.handlers.onMouseEnter?.()
         warmRoute()
       }}
-      onTouchStart={() => {
-        intent.handlers.onTouchStart?.()
+      onTouchStart={(e) => {
+        intent.handlers.onTouchStart?.(e)
         warmRoute()
       }}
+      onTouchMove={intent.handlers.onTouchMove}
+      onTouchEnd={intent.handlers.onTouchEnd}
       onFocus={intent.handlers.onFocus}
       onPointerDown={intent.handlers.onPointerDown}
     >

@@ -7,8 +7,10 @@ import {
   allowsDwellPrefetch,
   INTENT_DWELL_BUDGET,
   INTENT_DWELL_MS,
+  INTENT_TAP_SLOP_PX,
   intentPrefetchProp,
   pickDwellTarget,
+  touchIsTap,
 } from "@/lib/intent-prefetch"
 
 describe("intent prefetch — product pages in full only on intent", () => {
@@ -49,6 +51,26 @@ describe("intent prefetch — product pages in full only on intent", () => {
       { key: "right", top: 300, bottom: 520 },
     ]
     expect(pickDwellTarget(row, 800)).toBe("left")
+  })
+})
+
+describe("touch: a tap is intent, the start of a scroll is not", () => {
+  it("a finger lifted where it went down (or within the slop) is a tap", () => {
+    expect(touchIsTap({ x: 100, y: 400 }, { x: 100, y: 400 })).toBe(true)
+    expect(touchIsTap({ x: 100, y: 400 }, { x: 106, y: 407 })).toBe(true)
+    expect(INTENT_TAP_SLOP_PX).toBeLessThanOrEqual(12)
+  })
+
+  it("a finger that travelled is a scroll; a missing start (touchmove cancelled it) is never a tap", () => {
+    expect(touchIsTap({ x: 100, y: 400 }, { x: 100, y: 360 })).toBe(false)
+    expect(touchIsTap(null, { x: 100, y: 400 })).toBe(false)
+  })
+
+  it("the hook never upgrades on touchstart (every scroll starts with one) nor on a touch pointerdown", () => {
+    const hook = fs.readFileSync(path.join(process.cwd(), "components/navigation/intent-prefetch.tsx"), "utf8")
+    expect(hook).not.toMatch(/onTouchStart: mark/)
+    expect(hook).toMatch(/if \(e\.pointerType !== "touch"\) mark\(\)/)
+    expect(hook).toMatch(/onTouchEnd: \(e\) => \{[\s\S]*touchIsTap\(touchStart\.current/)
   })
 })
 
