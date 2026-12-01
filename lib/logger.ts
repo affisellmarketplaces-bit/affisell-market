@@ -54,13 +54,8 @@ export async function flushLogs(): Promise<void> {
   }
 }
 
-export function clientIpFromRequest(req: Request): string {
-  return (
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip")?.trim() ||
-    "unknown"
-  )
-}
+/** Same function as lib/request-client-meta.ts (one rule for every caller). */
+export { clientIpFromRequest } from "@/lib/request-client-meta"
 
 export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)

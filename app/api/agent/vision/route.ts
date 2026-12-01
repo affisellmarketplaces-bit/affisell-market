@@ -1,5 +1,5 @@
 import { GROQ_VISION_MODEL, groqChatText } from "@/lib/ai/groq-client"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { searchCatalogForAgent } from "@/lib/agent-catalog-search"
 import { prisma } from "@/lib/prisma"
 
@@ -10,7 +10,7 @@ export const revalidate = 0
 
 export async function POST(req: Request) {
   // Public feature backed by a paid model (Groq): bounded per visitor (security fix 2026-12-01 — it was unlimited).
-  const limited = rateLimitResponse(rateLimitClientKey(req), { prefix: "agent-vision", limit: 10, windowMs: 60_000 })
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req), { prefix: "agent-vision", limit: 10, windowMs: 60_000 })
   if (limited) return limited
   try {
     if (!process.env.GROQ_API_KEY?.trim() && !process.env.OPENAI_API_KEY?.trim()) {

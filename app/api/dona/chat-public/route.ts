@@ -1,7 +1,7 @@
 import { type UIMessage } from "ai"
 
 import { validateAgentMessages } from "@/lib/agent-message-bounds"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { logBusiness } from "@/lib/business-log"
 import { formatDonaUnavailable } from "@/lib/dona/dona-errors"
 import { donaPublicAudiencePromptBlock, type DonaPublicAudience } from "@/lib/dona/dona-audience"
@@ -19,7 +19,7 @@ export const maxDuration = 30
 export const dynamic = "force-dynamic"
 
 export async function POST(req: Request) {
-  const limited = rateLimitResponse(rateLimitClientKey(req), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req), {
     prefix: "dona-public",
     limit: 15,
     windowMs: 60_000,

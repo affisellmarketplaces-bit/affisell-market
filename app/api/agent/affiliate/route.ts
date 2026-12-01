@@ -10,7 +10,7 @@ import { z } from "zod"
 
 import { auth } from "@/auth"
 import { validateAgentMessages } from "@/lib/agent-message-bounds"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { searchSupplierCatalogForAffiliateAgent } from "@/lib/agent-affiliate-catalog-search"
 import type { AffiliateAgentProductCard } from "@/lib/agent-affiliate-product-card-types"
 import { recordAgentSearch, type AgentHistoryContext } from "@/lib/agent-history"
@@ -78,7 +78,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Expected { messages: UIMessage[] }" }, { status: 400 })
   }
 
-  const limited = rateLimitResponse(rateLimitClientKey(req, session.user.id), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req, session.user.id), {
     prefix: "agent-affiliate-chat",
     limit: 40,
     windowMs: 60_000,

@@ -20,7 +20,7 @@ import {
 import { getAgentHistoryForTools, recordAgentSearch, type AgentHistoryContext } from "@/lib/agent-history"
 import { compactAgentMessagesForModel } from "@/lib/agent-message-compact"
 import { validateAgentMessages } from "@/lib/agent-message-bounds"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { createCheckoutSession } from "@/lib/agent-checkout"
 import { formatStoreCurrency } from "@/lib/market-config"
 import { prisma } from "@/lib/prisma"
@@ -112,7 +112,7 @@ export async function POST(req: Request) {
   const authSession = await auth()
   const userId = authSession?.user?.id ?? null
 
-  const limited = rateLimitResponse(rateLimitClientKey(req, userId), {
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(req, userId), {
     prefix: "agent-chat",
     limit: userId ? 48 : 18,
     windowMs: 60_000,

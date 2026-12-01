@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server"
-import { rateLimitClientKey, rateLimitResponse } from "@/lib/api-rate-limit"
+import { rateLimitClientKey, rateLimitResponseAsync } from "@/lib/api-rate-limit"
 import { NextResponse } from "next/server"
 
 import PQueue from "p-queue"
@@ -62,7 +62,7 @@ function scoreProduct(views: number, basePriceCents: number): number {
 
 export async function GET(request: NextRequest) {
   // Public feature backed by a paid model (Groq): bounded per visitor (security fix 2026-12-01 — it was unlimited).
-  const limited = rateLimitResponse(rateLimitClientKey(request), { prefix: "merch-generate", limit: 30, windowMs: 60_000 })
+  const limited = await rateLimitResponseAsync(rateLimitClientKey(request), { prefix: "merch-generate", limit: 30, windowMs: 60_000 })
   if (limited) return limited
   try {
   const categoryParam = request.nextUrl.searchParams.get("category")?.trim() ?? ""
