@@ -1,0 +1,27 @@
+import { createRequire } from "node:module"
+import fs from "node:fs"
+const require = createRequire("/home/claude/affisell-market/package.json")
+const esbuild = require("esbuild")
+const R = "/home/claude/affisell-market"
+const alias = { name: "alias", setup(b) {
+  b.onResolve({ filter: /^next-intl$/ }, () => ({ path: "/home/claude/harness/shims/next-intl.tsx" }))
+  b.onResolve({ filter: /^next\/link$/ }, () => ({ path: "/home/claude/harness/shims/link.tsx" }))
+  b.onResolve({ filter: /^@\/components\/navigation\/fast-link$/ }, () => ({ path: "/home/claude/harness/shims/link.tsx" }))
+  b.onResolve({ filter: /^@\/components\/wishlist-heart$/ }, () => ({ path: "/home/claude/harness/shims/heart.tsx" }))
+  b.onResolve({ filter: /^@\// }, (a) => {
+    const base = R + "/" + a.path.slice(2)
+    for (const ext of ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".json"]) if (fs.existsSync(base + ext) && fs.statSync(base + ext).isFile()) return { path: base + ext }
+  })
+} }
+const common = { bundle: true, jsx: "automatic", nodePaths: [R + "/node_modules"], logLevel: "warning", plugins: [alias], define: { "process.env.NODE_ENV": '"production"' } }
+await esbuild.build({ ...common, entryPoints: ["/home/claude/harness/entry-perf-client.tsx"], outfile: "/home/claude/harness/public/perf.js", format: "esm", minify: true, banner: { js: "globalThis.process = globalThis.process || { env: { NODE_ENV: \"production\" } };" } })
+await esbuild.build({ ...common, entryPoints: ["/home/claude/harness/entry-perf.tsx"], outfile: "/home/claude/affisell-market/.perf-ssr.cjs", format: "cjs", platform: "node", external: ["react", "react-dom"] })
+const { App, buildProducts, inlineMap } = require("/home/claude/affisell-market/.perf-ssr.cjs")
+for (const n of [1, 2, 3, 4]) inlineMap[n] = "data:image/webp;base64," + fs.readFileSync(`/home/claude/harness/real/photo-${n}.jpg.r50.webp`).toString("base64")
+const React = require("react"); const { renderToString } = require("react-dom/server")
+for (const mode of ["off", "on", "lqip", "inline"]) {
+  const html = renderToString(React.createElement(App, { mode }))
+  const first = buildProducts(mode)[0].image
+  fs.writeFileSync(`/home/claude/harness/public/perf-${mode}.html`, `<!doctype html><html lang="fr" data-mode="${mode}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>perf</title><link rel="preload" as="image" href="${first}" fetchpriority="high"><link rel="stylesheet" href="/real.css"></head><body class="bg-white"><div id="root">${html}</div>${mode === "inline" ? `<script>window.__inline=${JSON.stringify(inlineMap)}</script>` : ""}<script type="module" src="/perf.js"></script></body></html>`)
+}
+console.log("ok", fs.statSync("/home/claude/harness/public/perf-on.html").size)

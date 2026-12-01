@@ -1,4 +1,5 @@
 import { createLastGoodLoader } from "@/lib/cache/last-good"
+import { inlineLeadingCardPlaceholders } from "@/lib/catalog-inline-placeholder.server"
 import { fetchMarketplaceListingsForHome } from "@/lib/marketplace-listings-query"
 
 type HomeListings = Awaited<ReturnType<typeof fetchMarketplaceListingsForHome>>
@@ -16,7 +17,10 @@ const loadHomeListingsLastGood = createLastGoodLoader<[], HomeListings>({
   revalidateSec: 60,
   maxStaleSec: HOME_LISTINGS_MAX_STALE_SEC,
   tags: ["products", "home"],
-  load: () => fetchMarketplaceListingsForHome(new URLSearchParams()),
+  // The first cards' blur-up placeholders are inlined INSIDE the cache: one tiny fetch per regeneration at most, zero
+  // extra request in the visitor's page (`lib/catalog-inline-placeholder.server.ts`).
+  load: async () =>
+    (await inlineLeadingCardPlaceholders(await fetchMarketplaceListingsForHome(new URLSearchParams()))) as HomeListings,
   fallback: () => [] as unknown as HomeListings,
 })
 

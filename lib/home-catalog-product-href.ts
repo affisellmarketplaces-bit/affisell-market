@@ -5,6 +5,7 @@ import {
   pickListingCardImageUrl,
 } from "@/lib/affiliate-listing-display"
 import { shopListingPath } from "@/lib/affiliate-routes"
+import { isInlinePlaceholderDataUri } from "@/lib/catalog-inline-placeholder"
 import { resolveListingCardImageHref } from "@/lib/listing-card-image-shared"
 
 export function homeCatalogProductHref(product: Record<string, unknown>): string {
@@ -73,8 +74,11 @@ export function normalizeHomeCatalogProduct(raw: unknown): {
     typeof o.imageOriginal === "string" && isDisplayableListingImageUrl(o.imageOriginal) ? o.imageOriginal.trim() : null
   const fallbackImage = serializedOriginal || listingPrimaryImageUrl(customImages, productImages) || null
 
+  // A network URL (#56) or, for the first cards, the same photo inlined as a size-capped `data:` URI.
   const placeholderImage =
-    serializedImage && typeof o.imagePlaceholder === "string" && isDisplayableListingImageUrl(o.imagePlaceholder)
+    serializedImage &&
+    typeof o.imagePlaceholder === "string" &&
+    (isDisplayableListingImageUrl(o.imagePlaceholder) || isInlinePlaceholderDataUri(o.imagePlaceholder))
       ? o.imagePlaceholder.trim()
       : null
 
