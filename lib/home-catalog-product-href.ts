@@ -62,15 +62,15 @@ export function normalizeHomeCatalogProduct(raw: unknown): {
   const productImages = Array.isArray(o.images)
     ? o.images.filter((u): u is string => typeof u === "string")
     : []
-  const image = resolveListingCardImageHref(
-    pickListingCardImageUrl(customImages, productImages) ??
-      (typeof o.image === "string" && isDisplayableListingImageUrl(o.image)
-        ? o.image.trim()
-        : null),
-    id
-  )
-  const fallbackImage =
-    listingPrimaryImageUrl(customImages, productImages) || null
+  // The serialized `image` is final (card-size rendition decided server-side, `lib/catalog-image-rendition.ts`): reuse
+  // it so the LCP preload and the <img> share one URL, client and server alike. Recompute only when it is absent.
+  const serializedImage =
+    typeof o.image === "string" && isDisplayableListingImageUrl(o.image) ? o.image.trim() : null
+  const image =
+    serializedImage ?? resolveListingCardImageHref(pickListingCardImageUrl(customImages, productImages), id)
+  const serializedOriginal =
+    typeof o.imageOriginal === "string" && isDisplayableListingImageUrl(o.imageOriginal) ? o.imageOriginal.trim() : null
+  const fallbackImage = serializedOriginal || listingPrimaryImageUrl(customImages, productImages) || null
 
   const priceLabel = new Intl.NumberFormat(undefined, {
     style: "currency",

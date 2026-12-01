@@ -6,6 +6,7 @@
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { devLocalhostUrl } from "./dev-localhost-url.mjs"
+import { buildDiagnostics, diagnosticsMarkdown, waterfall } from "./lib/lighthouse-diagnostics.mjs"
 
 const ROOT = process.cwd()
 const LHCI_DIR = resolve(ROOT, ".lighthouseci")
@@ -16,7 +17,10 @@ function readLatestLhr() {
   const manifestPath = resolve(LHCI_DIR, "manifest.json")
   if (existsSync(manifestPath)) {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
-    const entry = Array.isArray(manifest) ? manifest.at(-1) : manifest
+    // The median run LHCI marks as representative (3 runs): the last run alone is noisier.
+    const entry = Array.isArray(manifest)
+      ? (manifest.find((m) => m?.isRepresentativeRun) ?? manifest.at(-1))
+      : manifest
     const jsonRel = entry?.jsonPath ?? entry?.url
     if (jsonRel) {
       const jsonPath = resolve(LHCI_DIR, jsonRel)
@@ -56,6 +60,7 @@ function main() {
   const tbt = lhr.audits?.["total-blocking-time"]?.numericValue
   const cls = lhr.audits?.["cumulative-layout-shift"]?.numericValue
   const tti = lhr.audits?.interactive?.numericValue
+  const diagnostics = buildDiagnostics(lhr)
 
   const reportLink = (() => {
     const linksPath = resolve(LHCI_DIR, "links.json")
@@ -84,6 +89,8 @@ function main() {
     reportLink ? `📊 [Full report](${reportLink})` : "",
     "",
     "_Budgets: `lighthouse-budgets.cjs` (warn = baseline regression, error = severe)._",
+    "",
+    diagnosticsMarkdown(diagnostics),
   ].filter(Boolean)
 
   const markdown = lines.join("\n")
@@ -103,6 +110,8 @@ function main() {
     cls: typeof cls === "number" ? cls.toFixed(3) : "—",
     reportLink,
   })
+  console.log("[lighthouse-diagnostics]", JSON.stringify(diagnostics))
+  console.log("[lighthouse-waterfall]", JSON.stringify(waterfall(lhr)))
 }
 
 main()

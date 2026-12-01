@@ -30,6 +30,7 @@ import { marketplaceProductFilterFromSearchParams } from "@/lib/marketplace-list
 import { DEFAULT_LOCALE, type AppLocale } from "@/lib/i18n-locale"
 import { resolveBinaryCopyLocale } from "@/lib/i18n-ui-locale"
 import { offerModeBadge, parseProductOfferMode } from "@/lib/product-offer-mode"
+import { withCatalogCardRendition } from "@/lib/catalog-image-rendition"
 import type { SponsorPlacementContext } from "@/lib/sponsor/sponsor-constants"
 import {
   isSponsorActiveInContext,
@@ -176,9 +177,10 @@ export function serializeMarketplaceListing(
     minOrderQuantity,
     offerBadge,
     compareAt: compareNum != null && Number.isFinite(compareNum) ? compareNum : null,
-    image: resolveListingCardImageHref(
-      pickListingCardImageUrl(row.customImages ?? [], p.images ?? []),
-      row.id
+    // Card-size rendition from the source CDN when it has a free resize convention; the original is kept as the
+    // load-error fallback (`lib/catalog-image-rendition.ts`).
+    ...withCatalogCardRendition(
+      resolveListingCardImageHref(pickListingCardImageUrl(row.customImages ?? [], p.images ?? []), row.id)
     ),
     stock: p.stock,
     averageRating: Number.isFinite(p.averageRating) ? Math.round(p.averageRating * 10) / 10 : 0,

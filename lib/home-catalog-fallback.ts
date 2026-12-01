@@ -24,6 +24,7 @@ export function homeCatalogFallbackProducts(count = 8): HomeListing[] {
     offerBadge: null,
     compareAt: null,
     image: HOME_CATALOG_FALLBACK_IMAGE,
+    imageOriginal: null,
     stock: 12,
     averageRating: 0,
     reviewCount: 0,
