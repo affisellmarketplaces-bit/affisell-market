@@ -69,8 +69,19 @@ describe("writeOrderShipment — normal path and idempotence", () => {
     const r = order()
     const db = fakeOrderDb([r])
     const out = await writeOrderShipment(db, ship(r, { isShipEvent: false, facts: { fulfillmentStatus: "ORDERED" } }))
-    expect(out).toEqual({ kind: "facts_recorded", first: false, reason: "not_ship_event" })
+    expect(out).toEqual({ kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: false })
     expect(r).toMatchObject({ status: "paid", shippedAt: null })
+  })
+
+  it("tracking number before shipment: the first number is claimed once, even by concurrent deliveries", async () => {
+    const r = order()
+    const db = fakeOrderDb([r])
+    const stale = snap(r)
+    const outs = await Promise.all(
+      [1, 2, 3].map(() => writeOrderShipment(db, ship(r, { snapshot: stale, isShipEvent: false, facts: { fulfillmentStatus: "ORDERED", trackingNumber: "TRK1" } }))),
+    )
+    expect(outs.filter((o) => o.kind === "facts_recorded" && o.trackingFirst)).toHaveLength(1)
+    expect(r).toMatchObject({ trackingNumber: "TRK1", status: "paid", shippedAt: null })
   })
 })
 

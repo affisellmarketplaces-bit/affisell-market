@@ -117,7 +117,9 @@ export async function syncSupplierFulfillmentOrderStatus(
       // Same trigger as before (a SHIPPED status with a tracking number), but claimed by the database instead of read.
       const shippedNow = remote.status === "SHIPPED" && Boolean(trackingNumber) && outcome.first
 
-      if (trackingNumber && (shippedNow || !marketplaceOrder.trackingNumber)) {
+      // Carrier registration: first shipment or first tracking number, both claimed in the database.
+      const trackingFirst = outcome.kind === "facts_recorded" && outcome.trackingFirst === true
+      if (trackingNumber && (shippedNow || trackingFirst)) {
         void registerPartnerTrackingForCarrierDelivery({
           orderId: line.orderId,
           trackingNumber,

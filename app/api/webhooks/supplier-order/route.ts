@@ -16,13 +16,10 @@ import {
   parsePartnerOrderStatusPayload,
 } from "@/lib/suppliers/order-status"
 import { opsWebhookAlert } from "@/lib/ops-webhook"
-import { decideMarketplaceShipmentWrite } from "@/lib/orders/fulfillment-transition"
+import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { prisma } from "@/lib/prisma"
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
-
-/** Every spelling of a closed `Order.status` seen in the data (the column is a free, mixed-case string). */
-const CLOSED_STATUS_SPELLINGS = ["refunded", "Refunded", "REFUNDED", "cancelled", "Cancelled", "CANCELLED", "canceled", "Canceled", "CANCELED"]
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -120,103 +117,71 @@ export async function POST(req: NextRequest) {
   for (const line of job.lines) {
     const marketplaceOrder = await prisma.order.findUnique({
       where: { id: line.orderId },
-      select: {
-        id: true,
-        shippedAt: true,
-        trackingNumber: true,
-        trackingLockedAt: true,
-        deliveredAt: true,
-        fulfillmentStatus: true,
-        customerEmail: true,
-        status: true,
-        paymentSettlementStatus: true,
-      },
+      select: { id: true, customerEmail: true, trackingLockedAt: true, ...SHIPMENT_SNAPSHOT_SELECT },
     })
+    if (!marketplaceOrder) continue
     const trackingNumber = tracking.trackingNumber ?? line.trackingNumber
     const isShipEvent = statusValue === "SHIPPED" || statusValue === "DELIVERED"
-    // A shipment never re-opens an order the money side closed (refunded / cancelled) nor makes an unpaid one look
-    // shipped: `Order.status` is a payout-closing signal (lib/orders/fulfillment-transition.ts).
-    const decision = marketplaceOrder ? decideMarketplaceShipmentWrite(marketplaceOrder) : { kind: "apply" as const }
-    if (decision.kind === "refuse") {
+
+    // State machine step 3: the guarded shipment writer replaces #68's local decision + conditional write. It closes
+    // #68's two remaining gaps — a dispute opened between the read and the write is no longer overwritten by "shipped"
+    // (the status write is conditional on "not disputed"), and the first shipment is CLAIMED in the database, so two
+    // concurrent deliveries of the same webhook send ONE buyer e-mail / carrier registration / TRACKING_REGISTERED.
+    const outcome = await writeOrderShipment(prisma, {
+      orderId: line.orderId,
+      snapshot: marketplaceOrder,
+      isShipEvent,
+      facts: {
+        fulfillmentStatus: lineFulfillment,
+        ...(trackingNumber ? { trackingNumber } : {}),
+        ...(tracking.carrier ? { trackingCarrier: tracking.carrier } : {}),
+        ...(trackingNumber && !marketplaceOrder.trackingLockedAt ? trackingLockWriteFields("partner") : {}),
+      },
+      tracking: { trackingNumber: trackingNumber ?? null, trackingCarrier: tracking.carrier },
+    })
+
+    if (outcome.kind === "refused") {
       // Keep the supplier's facts (job status above, line tracking) and the tracking number for a recall / return,
       // but never touch status, dates or the buyer, and alert a person: goods left for an order nobody pays for.
       await prisma.supplierFulfillmentOrderLine.update({
         where: { id: line.id },
         data: { trackingNumber, trackingUrl: tracking.trackingUrl ?? line.trackingUrl },
       })
-      if (trackingNumber && !marketplaceOrder?.trackingNumber) {
-        await prisma.order.update({
-          where: { id: line.orderId },
-          data: { trackingNumber, ...(tracking.carrier ? { trackingCarrier: tracking.carrier } : {}) },
-        })
-      }
       console.warn("[supplier-order-webhook]", {
-        result: "shipment_on_closed_order",
-        reason: decision.reason,
+        result: outcome.reason === "closed_meanwhile" ? "order_closed_meanwhile" : "shipment_on_closed_order",
+        reason: outcome.reason,
         orderId: line.orderId,
         status: statusValue,
       })
       if (isShipEvent) {
         void opsWebhookAlert(
-          `[supplier-order] ${statusValue} received for order ${line.orderId} (${decision.reason}): goods may have left — recall or recover`,
+          `[supplier-order] ${statusValue} received for order ${line.orderId} (${outcome.reason}): goods may have left — recall or recover`,
         )
       }
       continue
     }
-    const keepStatus = decision.kind === "keep_status"
-    const shippedNow =
-      statusValue === "SHIPPED" &&
-      Boolean(trackingNumber) &&
-      !marketplaceOrder?.shippedAt &&
-      !marketplaceOrder?.trackingNumber
 
     await prisma.supplierFulfillmentOrderLine.update({
       where: { id: line.id },
       data: {
         trackingNumber,
         trackingUrl: tracking.trackingUrl ?? line.trackingUrl,
-        fulfilledAt:
-          statusValue === "SHIPPED" || statusValue === "DELIVERED"
-            ? line.fulfilledAt ?? new Date()
-            : line.fulfilledAt,
+        fulfilledAt: isShipEvent ? line.fulfilledAt ?? new Date() : line.fulfilledAt,
       },
     })
-    // Conditional write (race-safe): a cancellation / refund that lands between the read above and this write wins —
-    // the shipment then changes nothing on the order (count 0).
-    const written = await prisma.order.updateMany({
-      where: {
-        id: line.orderId,
-        paymentSettlementStatus: { notIn: ["REFUNDED", "REFUND_PENDING_CLAWBACK", "CANCELLED"] },
-        status: { notIn: CLOSED_STATUS_SPELLINGS },
-      },
-      data: {
-        fulfillmentStatus: lineFulfillment,
-        ...(trackingNumber ? { trackingNumber } : {}),
-        ...(tracking.carrier ? { trackingCarrier: tracking.carrier } : {}),
-        ...(isShipEvent
-          ? {
-              // A dispute is open: the shipment facts are recorded, the "disputed" status stays.
-              ...(keepStatus ? {} : { status: "shipped" }),
-              shippedAt: marketplaceOrder?.shippedAt ?? new Date(),
-              fulfilledAt: new Date(),
-            }
-          : {}),
-        ...(trackingNumber && !marketplaceOrder?.trackingLockedAt
-          ? trackingLockWriteFields("partner")
-          : {}),
-      },
-    })
-    if (written.count === 0) {
-      console.warn("[supplier-order-webhook]", { result: "order_closed_meanwhile", orderId: line.orderId })
-      continue
-    }
 
-    if (trackingNumber && (shippedNow || !marketplaceOrder?.trackingNumber)) {
+    // Same trigger as before (SHIPPED with a tracking number, first time), but the "first time" is the database claim.
+    const shippedNow = statusValue === "SHIPPED" && Boolean(trackingNumber) && outcome.first
+
+    // Carrier registration: on the first shipment, or when this request stored the order's first tracking number — both
+    // claimed in the database, never decided on the snapshot alone (concurrent duplicates register once).
+    const trackingFirst = outcome.kind === "facts_recorded" && outcome.trackingFirst === true
+    if (trackingNumber && (shippedNow || trackingFirst)) {
       void registerPartnerTrackingForCarrierDelivery({
         orderId: line.orderId,
         trackingNumber,
         carrier: tracking.carrier,
-        customerEmail: marketplaceOrder?.customerEmail,
+        customerEmail: marketplaceOrder.customerEmail,
       })
     }
 
@@ -233,7 +198,7 @@ export async function POST(req: NextRequest) {
       })
     } else if (
       trackingNumber &&
-      marketplaceOrder?.trackingNumber &&
+      marketplaceOrder.trackingNumber &&
       marketplaceOrder.trackingNumber !== trackingNumber
     ) {
       await recordOrderTrackingEvent({

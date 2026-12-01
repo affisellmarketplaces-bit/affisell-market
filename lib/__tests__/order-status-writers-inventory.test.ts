@@ -40,7 +40,6 @@ const GUARD_MARKERS = [
 
 export const STATUS_WRITERS: Record<string, Entry> = {
   // ── Shipping / fulfilment (the #68 class of defect: can a "shipped" re-open a closed order?) ──────────────────────
-  "app/api/webhooks/supplier-order/route.ts": { model: "order", event: "shipped/delivered (partner webhook)", guard: "guarded", risk: "low" },
   // Step 2: "preparing" is a conditional write (whereOrderAccepts); shipments go through writeOrderShipment.
   "lib/fulfillment/orchestrator.ts": { model: "order", event: "preparing (auto-buy) — shipped via MIGRATED writer", guard: "guarded", risk: "low" },
   "lib/fulfillment/auto-buy.ts": { model: "order", event: "paid / fulfilling / shipped (auto-buy)", guard: "partial", risk: "medium" },
@@ -86,6 +85,8 @@ export const MIGRATED_WRITERS: Record<string, { event: string; via: string }> = 
   "lib/suppliers/sync-order-status.ts": { event: "shipped/delivered (partner status cron)", via: "writeOrderShipment" },
   "lib/autods/apply-tracking-update.ts": { event: "shipped/delivered (AutoDS)", via: "writeOrderShipment" },
   "lib/fulfillment/orchestrator.ts": { event: "shipped (fulfilment group tracking)", via: "writeOrderShipment" },
+  // Step 3: #68's route — closes its dispute race and its duplicate notifications.
+  "app/api/webhooks/supplier-order/route.ts": { event: "shipped/delivered (partner webhook, #68)", via: "writeOrderShipment" },
 }
 const CENTRAL_WRITER = "lib/orders/guarded-shipment-write.server.ts"
 

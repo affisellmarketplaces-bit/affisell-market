@@ -47,7 +47,13 @@ export type ShipmentWriteInput = {
 
 export type ShipmentWriteOutcome =
   | { kind: "shipped"; first: boolean }
-  | { kind: "facts_recorded"; first: boolean; reason: "dispute_open" | "status_kept" | "not_ship_event" | "status_moved" }
+  | {
+      kind: "facts_recorded"
+      first: boolean
+      reason: "dispute_open" | "status_kept" | "not_ship_event" | "status_moved"
+      /** Intermediate status only: THIS statement stored the order's first tracking number (claimed like `first`). */
+      trackingFirst?: boolean
+    }
   | { kind: "refused"; reason: "order_closed" | "order_unpaid" | "closed_meanwhile"; trackingKept: boolean }
 
 type Db = { order: { updateMany(args: Prisma.OrderUpdateManyArgs): Promise<{ count: number }> } }
@@ -84,11 +90,23 @@ export async function writeOrderShipment(db: Db, input: ShipmentWriteInput): Pro
     return refuse(db, input, decision.reason === "order_unpaid" ? "order_unpaid" : "order_closed")
   }
   const base = { ...input.facts, ...(input.alwaysData ?? {}) }
-  const run = async (kind: "shipped_status" | "shipment_facts", data: Prisma.OrderUpdateManyMutationInput, firstOnly: boolean) =>
-    (await db.order.updateMany({ where: { ...whereOrderAccepts(kind, orderId), ...(firstOnly ? { shippedAt: null } : {}) }, data })).count > 0
+  const run = async (
+    kind: "shipped_status" | "shipment_facts",
+    data: Prisma.OrderUpdateManyMutationInput,
+    firstOnly: boolean,
+    claim: Prisma.OrderWhereInput = {},
+  ) =>
+    (await db.order.updateMany({ where: { ...whereOrderAccepts(kind, orderId), ...(firstOnly ? { shippedAt: null } : {}), ...claim }, data }))
+      .count > 0
 
   if (!isShipEvent) {
-    if (await run("shipment_facts", base, false)) return { kind: "facts_recorded", first: false, reason: "not_ship_event" }
+    // A tracking number arriving before the shipment (e.g. PROCESSING + number): the statement that stores the FIRST
+    // number claims it, so a carrier registration triggered by it happens once even with concurrent deliveries.
+    const tn = input.tracking?.trackingNumber?.trim()
+    if (tn && snapshot.trackingNumber === null && "trackingNumber" in input.facts && (await run("shipment_facts", base, false, { trackingNumber: null }))) {
+      return { kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: true }
+    }
+    if (await run("shipment_facts", base, false)) return { kind: "facts_recorded", first: false, reason: "not_ship_event", trackingFirst: false }
     return refuse(db, input, "closed_meanwhile")
   }
 

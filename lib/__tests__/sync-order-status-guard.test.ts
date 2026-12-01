@@ -180,4 +180,12 @@ describe("sync-order-status cron — guarded shipment write", () => {
     expect(h.rows[0]).toMatchObject({ status: "refunded", fulfillmentStatus: "ORDERED" })
     expect(h.alerts).toHaveLength(0) // no goods left: no alert
   })
+
+  it("tracking number before shipment, two overlapping runs: carrier registered once", async () => {
+    h.remote = { status: "PROCESSING", trackingNumber: "TRK1", trackingUrl: null, carrier: "UPS", raw: {} }
+    setOrder()
+    await Promise.all([syncSupplierFulfillmentOrderStatus("sfo_1"), syncSupplierFulfillmentOrderStatus("sfo_1")])
+    expect(h.carrier).toBe(1)
+    expect(h.rows[0]).toMatchObject({ status: "paid", trackingNumber: "TRK1", shippedAt: null })
+  })
 })
