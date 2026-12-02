@@ -12,6 +12,8 @@ export type PlaceAuctionBidResult =
   | { ok: false; error: string; code: "ENDED" | "LOW_BID" | "NOT_FOUND" | "RATE" }
 
 const RATE_WINDOW_MS = 2_000
+/** A bid that lost a race is re-checked against the fresh price this many times in total before giving up. */
+const MAX_CAS_ATTEMPTS = 3
 
 export async function placeAuctionBid(
   userId: string,
@@ -58,35 +60,37 @@ export async function placeAuctionBid(
     return { ok: false, error: "Please wait before bidding again", code: "RATE" }
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const fresh = await tx.auction.findUnique({
-      where: { id },
-      select: {
-        status: true,
-        endsAt: true,
-        startPriceCents: true,
-        currentBidCents: true,
-        bidCount: true,
-      },
+  // Compare-and-set on the price READ: two concurrent bids used to both pass the minimum check and the second write
+  // overwrote the first, so a LOWER bid could replace a higher one and the next minimum was computed from the wrong
+  // price (proof: scripts/sql/test-auction-bid-race.ts). The UPDATE now applies only if the price is still the one the
+  // check used, the auction is still open (status AND endsAt checked in SQL) — the row lock serialises the writers.
+  // A bid that lost the race is re-checked against the fresh price (a still-valid higher bid is accepted), at most
+  // MAX_CAS_ATTEMPTS times; the bid row is written only once the price moved.
+  let updated: { currentBidCents: number; bidCount: number } | null = null
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS && !updated; attempt++) {
+    const outcome = await prisma.$transaction(async (tx) => {
+      const fresh = await tx.auction.findUnique({
+        where: { id },
+        select: { status: true, endsAt: true, startPriceCents: true, currentBidCents: true },
+      })
+      if (!fresh || fresh.status === "ENDED" || fresh.status === "CANCELLED" || now >= fresh.endsAt) return "closed" as const
+      if (amountCents < minNextBidCents(fresh.startPriceCents, fresh.currentBidCents)) return "low" as const
+      const won = await tx.auction.updateMany({
+        where: {
+          id,
+          currentBidCents: fresh.currentBidCents,
+          status: { notIn: ["ENDED", "CANCELLED"] },
+          endsAt: { gt: new Date() },
+        },
+        data: { currentBidCents: amountCents, bidCount: { increment: 1 } },
+      })
+      if (won.count !== 1) return "raced" as const
+      await tx.auctionBid.create({ data: { auctionId: id, userId, amountCents } })
+      return tx.auction.findUnique({ where: { id }, select: { currentBidCents: true, bidCount: true } })
     })
-    if (!fresh || fresh.status === "ENDED" || now >= fresh.endsAt) {
-      return null
-    }
-    const minFresh = minNextBidCents(fresh.startPriceCents, fresh.currentBidCents)
-    if (amountCents < minFresh) return null
-
-    await tx.auctionBid.create({
-      data: { auctionId: id, userId, amountCents },
-    })
-    return tx.auction.update({
-      where: { id },
-      data: {
-        currentBidCents: amountCents,
-        bidCount: { increment: 1 },
-      },
-      select: { currentBidCents: true, bidCount: true },
-    })
-  })
+    if (outcome === "closed" || outcome === "low") break
+    if (outcome !== "raced") updated = outcome
+  }
 
   if (!updated) {
     return { ok: false, error: "Bid too low or auction closed", code: "LOW_BID" }
