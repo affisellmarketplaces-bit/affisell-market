@@ -170,3 +170,17 @@ that forgets the guard is still stopped: nothing is placed, the job ends without
 (`supplier_purchase_blocked:<reason>`), the marketplace orders go to MANUAL_REQUIRED, and a paid claim is stored
 `uncertain` (never re-claimable). `supplier_payment` is not re-checked there: the engine's payment has already
 happened. Log: `[supplier-purchase] place_order_blocked_at_execution`. Test: `lib/__tests__/place-order-worker-gate.test.ts`.
+
+## Order money fence — never buy for an order nobody pays for any more (session B, stacked proposal)
+
+**Gap found in review**: the claim guaranteed "at most once per order" but never looked at the order. The batch engine selects `status = 'paid'` orders, then claims, pays the supplier (wallet / Stripe Connect) and places the order — possibly minutes later in the BullMQ worker. A refund, cancellation or dispute landing in between stopped nothing (proven on PostgreSQL: 25 € debited and the supplier called for a refunded order). A `placed` claim on an order refunded afterwards was also invisible to the reconciliation (it only lists `claimed` / `uncertain`).
+
+**Rule**: the order → money state machine's (`ordersBlockingSupplierPurchase`, #70–#73) — no second definition. `lib/supplier-purchase/order-fence.ts`:
+1. **Claim**: the orders of every `order:` key are read `FOR SHARE` inside the claim transaction. Refund committed → refused (`order_not_purchasable`, detail `order_closed:<id>` / `order_unpaid` / `dispute_open` / `order_missing`); refund in flight → the claim waits for it, then refuses; a refund is never refused, only delayed by the claim transaction (milliseconds).
+2. **Wallet debit**: same `FOR SHARE` read in the debit transaction — the money never leaves for a closed order.
+3. **Stripe supplier transfer / held claim continued by the worker**: a plain read right before the call (cannot be inside a transaction). Closed meanwhile → no call; a paid claim becomes `uncertain`.
+4. **After**: `report:supplier-purchase-claims` also lists `placed_on_closed_order`, `paid_on_closed_order`, `in_flight_on_closed_order` (exit 2) with the action (cancel at the supplier, recover the payment).
+
+The engine does not push such orders back into `MANUAL_REQUIRED` (the refund / dispute flow owns them). Keys `blind:` / `china:` are not fenced (other tables, other rules). Residual window: between the last check and the supplier's answer — reported, not closable without the supplier.
+
+Proof: `scripts/sql/test-supplier-purchase-order-fence.ts` (real PostgreSQL, the app's real claim store and guard, interleavings forced through `pg_stat_activity`; 24/24, 13 failures with the fence removed) and `lib/__tests__/supplier-purchase-order-fence.test.ts` (fence = machine on every status × settlement; memory store; report; engine).

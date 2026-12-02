@@ -1,4 +1,5 @@
 import type { ClaimRow, ClaimStore } from "@/lib/supplier-purchase/guard.server"
+import { orderFenceVerdict, orderIdsOfPurchaseKeys, type FencedOrderRow } from "@/lib/supplier-purchase/order-fence"
 
 type Row = ClaimRow & {
   channel: string
@@ -14,17 +15,32 @@ type Row = ClaimRow & {
  * debit and payment stamp together or not at all) — for tests. The SQL itself is proven against PostgreSQL in
  * scripts/sql/test-supplier-purchase-claim.ts.
  */
-export function memoryClaimStore(wallets: Record<string, number> = {}): ClaimStore & {
+export function memoryClaimStore(
+  wallets: Record<string, number> = {},
+  /** Order rows for the order money fence (order-fence.ts). Omitted = no fence (stores built before it existed). */
+  orders?: Map<string, Omit<FencedOrderRow, "id">>,
+): ClaimStore & {
   rows: Map<string, Row>
   wallets: Record<string, number>
 } {
   const rows = new Map<string, Row>()
+  const fence = (keys: string[]): string | null => {
+    if (!orders) return null
+    const ids = orderIdsOfPurchaseKeys(keys)
+    if (ids.length === 0) return null
+    return orderFenceVerdict(
+      ids,
+      ids.filter((id) => orders.has(id)).map((id) => ({ id, ...orders.get(id)! })),
+    )
+  }
   const heldBy = (keys: string[], token: string) =>
     keys.every((k) => rows.get(k)?.status === "claimed" && rows.get(k)?.token === token)
   return {
     rows,
     wallets,
     async tryClaimAll(keys, channel, path, token, dailyLimit) {
+      const fenced = fence(keys)
+      if (fenced) return { orderNotPurchasable: fenced }
       if (keys.some((k) => rows.has(k) && !(rows.get(k)!.status === "rejected" && rows.get(k)!.paidCents == null)))
         return false
       if (dailyLimit !== undefined && dailyLimit !== null) {
@@ -75,7 +91,11 @@ export function memoryClaimStore(wallets: Record<string, number> = {}): ClaimSto
       for (const k of keys) rows.set(k, { ...rows.get(k)!, paidCents: cents, paymentRef })
       return true
     },
+    async orderFence(keys) {
+      return fence(keys)
+    },
     async debitWalletForClaim(keys, token, providerId, cents) {
+      if (fence(keys)) return "order_not_purchasable"
       if (!heldBy(keys, token) || keys.some((k) => rows.get(k)!.paidCents != null)) return "already_paid_or_not_held"
       if ((wallets[providerId] ?? 0) < cents) return "insufficient_wallet_balance"
       wallets[providerId] = (wallets[providerId] ?? 0) - cents

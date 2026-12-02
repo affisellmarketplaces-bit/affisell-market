@@ -244,7 +244,11 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
           })
           // Paid, but nothing will buy it (channel closed after checkout, or already / uncertainly bought): say so on
           // the order so it is handled by a human — never left looking "in progress".
-          if (!code.startsWith("supplier_purchase_already_placed")) {
+          // An order closed / disputed / unpaid meanwhile (order money fence) is NOT ops work: the refund or the dispute
+          // flow owns it — never push it back into the MANUAL_REQUIRED queue.
+          if (code.includes("order_not_purchasable")) {
+            logAutoOrder("order_closed_before_purchase", { batchId: batch.id, providerId: group.providerId, code })
+          } else if (!code.startsWith("supplier_purchase_already_placed")) {
             for (const l of group.lines) {
               await prisma.order.update({
                 where: { id: l.orderId },
@@ -282,7 +286,9 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
             attempts: { increment: 1 },
           },
         })
-        for (const l of group.lines) {
+        // Refused by the order money fence (nothing paid): the order was closed meanwhile — not ops work.
+        const orderClosed = (payment.error ?? "").startsWith("order_not_purchasable")
+        for (const l of orderClosed ? [] : group.lines) {
           await prisma.order.update({
             where: { id: l.orderId },
             data: {

@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  ORDER_FENCE_SQL,
+  ORDER_NOT_PURCHASABLE,
+  orderFenceVerdict,
+  orderIdsOfPurchaseKeys,
+  type FencedOrderRow,
+} from "@/lib/supplier-purchase/order-fence"
+import {
   supplierPurchaseDecision,
   type SupplierPurchaseChannel,
   type SupplierPurchaseDecision,
@@ -68,7 +75,7 @@ export type ClaimStore = {
     path: string,
     token: string,
     dailyLimit?: number | null,
-  ): Promise<boolean | "daily_limit_reached">
+  ): Promise<boolean | "daily_limit_reached" | { orderNotPurchasable: string }>
   readAll(keys: string[]): Promise<Array<ClaimRow & { id: string }>>
   /** Settles only rows still `claimed` with this token. A `rejected` on a paid claim is stored as `uncertain`. */
   settleAll(
@@ -89,7 +96,12 @@ export type ClaimStore = {
     token: string,
     providerId: string,
     cents: number,
-  ): Promise<"debited" | "already_paid_or_not_held" | "insufficient_wallet_balance">
+  ): Promise<"debited" | "already_paid_or_not_held" | "insufficient_wallet_balance" | "order_not_purchasable">
+  /**
+   * ORDER MONEY FENCE outside a transaction (order-fence.ts): null when every `order:` key's order may still be bought,
+   * else `<reason>:<orderId>`. Used right before a call that cannot be inside a transaction. Optional for test stores.
+   */
+  orderFence?(keys: string[]): Promise<string | null>
 }
 
 export const SUPPLIER_PURCHASE_CLAIM_SQL = {
@@ -128,6 +140,14 @@ type RawDb = {
 }
 type RawDbWithTx = RawDb & { $transaction<R>(fn: (tx: RawDb) => Promise<R>): Promise<R> }
 
+/** Inside the caller's transaction: locks the purchase's orders FOR SHARE and returns the fence verdict. */
+async function fenceOrdersInTx(tx: RawDb, keys: string[]): Promise<string | null> {
+  const ids = orderIdsOfPurchaseKeys(keys)
+  if (ids.length === 0) return null
+  const rows = await tx.$queryRawUnsafe<FencedOrderRow[]>(ORDER_FENCE_SQL.lock, ids)
+  return orderFenceVerdict(ids, rows)
+}
+
 class Rollback extends Error {
   constructor(readonly reason: string) {
     super(reason)
@@ -139,6 +159,10 @@ export function sqlClaimStore(db: RawDbWithTx): ClaimStore {
     async tryClaimAll(keys, channel, path, token, dailyLimit) {
       try {
         await db.$transaction(async (tx) => {
+          // Order money fence FIRST (before the channel quota lock: a refund in flight is waited for without holding
+          // the channel's lock). Refunded / cancelled / disputed / never paid → nothing is claimed.
+          const fence = await fenceOrdersInTx(tx, keys)
+          if (fence) throw new Rollback(`${ORDER_NOT_PURCHASABLE}=${fence}`)
           if (dailyLimit !== undefined && dailyLimit !== null) {
             await tx.$queryRawUnsafe(SUPPLIER_PURCHASE_CLAIM_SQL.quotaLock, channel)
             // A replay or a conflict (some key already held / placed) is not a new purchase: let the normal path
@@ -167,9 +191,18 @@ export function sqlClaimStore(db: RawDbWithTx): ClaimStore {
         })
         return true
       } catch (e) {
-        if (e instanceof Rollback) return e.reason === "daily_limit_reached" ? "daily_limit_reached" : false
+        if (e instanceof Rollback) {
+          if (e.reason.startsWith(`${ORDER_NOT_PURCHASABLE}=`))
+            return { orderNotPurchasable: e.reason.slice(ORDER_NOT_PURCHASABLE.length + 1) }
+          return e.reason === "daily_limit_reached" ? "daily_limit_reached" : false
+        }
         throw e
       }
+    },
+    async orderFence(keys) {
+      const ids = orderIdsOfPurchaseKeys(keys)
+      if (ids.length === 0) return null
+      return orderFenceVerdict(ids, await db.$queryRawUnsafe<FencedOrderRow[]>(ORDER_FENCE_SQL.read, ids))
     },
     async readAll(keys) {
       return db.$queryRawUnsafe<Array<ClaimRow & { id: string }>>(SUPPLIER_PURCHASE_CLAIM_SQL.readAll, keys)
@@ -191,6 +224,8 @@ export function sqlClaimStore(db: RawDbWithTx): ClaimStore {
     async debitWalletForClaim(keys, token, providerId, cents) {
       try {
         await db.$transaction(async (tx) => {
+          // The money never leaves for an order closed meanwhile: its rows cannot change until this debit commits.
+          if (await fenceOrdersInTx(tx, keys)) throw new Rollback(ORDER_NOT_PURCHASABLE)
           const stamped = await tx.$executeRawUnsafe(
             SUPPLIER_PURCHASE_CLAIM_SQL.walletStamp,
             keys,
@@ -204,7 +239,8 @@ export function sqlClaimStore(db: RawDbWithTx): ClaimStore {
         })
         return "debited"
       } catch (e) {
-        if (e instanceof Rollback) return e.reason as "already_paid_or_not_held" | "insufficient_wallet_balance"
+        if (e instanceof Rollback)
+          return e.reason as "already_paid_or_not_held" | "insufficient_wallet_balance" | "order_not_purchasable"
         throw e
       }
     },
@@ -269,7 +305,7 @@ export async function beginSupplierPurchase(args: {
   const ctx = { channel: args.channel, path: args.path, keys }
   const token = randomUUID()
   let store: ClaimStore
-  let claimed: boolean | "daily_limit_reached"
+  let claimed: Awaited<ReturnType<ClaimStore["tryClaimAll"]>>
   try {
     store = args.store ?? (await appClaimStore())
     claimed = await store.tryClaimAll(keys, args.channel, args.path, token, decision.dailyLimit)
@@ -285,6 +321,16 @@ export async function beginSupplierPurchase(args: {
       detail: `${args.channel}: ${decision.dailyLimit} purchase(s) per 24 h already started`,
     }
     log("blocked_by_policy", { ...ctx, reason: refused.reason, detail: refused.detail })
+    return { kind: "blocked", decision: refused }
+  }
+  if (typeof claimed === "object") {
+    const refused = {
+      allowed: false as const,
+      channel: args.channel,
+      reason: "order_not_purchasable" as const,
+      detail: claimed.orderNotPurchasable,
+    }
+    log("blocked_order_not_purchasable", { ...ctx, detail: refused.detail })
     return { kind: "blocked", decision: refused }
   }
   if (claimed === true) return { kind: "claimed", held: { keys, token }, store }
@@ -383,6 +429,17 @@ export async function guardSupplierPurchase<T>(
       if (!(await verifyHeld(store, keys, args.heldToken))) {
         log("refused_held_claim_mismatch", { channel: args.channel, path: args.path, keys })
         return { kind: "in_flight_or_uncertain", status: "held_claim_mismatch" }
+      }
+      // A held claim may be continued long after it was taken (BullMQ worker): re-check the orders right before the
+      // supplier call. Closed meanwhile → the claim ends here (a PAID claim becomes `uncertain`: money to recover).
+      const fence = store.orderFence ? await store.orderFence(keys) : null
+      if (fence) {
+        await settleQuietly(store, { keys, token: args.heldToken }, "rejected", null, `${ORDER_NOT_PURCHASABLE}:${fence}`)
+        log("blocked_order_not_purchasable", { channel: args.channel, path: args.path, keys, detail: fence })
+        return {
+          kind: "blocked",
+          decision: { allowed: false, channel: args.channel, reason: "order_not_purchasable", detail: fence },
+        }
       }
     } catch (e) {
       return { kind: "claim_store_unavailable", error: errText(e) }

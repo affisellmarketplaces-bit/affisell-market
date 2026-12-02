@@ -46,10 +46,26 @@ async function main() {
   psql(`INSERT INTO "FulfillmentProvider" ("id","slug","name","channelType","paymentMethod","walletBalanceCents","updatedAt")
         VALUES ('${prov}','${prov}','race test','CJ_DROPSHIPPING','WALLET_PREPAID',10000,now())`)
   const sessions: PsqlSession[] = []
+  // This harness proves the CLAIM (once per order, payment, crash, quota), not the order money fence: every order it
+  // buys is a PAID order. The fence's `"Order"` reads go to a scratch table where each id is inserted as paid on first
+  // sight (the fence itself is proven by scripts/sql/test-supplier-purchase-order-fence.ts).
+  const ORD = `"${P}_ord"`
+  psql(`CREATE TABLE ${ORD} ("id" text PRIMARY KEY, "status" text NOT NULL, "paymentSettlementStatus" text NOT NULL)`)
   const open = () => {
     const s = new PsqlSession()
     sessions.push(s)
-    return sqlClaimStore(s as never)
+    type Raw = { $queryRawUnsafe(q: string, ...v: unknown[]): Promise<unknown>; $executeRawUnsafe(q: string, ...v: unknown[]): Promise<number> }
+    const wrap = (x: Raw): Raw => ({
+      $queryRawUnsafe: async (q, ...v) => {
+        if (q.includes('FROM "Order"')) {
+          const ids = (v[0] as string[]).map((i) => `('${i.replace(/'/g, "''")}','paid','PAID')`).join(",")
+          if (ids) psql(`INSERT INTO ${ORD} VALUES ${ids} ON CONFLICT DO NOTHING`)
+        }
+        return x.$queryRawUnsafe(q.replaceAll('"Order"', ORD), ...v)
+      },
+      $executeRawUnsafe: (q, ...v) => x.$executeRawUnsafe(q, ...v),
+    })
+    return sqlClaimStore({ ...wrap(s), $transaction: (fn: (tx: Raw) => Promise<unknown>) => s.$transaction((tx) => fn(wrap(tx))) } as never)
   }
   const group = { providerId: prov, totalCostCents: 1_000, lines: [] } as never
 
@@ -241,6 +257,7 @@ async function main() {
     await Promise.all(sessions.map((s) => s.close()))
     psql(`DELETE FROM "SupplierPurchaseClaim" WHERE "id" LIKE 'order:${P}%'`)
     psql(`DELETE FROM "FulfillmentProvider" WHERE "id" = '${prov}'`)
+    psql(`DROP TABLE IF EXISTS ${ORD}`)
   }
   console.log(failures === 0 ? "ALL PASS" : `${failures} FAILED`)
   process.exit(failures === 0 ? 0 : 1)

@@ -46,6 +46,11 @@ export type SupplierPurchaseRefusal =
   | "daily_limit_invalid"
   /** Set by the guard, never by this pure function: the channel's quota for the last 24 h is used up. */
   | "daily_limit_reached"
+  /**
+   * Set by the guard, never by this pure function: an order of the purchase is closed (refunded / cancelled), never
+   * paid or disputed — the order → money state machine refuses `fulfilment_started` (order-fence.ts).
+   */
+  | "order_not_purchasable"
 
 type Env = Record<string, string | undefined>
 

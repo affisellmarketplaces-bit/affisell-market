@@ -98,6 +98,12 @@ async function payStripeConnect(args: {
   const amount = args.group.totalCostCents
   if (amount < 1) return { ok: true, reference: "zero_transfer", moneyMayHaveMoved: false }
 
+  // A Stripe transfer cannot be inside a database transaction: re-check the orders right before it (order money
+  // fence). This narrows the window to the call itself; what still slips through is reported (CLOSED_ORDER_PURCHASE_SQL).
+  const fenceStore = args.store ?? (await appClaimStore())
+  const fence = fenceStore.orderFence ? await fenceStore.orderFence(args.held.keys) : null
+  if (fence) return { ok: false, error: `order_not_purchasable:${fence}`, moneyMayHaveMoved: false }
+
   let transfer: Stripe.Transfer
   try {
     const stripe = getStripeClient()
