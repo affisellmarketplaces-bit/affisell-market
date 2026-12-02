@@ -41,23 +41,38 @@ describe("reconciliation engine — pure", () => {
   })
 })
 
-describe("step-5 seam: transition journal → outbox (contract for session A)", () => {
-  it("journal key is deterministic and case-normalised; a different FROM state is a different fact", async () => {
+describe("step-5 seam: transition journal → outbox (contract for session A, aligned with A's key)", () => {
+  const base = {
+    orderId: "o1",
+    event: "shipment_recorded",
+    fromState: { status: "Paid", settlement: "paid" },
+    toState: { status: "shipped", settlement: "PAID" },
+    source: { provider: "AutoDS", eventId: "evt_1" },
+  }
+  it("A's key: from→to + source event; case-normalised; another source event is another fact", async () => {
     const { transitionKey } = await import("@/lib/reliability/transition-journal-contract")
-    const a = transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: "Paid", settlement: "paid" } })
-    const b = transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: " paid", settlement: "PAID " } })
-    expect(a).toBe("transition:o1:shipment_recorded:paid|PAID")
-    expect(a).toBe(b)
-    expect(transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: "preparing", settlement: "PAID" } })).not.toBe(a)
+    const a = transitionKey(base)
+    expect(a).toBe("transition:o1:shipment_recorded:paid|PAID→shipped|PAID:autods:evt_1")
+    expect(transitionKey({ ...base, fromState: { status: " paid", settlement: "PAID " } })).toBe(a)
+    expect(transitionKey({ ...base, source: { provider: "autods", eventId: "evt_2" } })).not.toBe(a)
+    // a refusal (to = from) of the same source event is distinct from an applied transition
+    expect(transitionKey({ ...base, toState: base.fromState })).not.toBe(a)
+  })
+  it("a refusal or a replay enqueues nothing", async () => {
+    const { effectsAllowed } = await import("@/lib/reliability/transition-journal-contract")
+    expect(effectsAllowed({ outcome: "apply", created: true })).toBe(true)
+    expect(effectsAllowed({ outcome: "apply", created: false })).toBe(false)
+    expect(effectsAllowed({ outcome: "refuse", created: true })).toBe(false)
   })
   it("each effect gets dedupeKey = journal key + kind, aggregateKey = the order, ids-only payload", async () => {
     const { outboxEntryFor } = await import("@/lib/reliability/transition-journal-contract")
-    const e = outboxEntryFor({ key: "transition:o1:shipment_recorded:paid|PAID", orderId: "o1", event: "shipment_recorded", created: true }, { kind: "email.order_shipped", payload: { trackingNumber: "T1" }, templateVersion: "v3" })
+    const key = "transition:o1:shipment_recorded:paid|PAID→shipped|PAID:autods:evt_1"
+    const e = outboxEntryFor({ key, orderId: "o1", event: "shipment_recorded", created: true, outcome: "apply" }, { kind: "email.order_shipped", payload: { trackingNumber: "T1" }, templateVersion: "v3" })
     expect(e).toEqual({
       kind: "email.order_shipped",
-      dedupeKey: "transition:o1:shipment_recorded:paid|PAID:email.order_shipped",
+      dedupeKey: `${key}:email.order_shipped`,
       aggregateKey: "order:o1",
-      payload: { orderId: "o1", transitionKey: "transition:o1:shipment_recorded:paid|PAID", trackingNumber: "T1" },
+      payload: { orderId: "o1", transitionKey: key, trackingNumber: "T1" },
       templateVersion: "v3",
       notAfter: null,
     })
