@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createAliExpressDsOrder } from "@/lib/aliexpress-ds-create-order"
 import {
@@ -425,6 +425,21 @@ describe("RestSupplierAdapter.createOrder — guarded", () => {
 // ---------- Other spending paths: browser checkout + its card, China agents, supplier payment ----------
 describe("other spending paths are closed by default", () => {
   let fetchMock: ReturnType<typeof vi.fn>
+  // These paths pull large module graphs (Stripe, Playwright adapter, Redis, auto-buy). Imported inside each test, the
+  // first cold transform under a loaded CI runner exceeded the 5 s TEST timeout (A's review of #76, D5) although the
+  // assertions themselves take milliseconds. Preloading them ONCE here gives the import its own, explicit budget and
+  // keeps every test on the default timeout (a real slowness in a test would still fail it). None of these modules
+  // reads the environment at load time (checked), so stubbing env vars inside the tests keeps its effect.
+  beforeAll(async () => {
+    await Promise.all([
+      import("@/lib/fulfillment/ae-browser-checkout"),
+      import("@/lib/fulfillment/stripe-issuing-card"),
+      import("@/lib/china-buying/adapters/superbuy"),
+      import("@/lib/china-buying/adapters/anovabuy"),
+      import("@/lib/fulfillment/auto-buy"),
+      import("@/lib/auto-order/redis"),
+    ])
+  }, 60_000)
   beforeEach(() => {
     fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
