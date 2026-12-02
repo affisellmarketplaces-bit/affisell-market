@@ -4,6 +4,7 @@ import { AGENT_MIN_WITHDRAW_CENTS } from "@/lib/agents/agent-payout-shared"
 import { assertConnectTransfersActive } from "@/lib/stripe-connect-transfer"
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
+import { isStripeProvenNotCreated } from "@/lib/stripe-proven-not-created"
 
 export type WithdrawAgentBalanceResult =
   | {
@@ -16,18 +17,11 @@ export type WithdrawAgentBalanceResult =
   | { ok: false; error: string }
 
 /**
- * Stripe errors after which we KNOW no transfer exists (the request was rejected). Anything else — connection
- * error, timeout, 5xx, rate limit, unknown — may have created the transfer: giving the balance back then would let
- * the agent withdraw the same money a second time under a new ledger entry (new Stripe idempotency key).
+ * The shared money-path rule (A's review of #79, R1, lib/stripe-proven-not-created.ts): a 409, an idempotency error,
+ * a 5xx or a network error is NEVER a proof that no transfer exists.
  */
 export function isDefiniteTransferRejection(error: unknown): boolean {
-  if (!(error instanceof Stripe.errors.StripeError)) return false
-  return (
-    error instanceof Stripe.errors.StripeInvalidRequestError ||
-    error instanceof Stripe.errors.StripePermissionError ||
-    error instanceof Stripe.errors.StripeAuthenticationError ||
-    error instanceof Stripe.errors.StripeCardError
-  )
+  return isStripeProvenNotCreated(error)
 }
 
 async function reverseWithdrawDebit(args: {
@@ -123,7 +117,9 @@ export async function withdrawAgentBalance(args: {
     return { ok: false, error: "insufficient_balance" }
   }
 
-  const debitResult = await prisma.$transaction(async (tx) => {
+  let debitResult: { ok: true; ledgerEntryId: string } | { ok: false; error: string }
+  try {
+    debitResult = await prisma.$transaction(async (tx) => {
     // ONE conditional, atomic decrement. The old read-then-write (findUnique, then `balanceCents: next`) let two
     // concurrent withdrawals both see the full balance and both pay it out, and overwrote a mission credit landing
     // in between (proof: scripts/sql/test-agent-balance-race.ts). The row lock taken by this UPDATE serialises
@@ -153,6 +149,13 @@ export async function withdrawAgentBalance(args: {
     })
     return { ok: true as const, ledgerEntryId: entry.id }
   })
+  } catch (e) {
+    // A's review R4: two concurrent calls with the SAME client key both pass the `existing` pre-check; the second hits
+    // the unique idempotencyKey and its transaction (decrement included) rolls back — no double debit. Answer it as
+    // "in progress" instead of a 500.
+    if ((e as { code?: unknown } | null)?.code === "P2002") return { ok: false, error: "withdraw_in_progress" }
+    throw e
+  }
 
   if (!debitResult.ok) {
     return debitResult

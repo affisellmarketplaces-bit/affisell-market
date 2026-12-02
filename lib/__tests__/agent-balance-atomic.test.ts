@@ -82,7 +82,7 @@ describe("agent withdraw — atomic debit", () => {
   })
 
   it("a definite Stripe rejection gives the money back (atomic increment, balanceAfter read from the row)", async () => {
-    state.transfer.mockRejectedValue(new Stripe.errors.StripeInvalidRequestError({ message: "no", type: "invalid_request_error" }))
+    state.transfer.mockRejectedValue(new Stripe.errors.StripeInvalidRequestError({ message: "no", type: "invalid_request_error", statusCode: 400 } as never))
     const r = await run("k3")
     expect(r).toEqual({ ok: false, error: "stripe_transfer_failed" })
     expect(state.balance).toBe(10_000)
@@ -132,13 +132,33 @@ describe("agent withdraw — atomic debit", () => {
     expect(state.balance).toBe(10_000)
   })
 
-  it("classifies Stripe errors", () => {
-    const mk = (C: typeof Stripe.errors.StripeError) => new C({ message: "x", type: "api_error" } as never)
-    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeInvalidRequestError))).toBe(true)
-    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripePermissionError))).toBe(true)
-    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeAPIError))).toBe(false)
+  it("classifies Stripe errors with the shared rule (A's R1): a 409 or an idempotency error is NOT a proof", () => {
+    const mk = (C: typeof Stripe.errors.StripeError, statusCode?: number) =>
+      new C({ message: "x", type: "api_error", statusCode } as never)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeInvalidRequestError, 400))).toBe(true)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripePermissionError, 403))).toBe(true)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeRateLimitError, 429))).toBe(true)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeInvalidRequestError, 409))).toBe(false)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeIdempotencyError, 400))).toBe(false)
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeInvalidRequestError))).toBe(false) // no status = no proof
+    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeAPIError, 500))).toBe(false)
     expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeConnectionError))).toBe(false)
-    expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeRateLimitError))).toBe(false)
     expect(isDefiniteTransferRejection(new Error("db down"))).toBe(false)
+  })
+
+  it("a 409 from transfers.create keeps the debit (the transfer may exist) — before R1 it gave the money back", async () => {
+    state.transfer.mockRejectedValue(new Stripe.errors.StripeInvalidRequestError({ message: "conflict", type: "invalid_request_error", statusCode: 409 } as never))
+    expect(await run("k9")).toEqual({ ok: false, error: "stripe_transfer_uncertain" })
+    expect(state.balance).toBe(0)
+    expect(state.ledger.map((e) => e.type)).toEqual(["DEBIT"])
+  })
+
+  it("R4: same client key, concurrent — the unique-key violation (P2002) answers withdraw_in_progress, no 500", async () => {
+    const { prisma } = await import("@/lib/prisma")
+    vi.mocked(prisma.agentLedgerEntry.create).mockImplementationOnce((async () => {
+      throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" })
+    }) as never)
+    expect(await run("k10")).toEqual({ ok: false, error: "withdraw_in_progress" })
+    expect(state.transfer).not.toHaveBeenCalled()
   })
 })
