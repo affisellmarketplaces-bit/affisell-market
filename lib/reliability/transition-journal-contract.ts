@@ -8,18 +8,19 @@
  *     const w = await writeOrderShipment(tx, …)                 // A's guarded write (conditional updateMany)
  *     if (w.kind !== "shipped") return
  *     const t = await recordTransitionInTx(tx, {                // A: SAME transaction, THROWS on failure
- *       orderId, event: "shipment_recorded", fromState, toState, reason: "autods_webhook", source: { … },
+ *       orderId, event: "shipment_recorded", fromState, toState, reason: "autods_webhook", source, outcome: "apply",
  *     })
- *     for (const effect of effectsOf(t)) await enqueueOutboxInTx(tx, outboxEntryFor(t, effect))   // B
+ *     if (effectsAllowed(t)) for (const effect of effectsOf(t)) await enqueueOutboxInTx(tx, outboxEntryFor(t, effect))   // B
  *   })
  *
  * Guarantees the pair gives (and what it does not):
  *   - ATOMIC: business write + journal row + outbox rows commit or roll back TOGETHER (one transaction). A crash
  *     after the commit loses nothing: the outbox drain delivers later (proven: test-inbox-outbox.ts "crash after the
  *     business commit").
- *   - IDEMPOTENT: the journal key is deterministic (`transition:{orderId}:{event}:{fromStateKey}`); replaying the same
- *     transition from the same state records nothing new and enqueues nothing new (outbox `dedupeKey` derives from
- *     the journal key). A transition from ANOTHER state is a new fact, with a new key.
+ *   - IDEMPOTENT: the journal key is deterministic (`transition:{orderId}:{event}:{from}→{to}:{provider}:{sourceEventId}`,
+ *     A's format); replaying the same source event records nothing new and enqueues nothing new (outbox `dedupeKey`
+ *     derives from the journal key). Another source event is another fact, even with the same states.
+ *   - REFUSALS are journaled (`outcome: refuse`) and enqueue nothing (`effectsAllowed`).
  *   - ORDERED per order: every outbox row of a transition carries `aggregateKey = order:{orderId}`; the outbox delivers
  *     one order's effects in creation order.
  *   - NOT exactly-once delivery: at-least-once + the outbox id as the provider's idempotency key (see the outbox).
@@ -34,17 +35,25 @@ export type TransitionInput = {
   toState: { status: string; settlement: string }
   /** Why: a short code (`autods_webhook`, `ops_manual`, `stripe_charge_refunded`) — never free text with personal data. */
   reason: string
-  /** Where it came from: provider + its event id when there is one (for the reconciliation join). */
-  source?: { provider: string; eventId?: string | null }
+  /**
+   * Where it came from — REQUIRED (aligned with A, claude/machine-etats-commande-argent.md B.2.3): the provider and the
+   * id of the source event (Stripe event, webhook id, supplier job id). Without it, a transition legitimately repeated
+   * (e.g. refunded twice through two Stripe events) would be merged into one. No source event (ops action) → a
+   * generated id stored by the caller BEFORE the write, so a retry of the same action reuses it.
+   */
+  source: { provider: string; eventId: string }
+  /** `apply` = the state changed; `refuse` = the machine refused (e.g. "shipped" on a refunded order): journaled too. */
+  outcome: "apply" | "refuse"
 }
 
 export type RecordedTransition = {
-  /** `transition:{orderId}:{event}:{fromStateKey}` — stable, the idempotency key. */
+  /** `transition:{orderId}:{event}:{from}→{to}:{provider}:{sourceEventId}` — stable, the idempotency key. */
   key: string
   orderId: string
   event: string
   /** true = this call recorded it; false = the same key already existed (replay) — NOTHING must be enqueued again. */
   created: boolean
+  outcome: TransitionInput["outcome"]
 }
 
 /**
@@ -61,8 +70,19 @@ export function stateKey(s: { status: string; settlement: string }): string {
   return `${s.status.trim().toLowerCase()}|${s.settlement.trim().toUpperCase()}`
 }
 
-export function transitionKey(input: Pick<TransitionInput, "orderId" | "event" | "fromState">): string {
-  return `transition:${input.orderId}:${input.event}:${stateKey(input.fromState)}`
+/**
+ * A's key (B.2.3): `transition:{orderId}:{event}:{from}→{to}:{provider}:{sourceEventId}`. A refusal has to = from
+ * (no state change), so the same source event refused then applied are two distinct facts only if the states differ —
+ * which they do (a refusal never changes the state).
+ */
+export function transitionKey(input: Pick<TransitionInput, "orderId" | "event" | "fromState" | "toState" | "source">): string {
+  const src = `${input.source.provider.trim().toLowerCase()}:${input.source.eventId.trim()}`
+  return `transition:${input.orderId}:${input.event}:${stateKey(input.fromState)}→${stateKey(input.toState)}:${src}`
+}
+
+/** A refusal enqueues NO external effect (nothing happened to the order); only an applied transition may. */
+export function effectsAllowed(t: { outcome: TransitionInput["outcome"]; created: boolean }): boolean {
+  return t.outcome === "apply" && t.created
 }
 
 /** One external effect of a transition (e-mail, carrier registration, partner call…). */
