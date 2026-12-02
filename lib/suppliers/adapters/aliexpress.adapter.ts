@@ -54,7 +54,8 @@ export class AliExpressSupplierAdapter extends BaseSupplierAdapter {
         aeSkuId,
         quantity: line.quantity,
         shippingAddress: shipping,
-        purchaseKeys: dto.purchaseKeys?.length ? dto.purchaseKeys : [`ref:${dto.reference}`],
+        // W3: no `ref:` fallback — placeAliExpressDsOrder refuses an empty key list before any call.
+        purchaseKeys: dto.purchaseKeys?.filter((k) => k.trim()) ?? [],
         purchasePath: "aliexpress.adapter",
         purchaseClaimToken: dto.purchaseClaimToken ?? null,
       })

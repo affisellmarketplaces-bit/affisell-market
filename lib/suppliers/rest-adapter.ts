@@ -46,7 +46,11 @@ export class RestSupplierAdapter implements SupplierAdapter {
 
   async createOrder(data: BlindCreateOrderInput): Promise<BlindCreateOrderResult> {
     const path = this.cfg.createOrderPath ?? "/orders"
-    const keys = data.purchaseKeys?.length ? data.purchaseKeys : [`ref:${data.reference}@${this.url(path)}`]
+    // W3: no fallback key. A `ref:` key is not an `order:` key, so the order money fence never saw it: a caller
+    // without purchase keys would have bought outside the fence. Every current caller passes keys; a future one that
+    // does not is refused before any call.
+    const keys = data.purchaseKeys?.filter((k) => k.trim()) ?? []
+    if (keys.length === 0) throw new Error("supplier_purchase_missing_key")
     const guarded = await guardSupplierPurchase<BlindCreateOrderResult | null>(
       { channel: "partner_rest", path: "rest-adapter.createOrder", keys, heldToken: data.purchaseClaimToken ?? null },
       async () => {

@@ -149,7 +149,11 @@ export class CjDropshippingSupplierAdapter extends BaseSupplierAdapter {
         return { supplierOrderId: null, status: "FAILED", errorMessage: e instanceof Error ? e.message : String(e), rawRequest }
       }
 
-      const keys = dto.purchaseKeys?.length ? dto.purchaseKeys : [`ref:${dto.reference}`]
+      // W3: no `ref:` fallback (outside the order money fence) — missing purchase keys = nothing sent.
+      const keys = dto.purchaseKeys?.filter((k) => k.trim()) ?? []
+      if (keys.length === 0) {
+        return { supplierOrderId: null, status: "FAILED", errorMessage: "supplier_purchase_missing_key", rawRequest }
+      }
       const guarded = await guardSupplierPurchase<SupplierOrderResult>(
         { channel: "cj", path: "cj-dropshipping.placeOrder", keys, heldToken: dto.purchaseClaimToken ?? null },
         async () => {
