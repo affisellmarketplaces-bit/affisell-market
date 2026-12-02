@@ -66,7 +66,6 @@ function mapAffisellOrderToWooCommerce(
     id: string
     quantity: number
     sellingPriceCents: number
-    customerEmail: string
     createdAt: Date
     status: string
     trackingNumber: string | null
@@ -83,9 +82,9 @@ function mapAffisellOrderToWooCommerce(
     currency: "EUR",
     date_created: order.createdAt.toISOString(),
     total: (order.sellingPriceCents / 100).toFixed(2),
-    billing: {
-      email: order.customerEmail,
-    },
+    // No buyer e-mail: the order feed is closed (N1/N2), so this object only answers AutoDS's tracking PUT — it has
+    // no reason to carry personal data back to the caller.
+    billing: {},
     line_items: [
       {
         id: index + 1,
@@ -99,7 +98,7 @@ function mapAffisellOrderToWooCommerce(
   }
 }
 
-function stableNumericId(orderId: string): number {
+export function stableNumericId(orderId: string): number {
   let hash = 0
   for (let i = 0; i < orderId.length; i += 1) {
     hash = (hash * 31 + orderId.charCodeAt(i)) >>> 0
@@ -130,6 +129,11 @@ export async function wooCommerceUpdateOrder(orderId: string, body: unknown): Pr
     "_affisell_order_id"
   )
 
+  // The order is selected ONLY by the id in the URL. `_affisell_order_id` from the body is a hint that must name the
+  // SAME order (same numeric id): before, any id in the body selected any order, whatever the URL said.
+  if (affisellOrderId != null && stableNumericId(affisellOrderId) !== numericId) {
+    return Response.json({ code: "woocommerce_rest_invalid_id", message: "Invalid order ID." }, { status: 404 })
+  }
   let order =
     affisellOrderId != null
       ? await prisma.order.findUnique({ where: { id: affisellOrderId } })
@@ -141,7 +145,9 @@ export async function wooCommerceUpdateOrder(orderId: string, body: unknown): Pr
       take: 500,
       orderBy: { createdAt: "desc" },
     })
-    order = candidates.find((row) => stableNumericId(row.id) === numericId) ?? null
+    // The numeric id is a 900 M-bucket hash: two orders can share it. Ambiguous → refuse, never update a guess.
+    const matches = candidates.filter((row) => stableNumericId(row.id) === numericId)
+    order = matches.length === 1 ? matches[0]! : null
   }
 
   if (!order) {
