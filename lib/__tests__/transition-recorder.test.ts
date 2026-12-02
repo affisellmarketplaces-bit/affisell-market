@@ -32,12 +32,15 @@ describe("transition recorder (prototype, no table)", () => {
     expect(findings.filter((f) => f.kind === "invisible_transition" || f.kind === "financial_incoherence")).toEqual([])
   })
 
-  it("the same source event can never be journaled twice (deterministic record id)", async () => {
+  it("replay of the same event on the same state = one record (created:false); after the state moved it is a new record", async () => {
     const db = createFakeOrderDb()
-    db.seed(baseOrderRow())
+    db.seed(baseOrderRow({ status: "refunded", paymentSettlementStatus: "REFUNDED" }))
     const sink = memoryTransitionSink()
-    const args = { orderId: "o1", writer: "w", eventKey: "evt-dup", event: { type: "shipped" } as const, seq: 1 }
-    await recordGuardedTransition(db.client as never, sink, args, () => ship(db))
-    await expect(recordGuardedTransition(db.client as never, sink, { ...args, seq: 2 }, () => ship(db))).rejects.toThrow(/duplicate transition record/)
+    const args = { orderId: "o1", writer: "w", eventKey: "delivery-1", event: { type: "shipped" } as const, seq: 1 }
+    const a = await recordGuardedTransition(db.client as never, sink, args, () => ship(db))
+    const b = await recordGuardedTransition(db.client as never, sink, { ...args, eventKey: "delivery-2", seq: 2 }, () => ship(db))
+    expect([a.created, b.created]).toEqual([true, false])
+    expect(a.entry.recordId).toBe("transition:o1:shipped:refunded|REFUNDED")
+    expect(sink.rows.size).toBe(1)
   })
 })
