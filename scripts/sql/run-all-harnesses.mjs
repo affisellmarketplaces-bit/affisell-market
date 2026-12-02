@@ -38,7 +38,52 @@ for (const f of files) {
   if (r.status !== 0) console.log(out.slice(-25).join("\n"))
   psql(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
 }
-writeFileSync(reportPath, JSON.stringify({ sha: process.env.GITHUB_SHA ?? null, results }, null, 2))
+/**
+ * Evidence for session E's ledger (registre central, échelle L1–L7): every result is tied to the EXACT tree it ran on.
+ * `level` is what this run can prove by itself — L3 (test passed on this SHA) on a clean tree; a dirty tree proves
+ * nothing about any commit (`L0-dirty`). L4 is NEVER claimed here: it needs the GitHub API to observe a green job on
+ * this SHA (`ci` carries the run id so the ledger can check it).
+ */
+const git = (...a) => {
+  try {
+    return execFileSync("git", a, { encoding: "utf8" }).trim()
+  } catch {
+    return null
+  }
+}
+const sha = process.env.GITHUB_SHA ?? git("rev-parse", "HEAD")
+const dirty = (git("status", "--porcelain", "--untracked-files=no") ?? "x").split("\n").filter((l) => l && !/node_modules/.test(l)).length > 0
+/** Scenario ids of the central ledger (registre E §8) ↔ harness files, so ledger rows are derived, not retyped. */
+const LEDGER_SCENARIOS = {
+  "test-agent-balance-race.ts": "S1",
+  "test-supplier-purchase-order-fence.ts": "S2",
+  "test-step4-writers-race.ts": "S3",
+  "test-uncertain-reconciler.ts": "S4",
+  "test-order-shipment-race.ts": "S6",
+  "test-inbox-outbox.ts": "S7",
+  "test-autods-progress-race.ts": "S8a",
+  "test-reconciliation.ts": "S8b",
+  "test-autods-c7-block.ts": "S9",
+}
+const level = !sha ? "L0-unknown-sha" : dirty ? "L0-dirty" : "L3"
+writeFileSync(
+  reportPath,
+  JSON.stringify(
+    {
+      schema: "affisell.harness-evidence/v1",
+      sha,
+      dirty,
+      level,
+      ranAt: new Date().toISOString(),
+      ci: process.env.GITHUB_RUN_ID ? { runId: process.env.GITHUB_RUN_ID, workflow: process.env.GITHUB_WORKFLOW ?? null } : null,
+      pg: psql("SHOW server_version").trim(),
+      node: process.version,
+      results: results.map((r) => ({ ...r, scenario: LEDGER_SCENARIOS[r.file] ?? null, level: r.exit === 0 ? level : "FAIL" })),
+    },
+    null,
+    2,
+  ),
+)
 if (process.env.GITHUB_STEP_SUMMARY) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### PostgreSQL harnesses (${results.length})\n\n| File | Result | ms | Last line |\n|---|---|---|---|\n`
     + results.map((r) => `| ${r.file} | ${r.exit === 0 ? "✅" : "❌"} | ${r.ms} | ${r.summary.replace(/\|/g, "\\|")} |`).join("\n") + "\n")
