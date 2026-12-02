@@ -202,12 +202,34 @@ describe("writeOrderShipment — progressGuard (late / out-of-order events decid
     expect((await writeOrderShipment(db, ship(r, { snapshot: { ...snap(r), status: "paid" }, progressGuard: progressed }))).kind).toBe("refused")
   })
 
-  it("stale writes only the writer's own facts", async () => {
-    const r = order({ fulfillmentStatus: "DELIVERED", status: "shipped", shippedAt: T0, autodsStatus: "DELIVERED" })
-    const db = fakeOrderDb([r])
-    const out = await writeOrderShipment(db, ship(r, { progressGuard: progressed, alwaysData: { autodsStatus: "SHIPPED" } }))
+  it.each([
+    ["read probe (client has count)", true],
+    ["no-op update probe (client without count)", false],
+  ])("stale writes NOTHING, not even the writer's own mirror fields — %s", async (_label, withCount) => {
+    const r = order({ fulfillmentStatus: "DELIVERED", status: "shipped", shippedAt: T0, trackingNumber: "TRK2", autodsStatus: "DELIVERED", autodsTracking: "TRK2" })
+    const db = fakeOrderDb([r], undefined, { withCount: withCount as boolean })
+    const before = { ...r }
+    const out = await writeOrderShipment(db, ship(r, { progressGuard: progressed, alwaysData: { autodsStatus: "SHIPPED", autodsTracking: "TRK1" } }))
     expect(out).toEqual({ kind: "stale", first: false })
-    expect(r).toMatchObject({ fulfillmentStatus: "DELIVERED", status: "shipped", shippedAt: T0, autodsStatus: "SHIPPED" })
+    expect(r).toEqual(before) // autodsStatus stays DELIVERED, the newer tracking stays
+    const changing = db.calls.filter((c) => c.count > 0 && Object.keys(c.data).some((k) => k !== "id"))
+    expect(changing).toEqual([])
+    if (withCount) expect(db.calls.every((c) => c.count === 0)).toBe(true) // the probe was a pure read
+  })
+
+  it("a stale PROCESSING after SHIPPED does not put the order back in the AutoDS poller's set (autodsStatus untouched)", async () => {
+    const r = order({ fulfillmentStatus: "SHIPPED", status: "shipped", shippedAt: T0, autodsStatus: "SHIPPED" })
+    const db = fakeOrderDb([r], undefined, { withCount: true })
+    const out = await writeOrderShipment(db, ship(r, { isShipEvent: false, facts: { fulfillmentStatus: "ORDERED" }, progressGuard: { fulfillmentStatus: { notIn: ["SHIPPED" as const, "DELIVERED" as const] } }, alwaysData: { autodsStatus: "PROCESSING" } }))
+    expect(out.kind).toBe("stale")
+    expect(["PENDING", "PROCESSING"]).not.toContain(r.autodsStatus)
+  })
+
+  it("a REFUSED (closed) order still keeps the writer's facts — only stale writes nothing", async () => {
+    const r = order({ status: "refunded", fulfillmentStatus: "DELIVERED", autodsStatus: "DELIVERED" })
+    const db = fakeOrderDb([r], undefined, { withCount: true })
+    const out = await writeOrderShipment(db, ship(r, { progressGuard: progressed, alwaysData: { autodsStatus: "SHIPPED" } }))
+    expect(out.kind).toBe("refused")
+    expect(r.autodsStatus).toBe("SHIPPED")
   })
 })
-
