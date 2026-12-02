@@ -106,7 +106,9 @@ describe("migration 20261202090000_webhook_inbox_outbox", () => {
 })
 
 describe("not wired — table missing → nothing in the app can fail", () => {
-  it("not wired: no runtime module imports lib/reliability (only tests and the SQL proof script)", () => {
+  it("not wired: no runtime module imports lib/reliability (only tests, the SQL proofs and the READ-ONLY ops report)", () => {
+    // The ops report reads in a server-enforced read-only session and is run by hand: it is not wiring.
+    const READ_ONLY_TOOLS = new Set([join("scripts", "report-reconciliation.ts")])
     const hits: string[] = []
     const walk = (d: string) => {
       for (const e of readdirSync(d)) {
@@ -114,7 +116,7 @@ describe("not wired — table missing → nothing in the app can fail", () => {
         const p = join(d, e)
         if (statSync(p).isDirectory()) walk(p)
         else if (/\.(ts|tsx|mjs)$/.test(e) && !p.includes("__tests__") && !p.startsWith(join("lib", "reliability")) && !p.startsWith(join("scripts", "sql"))) {
-          if (/lib\/reliability\//.test(readFileSync(p, "utf8"))) hits.push(p)
+          if (/lib\/reliability\//.test(readFileSync(p, "utf8")) && !READ_ONLY_TOOLS.has(p)) hits.push(p)
         }
       }
     }
