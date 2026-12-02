@@ -74,4 +74,25 @@ describe("i18n-slim-client-messages", () => {
     const slim = slimClientMessagesForDedicatedStorefront(full, "/shops/demo-shop")
     expect(JSON.stringify(slim).length).toBeLessThan(JSON.stringify(full).length * 0.5)
   })
+
+  it("every shop surface that can buy gets the one-tap buy feedback namespace (no key shown as text)", async () => {
+    const fs = await import("node:fs")
+    const path = await import("node:path")
+    const root = path.resolve(__dirname, "../..")
+    // The namespaces the buy-now hook and its notice read — derived from the source, so a new one cannot be forgotten.
+    const hook = fs.readFileSync(path.join(root, "hooks/use-buy-now-with-identity.tsx"), "utf8")
+    const used = [...hook.matchAll(/useTranslations\("([^"]+)"\)/g)].map((m) => m[1])
+    expect(used).toContain("checkoutErrors")
+    const full = loadAppMessages("en")
+    for (const p of ["/shops/demo-shop/product/ap_123", "/shops/demo-shop", "/store/demo", "/cart", "/success"]) {
+      const slim = slimClientMessagesForDedicatedStorefront(full, p)
+      for (const ns of used) {
+        const messages = slim[ns] as Record<string, string> | undefined
+        expect(messages, `${p} ${ns}`).toBeTruthy()
+        for (const key of ["dismiss", "productTemporarilyUnavailable", "productOutOfStock", "retryLater"]) {
+          expect(typeof messages?.[key], `${p} ${ns}.${key}`).toBe("string")
+        }
+      }
+    }
+  })
 })

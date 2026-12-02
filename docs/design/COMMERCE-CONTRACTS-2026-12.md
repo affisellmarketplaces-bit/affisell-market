@@ -183,3 +183,13 @@ Deux remarques de l'agent de revue Vercel ont été vérifiées dans le code. El
    - Sont concernées la fiche de la boutique revendeur (`loadResellerBoutiqueProductDetail`) et les pages SEO par produit, avec leur sitemap.
    - **Correction** : elles ne sont plus branchées.
    - Un test interdit désormais toute recherche d'annonce unique filtrée dans un fichier de découverte.
+
+## Domaines personnalisés des marchands — traductions de l'avis d'achat (corrigé le 02/12, autorisation du fondateur)
+
+- **Problème trouvé lors de la revue de compatibilité avec #16.** Sur un domaine marchand, le navigateur ne reçoit qu'une liste réduite de traductions (`lib/i18n-slim-client-messages.ts`), et `checkoutErrors` n'y figurait pas. L'avis d'achat (`BuyNowNotice`) affichait donc la **clé** à la place du texte : « checkoutErrors.dismiss » comme nom du bouton de fermeture pour les lecteurs d'écran, « checkoutErrors.productTemporarilyUnavailable » comme message.
+- **Correctif.** `checkoutErrors` (≈ 0,5 Ko) est ajouté aux espaces de base des boutiques. Il couvre donc la fiche produit, la grille de la vitrine, `/store/…`, le panier et la page de confirmation. Les vitrines fournisseurs n'ont pas d'achat en un geste et ne sont pas concernées.
+- **Test de non-régression** (`i18n-slim-client-messages.test.ts`). Il lit dans le code source les espaces utilisés par le hook d'achat, puis vérifie que chacun, avec ses quatre clés, est bien envoyé sur chaque surface de boutique capable d'acheter. Il échoue si le correctif est retiré (vérifié).
+- **Compatibilité avec #16** :
+  - 69 tests passent avec les deux PR fusionnées ensemble ;
+  - un seul conflit, dans `use-listing-detail-controller.ts`, qui se résout mécaniquement : garder la ligne `useMessages()` de #16 et le bloc de disponibilité de #77 ;
+  - #16 ne retire aucun espace utilisé par #77.
