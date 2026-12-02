@@ -32,6 +32,7 @@ describe("blind dropship supplier payloads", () => {
 
     const adapter = new RestSupplierAdapter("https://partner.test", "secret-key", {})
     await adapter.createOrder({
+      purchaseKeys: ["blind:o1:s1"],
       shipping: {
         name: "Jane Buyer",
         line1: "1 Rue Paix",
@@ -69,6 +70,7 @@ describe("blind dropship supplier payloads", () => {
 
     const adapter = new RestSupplierAdapter("https://partner.test", "key", {})
     await adapter.createOrder({
+      purchaseKeys: [`blind:${orderId}:s1`],
       shipping: { name: "X", line1: "Y", city: "Z", postal_code: "1", country: "FR" },
       contact_email: relay,
       reference: `bd-${orderId}`,
