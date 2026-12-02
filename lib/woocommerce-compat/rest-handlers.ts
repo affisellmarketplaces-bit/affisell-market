@@ -1,3 +1,4 @@
+import { autodsOrderFeedWhere } from "@/lib/woocommerce-compat/autods-order-feed"
 import { applyAutoDsTrackingUpdate } from "@/lib/autods/apply-tracking-update"
 import { prisma } from "@/lib/prisma"
 
@@ -52,7 +53,9 @@ export function wooCommerceIndexRoute() {
 }
 
 export async function wooCommerceListOrders(searchParams: URLSearchParams) {
-  if (process.env.AUTODS_WOOCOMMERCE_EXPOSE_ORDERS !== "1") {
+  // AutoDS buys what this feed lists: same lock as every supplier purchase (autods-order-feed.ts).
+  const where = autodsOrderFeedWhere(process.env, searchParams.get("status"))
+  if (!where) {
     return Response.json([], {
       headers: {
         "X-WP-Total": "0",
@@ -63,12 +66,6 @@ export async function wooCommerceListOrders(searchParams: URLSearchParams) {
 
   const perPage = Math.min(100, Math.max(1, Number.parseInt(searchParams.get("per_page") ?? "10", 10)))
   const page = Math.max(1, Number.parseInt(searchParams.get("page") ?? "1", 10))
-  const status = searchParams.get("status")?.trim()
-
-  const where = {
-    status: status && status !== "any" ? status : "paid",
-    autodsOrderId: null,
-  }
 
   const [total, rows] = await Promise.all([
     prisma.order.count({ where }),
@@ -242,8 +239,13 @@ export async function wooCommerceGetOrder(orderId: string): Promise<Response> {
     return Response.json({ code: "rest_invalid_id", message: "Invalid ID." }, { status: 404 })
   }
 
+  // Same exposure rule as the list: an order AutoDS may not buy is never returned (404).
+  const where = autodsOrderFeedWhere(process.env, null)
+  if (!where) {
+    return Response.json({ code: "woocommerce_rest_invalid_id", message: "Invalid order ID." }, { status: 404 })
+  }
   const candidates = await prisma.order.findMany({
-    where: { status: { in: ["paid", "shipped"] } },
+    where,
     include: { product: { select: { name: true } } },
     take: 500,
     orderBy: { createdAt: "desc" },

@@ -50,7 +50,9 @@ export async function loadPurchaseDependencies(productId: string): Promise<Purch
     const deps: PurchaseDependency[] = []
 
     // AutoDS auto-order: submitted for every paid order of an eligible product as soon as AutoDS is configured.
-    if (getAutoDsConfig() && orderEligibleForAutoDs(product)) deps.push({ channel: "autods", via: "autods" })
+    // (or imported by AutoDS from the WooCommerce-compatible order feed, which obeys the same `autods` lock).
+    if ((getAutoDsConfig() || process.env.AUTODS_WOOCOMMERCE_EXPOSE_ORDERS === "1") && orderEligibleForAutoDs(product))
+      deps.push({ channel: "autods", via: "autods" })
 
     const link = product.supplierLink
     if (link?.isActive && link.autoBuyEnabled && link.aeProductId.trim())
