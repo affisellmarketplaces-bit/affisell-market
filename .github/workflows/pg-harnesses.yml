@@ -1,0 +1,72 @@
+name: PostgreSQL harnesses
+
+# Session B (CI owner) — closes ALR-E01: every money / concurrency harness of scripts/sql runs on every PR, stacked
+# PRs included (no base-branch filter), against a THROWAWAY service database. One result per file in the job summary
+# and in the uploaded JSON report (consumable by session E's evidence ledger). No continue-on-error: a failing
+# harness makes the job red. Phase 1: not a required check (branch protection unchanged — founder decision).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-harnesses-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  harnesses:
+    name: PostgreSQL harnesses (scripts/sql)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: affi
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d affi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      TEMPLATE_DB: affi
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Template database with the full schema (Prisma datamodel, never a real database)
+        env:
+          DATABASE_URL: postgresql://ci@placeholder.invalid:5432/placeholder
+        run: |
+          npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script 2>/dev/null \
+            | grep -v '^\[ensure-direct-url\]' > "$RUNNER_TEMP/schema.sql"
+          test "$(grep -c '^CREATE TABLE' "$RUNNER_TEMP/schema.sql")" -gt 100
+          psql -d affi -v ON_ERROR_STOP=1 -q -f "$RUNNER_TEMP/schema.sql"
+
+      - name: Run every harness (fresh copy of the template each)
+        run: node scripts/sql/run-all-harnesses.mjs --report "$RUNNER_TEMP/harness-report.json"
+
+      - name: Upload the per-file report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-report-${{ github.sha }}
+          path: ${{ runner.temp }}/harness-report.json
+          if-no-files-found: ignore
