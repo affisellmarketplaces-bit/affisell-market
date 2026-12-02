@@ -1,0 +1,161 @@
+/**
+ * RECONCILER of `uncertain` supplier purchases — PROTOTYPE (not wired to any cron, no migration). Session B, after
+ * A's cross-review of #76 (§5). Pure decision + SQL + a runner with an injected supplier lookup.
+ *
+ * An `uncertain` claim means: we do not know whether the supplier created (and charged) the order. It is NEVER
+ * re-claimed automatically (guard.server.ts). This module finds out, by asking the supplier with OUR stable key:
+ *
+ *   lookup(our key) → found (supplier order id) · absent · error
+ *     found  → claim `placed` with the supplier id (proof the order exists). The caller then attaches the id to the
+ *              order and, if the order is CLOSED meanwhile (refund / cancel / dispute), raises "cancel at the supplier".
+ *     absent → first absence is only NOTED (`reconcile:absent_1@<t>`); a supplier's search can lag behind its create.
+ *              A SECOND absence at least `minAbsentGapMs` later → `reconcile:confirmed_absent@<t>`. The claim STAYS
+ *              `uncertain` (not re-claimable): turning it into `rejected` — i.e. allowing a new purchase — is a human
+ *              decision (resolver) or an explicit future policy, never this module.
+ *     error  → nothing changes (no data ≠ no order).
+ *   An `uncertain` claim older than `alertAfterMs` (2 h) is listed for ops, whatever the lookup says.
+ *
+ * Concurrency / idempotency: every write is a compare-and-set on (`id`, `status = 'uncertain'`, the exact `error` text
+ * that was read). Two reconcilers on the same claim → one wins, the other matches no row. Re-running after a conclusion
+ * changes nothing. `claimed` (in flight), `placed`, `rejected` claims are never touched.
+ *
+ * States live in the `error` text (prefix `reconcile:`) so no column is needed now; a real column belongs with A's
+ * persisted transition journal (step 5).
+ */
+export type UncertainClaim = { id: string; channel: string; error: string | null; updatedAt: Date }
+
+export type SupplierLookup =
+  | { kind: "found"; supplierOrderId: string }
+  | { kind: "absent" }
+  | { kind: "error"; detail: string }
+
+export type ReconcileDecision =
+  | { action: "mark_found"; supplierOrderId: string }
+  | { action: "note_first_absence"; at: Date }
+  | { action: "confirm_absence"; at: Date }
+  | { action: "wait"; reason: "absence_gap_not_elapsed" | "lookup_error" | "already_confirmed_absent" | "too_recent" }
+
+const FIRST_ABSENT = /^reconcile:absent_1@(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)/
+const CONFIRMED_ABSENT = /^reconcile:confirmed_absent@/
+
+export function reconcileStateOf(error: string | null): "unchecked" | "absent_once" | "confirmed_absent" {
+  const e = error ?? ""
+  if (CONFIRMED_ABSENT.test(e)) return "confirmed_absent"
+  if (FIRST_ABSENT.test(e)) return "absent_once"
+  return "unchecked"
+}
+
+export function decideReconcileStep(args: {
+  claim: UncertainClaim
+  lookup: SupplierLookup
+  now: Date
+  /** A supplier is asked only once the claim has been uncertain this long (its search index may lag). */
+  minAgeMs: number
+  /** Two absences must be at least this far apart before absence is concluded. */
+  minAbsentGapMs: number
+}): ReconcileDecision {
+  const { claim, lookup, now } = args
+  if (now.getTime() - claim.updatedAt.getTime() < args.minAgeMs && reconcileStateOf(claim.error) === "unchecked")
+    return { action: "wait", reason: "too_recent" }
+  if (lookup.kind === "error") return { action: "wait", reason: "lookup_error" }
+  if (lookup.kind === "found") {
+    const id = lookup.supplierOrderId.trim()
+    return id ? { action: "mark_found", supplierOrderId: id } : { action: "wait", reason: "lookup_error" }
+  }
+  const state = reconcileStateOf(claim.error)
+  if (state === "confirmed_absent") return { action: "wait", reason: "already_confirmed_absent" }
+  if (state === "unchecked") return { action: "note_first_absence", at: now }
+  const first = new Date(FIRST_ABSENT.exec(claim.error ?? "")![1]!)
+  if (!(now.getTime() - first.getTime() >= args.minAbsentGapMs)) return { action: "wait", reason: "absence_gap_not_elapsed" }
+  return { action: "confirm_absence", at: now }
+}
+
+export function needsOpsAlert(claim: UncertainClaim, now: Date, alertAfterMs: number): boolean {
+  return now.getTime() - claim.updatedAt.getTime() >= alertAfterMs
+}
+
+/** Compare-and-set statements: $1 id, $2 the exact error text read ('' for NULL). */
+export const RECONCILE_SQL = {
+  listUncertain: `SELECT "id", "channel", "error", "updatedAt" FROM "SupplierPurchaseClaim"
+WHERE "status" = 'uncertain' AND "channel" = $1 ORDER BY "updatedAt" LIMIT $2`,
+  markFound: `UPDATE "SupplierPurchaseClaim" SET "status" = 'placed', "supplierOrderId" = $3,
+  "error" = 'reconciled_found: ' || coalesce("error", ''), "updatedAt" = now()
+WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
+  // updatedAt is NOT bumped by the notes: the claim's age (ops alert) keeps counting from the purchase attempt.
+  noteFirstAbsence: `UPDATE "SupplierPurchaseClaim" SET "error" = 'reconcile:absent_1@' || $3 || ' | ' || coalesce("error", '')
+WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
+  confirmAbsence: `UPDATE "SupplierPurchaseClaim" SET "error" = 'reconcile:confirmed_absent@' || $3 || ' | ' || coalesce("error", '')
+WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
+} as const
+
+type RawDb = {
+  $queryRawUnsafe<R = unknown>(sql: string, ...values: unknown[]): Promise<R>
+  $executeRawUnsafe(sql: string, ...values: unknown[]): Promise<number>
+}
+
+export type ReconcileReport = {
+  checked: number
+  found: Array<{ id: string; supplierOrderId: string }>
+  firstAbsences: string[]
+  confirmedAbsent: string[]
+  lostRace: string[]
+  waiting: Array<{ id: string; reason: string }>
+  opsAlerts: string[]
+}
+
+/**
+ * One pass over a channel's uncertain claims. `lookup` asks the supplier by OUR key (the claim id, e.g. `order:<id>`,
+ * which is what we sent as the supplier's external reference). Never throws for one claim; a lookup that throws is an
+ * `error` (nothing changes).
+ */
+export async function reconcileUncertainClaims(args: {
+  db: RawDb
+  channel: string
+  lookup: (claimId: string) => Promise<SupplierLookup>
+  now?: Date
+  limit?: number
+  minAgeMs?: number
+  minAbsentGapMs?: number
+  alertAfterMs?: number
+}): Promise<ReconcileReport> {
+  const now = args.now ?? new Date()
+  const rows = await args.db.$queryRawUnsafe<Array<{ id: string; channel: string; error: string | null; updatedAt: Date | string }>>(
+    RECONCILE_SQL.listUncertain,
+    args.channel,
+    Math.min(500, Math.max(1, args.limit ?? 100)),
+  )
+  const report: ReconcileReport = { checked: 0, found: [], firstAbsences: [], confirmedAbsent: [], lostRace: [], waiting: [], opsAlerts: [] }
+  for (const r of rows) {
+    const claim: UncertainClaim = { id: r.id, channel: r.channel, error: r.error, updatedAt: new Date(r.updatedAt) }
+    report.checked += 1
+    if (needsOpsAlert(claim, now, args.alertAfterMs ?? 2 * 3600_000)) report.opsAlerts.push(claim.id)
+    let lookup: SupplierLookup
+    try {
+      lookup = await args.lookup(claim.id)
+    } catch (e) {
+      lookup = { kind: "error", detail: e instanceof Error ? e.message : String(e) }
+    }
+    const d = decideReconcileStep({
+      claim,
+      lookup,
+      now,
+      minAgeMs: args.minAgeMs ?? 10 * 60_000,
+      minAbsentGapMs: args.minAbsentGapMs ?? 30 * 60_000,
+    })
+    const read = claim.error ?? ""
+    let n = -1
+    if (d.action === "mark_found") n = await args.db.$executeRawUnsafe(RECONCILE_SQL.markFound, claim.id, read, d.supplierOrderId)
+    else if (d.action === "note_first_absence")
+      n = await args.db.$executeRawUnsafe(RECONCILE_SQL.noteFirstAbsence, claim.id, read, d.at.toISOString())
+    else if (d.action === "confirm_absence")
+      n = await args.db.$executeRawUnsafe(RECONCILE_SQL.confirmAbsence, claim.id, read, d.at.toISOString())
+    else report.waiting.push({ id: claim.id, reason: d.reason })
+    if (n === 0) report.lostRace.push(claim.id)
+    else if (n === 1) {
+      if (d.action === "mark_found") report.found.push({ id: claim.id, supplierOrderId: d.supplierOrderId })
+      if (d.action === "note_first_absence") report.firstAbsences.push(claim.id)
+      if (d.action === "confirm_absence") report.confirmedAbsent.push(claim.id)
+    }
+  }
+  return report
+}
