@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype — panneau de preuve Affisell (données simulées)</title>
+<style>
+  :root { --brand:#6d28d9; --brand-muted:#ede9fe; --ink:#18181b; --ink2:#3f3f46; --ink3:#52525b; --line:#e4e4e7; --ai:#0e7490; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Inter, system-ui, -apple-system, sans-serif; color: var(--ink); background:#fafafa; }
+  .sim { background:#fef3c7; color:#78350f; font-size:12px; font-weight:600; text-align:center; padding:8px 12px; letter-spacing:.03em; }
+  main { max-width: 1080px; margin: 0 auto; padding: 20px 16px 48px; display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start; }
+  .controls { flex: 1 1 280px; display:flex; flex-direction:column; gap:12px; }
+  .panel { flex: 999 1 420px; min-width:0; background:#fff; border:1px solid var(--line); border-radius:20px; padding:20px; display:flex; flex-direction:column; gap:16px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:15px; margin:0; }
+  .scn { display:flex; flex-direction:column; gap:8px; }
+  .scn button { text-align:left; min-height:44px; padding:10px 12px; border-radius:12px; border:1px solid var(--line); background:#fff; font:inherit; font-size:14px; color:var(--ink2); cursor:pointer; }
+  .scn button[aria-pressed="true"] { border:2px solid var(--brand); background:var(--brand-muted); color:#4c1d95; font-weight:600; }
+  label.seed { display:flex; gap:8px; align-items:center; font-size:13px; color:var(--ink3); }
+  label.seed input { width:90px; height:36px; border:1px solid var(--line); border-radius:8px; padding:0 8px; font:inherit; }
+  .muted { color: var(--ink3); font-size:13px; line-height:1.5; margin:0; }
+  .tier { border-radius:14px; border:1px solid var(--line); padding:12px 14px; }
+  .tier.g { border-color:#ddd6fe; }
+  .tier strong { display:block; font-size:13px; margin-bottom:2px; }
+  .big { font-size:24px; font-weight:700; margin:2px 0; }
+  .chip { display:inline-block; font-size:12px; background:#f4f4f5; color:var(--ink3); border-radius:999px; padding:5px 10px; }
+  .warn { background:#fff7ed; border:1px solid #fed7aa; color:#7c2d12; border-radius:12px; padding:10px 12px; font-size:13px; line-height:1.45; }
+  .ok { color:#065f46; }
+  svg text { font-family: inherit; }
+  details summary { cursor:pointer; font-size:13px; font-weight:600; color:var(--ink2); }
+  table { border-collapse: collapse; font-size:12px; width:100%; margin-top:8px; }
+  td { padding:4px 6px; border-bottom:1px solid #f4f4f5; color:var(--ink2); }
+  td:first-child { color:var(--ink3); }
+  .two { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:10px; }
+  @media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="sim" role="note">PROTOTYPE ISOLÉ — TOUTES LES DONNÉES SONT SIMULÉES (graine fixe). AUCUNE DONNÉE RÉELLE D'AFFISELL.</div>
+<main>
+  <section class="controls" aria-label="Scénarios simulés">
+    <h1>Panneau de preuve — prototype</h1>
+    <p class="muted">Choisissez un scénario. Les calculs (Kaplan-Meier, intervalles bootstrap, bêta-binomiale, calibration) s'exécutent dans cette page. Seuils = propositions expérimentales.</p>
+    <div class="scn" id="scn"></div>
+    <label class="seed">Graine <input id="seed" type="number" value="2027" min="1" step="1"></label>
+    <p class="muted">Même graine = même résultat. Code et tests : <code>prototypes/proof-panel/</code> (branche <code>design/session-c-proof-prototype</code>).</p>
+  </section>
+  <section class="panel" id="panel" aria-live="polite"></section>
+</main>
+<script>
+/*__STATS__*/
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const d1 = (x) => (x === null || x === undefined || !isFinite(x)) ? "—" : (Math.round(x * 10) / 10).toLocaleString("fr-FR");
+const pct = (x) => (x === null || x === undefined) ? "—" : Math.round(x * 100) + " %";
+const pctFloor = (x) => Math.floor(x * 100) + " %";
+
+let current = "regular";
+
+function histogramSvg(bins, lo, hi) {
+  const W = 340, H = 110, pad = 18, n = bins.length, bw = (W - pad * 2) / n, max = Math.max(1, ...bins);
+  let bars = "";
+  bins.forEach((v, i) => {
+    const h = (v / max) * (H - 30);
+    const inWin = lo !== null && hi !== null && i >= Math.floor(lo) && i <= Math.ceil(hi);
+    bars += `<rect x="${pad + i * bw + 2}" y="${H - 18 - h}" width="${bw - 4}" height="${h}" rx="3" fill="${inWin ? "#6d28d9" : "#d4d4d8"}"></rect>`;
+    if (i % 2 === 0) bars += `<text x="${pad + i * bw + bw / 2}" y="${H - 4}" font-size="10" text-anchor="middle" fill="#71717a">${i === n - 1 ? i + "+" : i} j</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Répartition simulée des délais de livraison observés, en jours">${bars}</svg>`;
+}
+
+function deliveryBlock(r) {
+  const w = r.window;
+  const hist = histogramSvg(r.histogram, w.status === "shown" ? w.lo : null, w.status === "shown" ? w.hi : null);
+  if (w.status === "shown") {
+    return `<div class="tier"><strong>Mesuré, non garanti · livraison</strong>
+      <div class="big">${d1(w.lo)} à ${d1(w.hi)} jours</div>
+      <p class="muted">Fourchette où sont arrivées 8 commandes sur 10 · ${w.n} commandes simulées, dont ${w.censored} encore en route ou non livrées (prises en compte).</p>
+      ${hist}</div>`;
+  }
+  if (w.status === "imprecise") {
+    const fb = r.fallback ? `<div class="big" style="font-size:18px">Estimé ${d1(r.fallback.lo)} à ${d1(r.fallback.hi)} jours</div><p class="muted">D'après des produits comparables (catégorie, ${r.fallback.n} commandes simulées) — pas une mesure de ce produit.</p>` : "";
+    return `<div class="tier"><strong>Mesure pas encore assez précise</strong>
+      <p class="muted">${w.n} commandes simulées : l'incertitude sur la fourchette dépasse 2 jours (borne haute ±${d1(w.widthHi / 2)} j). Nous ne l'affichons pas.</p>${fb}${hist}</div>`;
+  }
+  if (w.status === "tail_unknown") {
+    return `<div class="tier"><strong>Délai long non mesurable</strong>
+      <p class="muted">Trop de colis perdus, annulés ou encore en route (${w.censored} sur ${w.n}) pour dire en combien de jours arrivent 9 commandes sur 10. ${w.lo !== null ? "1 commande sur 10 arrive en moins de " + d1(w.lo) + " jours." : ""}</p>${hist}</div>`;
+  }
+  return `<div class="tier"><strong>Pas encore de livraison mesurée</strong></div>`;
+}
+
+function comparisonBlock(r) {
+  const c = r.comparison, dec = r.declared;
+  const decTxt = dec ? `${dec.minDays} à ${dec.maxDays} jours` : "—";
+  if (c.kind === "contradiction_optimistic") return `<div class="warn"><strong>Déclaration et mesure divergent.</strong> Le vendeur annonce ${decTxt} ; la mesure dit ${d1(c.measured[0])} à ${d1(c.measured[1])} jours. Les deux sont affichés ; le vendeur est prévenu.</div>`;
+  if (c.kind === "contradiction_pessimistic") return `<div class="warn">Le vendeur annonce ${decTxt}, plus long que la mesure (${d1(c.measured[0])} à ${d1(c.measured[1])} j).</div>`;
+  return "";
+}
+
+function render() {
+  const seed = Math.max(1, parseInt($("#seed").value, 10) || 2027);
+  const r = simulateScenario(current, seed);
+  const ot = r.onTime, cal = r.calibration, m = r.media;
+  const calTxt = cal.status === "no_data" ? `<span class="chip">Pas encore de livraisons pour vérifier nos fourchettes</span>`
+    : `<p class="muted"><strong>Calibration :</strong> ${pct(cal.coverage)} des livraisons récentes sont tombées dans la fourchette annoncée (objectif 80 %, ${cal.n} livraisons). ${cal.statistical === "too_narrow" ? "<strong>Trop étroite : affichage suspendu, fourchette recalculée.</strong>" : "Cohérent avec l'objectif."}</p>`;
+  const otTxt = ot.status === "shown"
+    ? `<div class="big" style="font-size:18px">au moins ${pctFloor(ot.lower)} à l'heure</div><p class="muted">${ot.successes} sur ${ot.n} commandes simulées expédiées dans le délai déclaré (borne basse d'un intervalle crédible à 90 %).</p>`
+    : `<p class="muted">Ponctualité : mesure pas encore assez précise (${ot.successes} sur ${ot.n}).</p>`;
+  $("#panel").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+      <h2>${esc(r.label)}</h2><span class="chip">Simulation · graine ${seed}</span></div>
+    <div class="tier g"><strong style="color:#4c1d95">Garanti par Affisell</strong><p class="muted">Paiement protégé ; droit de rétractation de 14 jours. (Texte contractuel à valider par A et le juridique.)</p></div>
+    <div class="tier"><strong>Déclaré par le vendeur</strong><p class="muted">Livraison annoncée : ${r.declared ? r.declared.minDays + " à " + r.declared.maxDays + " jours" : "—"}.</p></div>
+    ${deliveryBlock(r)}
+    ${comparisonBlock(r)}
+    <div class="two">
+      <div class="tier"><strong>Mesuré · ponctualité</strong>${otTxt}</div>
+      <div class="tier"><strong>Média · ${esc(m.label)}</strong>
+        <p class="muted">Prouve : ${m.proves.length ? esc(m.proves.join(" ; ")) : "rien sur l'origine"}.</p>
+        <p class="muted">Ne prouve pas : ${esc(m.notProven.join(" ; "))}.</p></div>
+    </div>
+    ${calTxt}
+    <details><summary>Détails techniques (simulation)</summary><table>
+      <tr><td>Commandes / livrées / censurées</td><td>${r.window.n} / ${r.window.delivered} / ${r.window.censored ?? "—"}</td></tr>
+      <tr><td>Quantile 10 % (IC 90 %)</td><td>${d1(r.window.lo)} j (${d1(r.window.ciLo?.lo)} – ${d1(r.window.ciLo?.hi)})</td></tr>
+      <tr><td>Quantile 90 % (IC 90 %)</td><td>${d1(r.window.hi)} j (${d1(r.window.ciHi?.lo)} – ${d1(r.window.ciHi?.hi)})</td></tr>
+      <tr><td>Statut de la fourchette</td><td>${esc(r.window.status)}</td></tr>
+      <tr><td>Ponctualité : borne basse / haute (90 %)</td><td>${pct(ot.lower)} / ${pct(ot.upper)}</td></tr>
+      <tr><td>Calibration : p (H0 couverture = 80 %)</td><td>${cal.pValue === undefined ? "—" : cal.pValue.toExponential(2)} · seuils fixes : ${cal.fixed ?? "—"}</td></tr>
+    </table></details>`;
+}
+
+function buildButtons() {
+  const box = $("#scn");
+  for (const [key, sc] of Object.entries(SCENARIOS)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = sc.label;
+    b.setAttribute("aria-pressed", key === current ? "true" : "false");
+    b.addEventListener("click", () => {
+      current = key;
+      box.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+      render();
+    });
+    box.appendChild(b);
+  }
+}
+buildButtons();
+$("#seed").addEventListener("change", render);
+render();
+</script>
+</body>
+</html>
