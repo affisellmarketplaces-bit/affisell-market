@@ -1,0 +1,5 @@
+async function reserve(id: string, qty: number) {
+  const p = await tx.product.findFirst({ where: { id }, select: { stockQuantity: true } })
+  const next = p.stockQuantity - qty
+  await tx.product.update({ where: { id }, data: { stockQuantity: next } })
+}

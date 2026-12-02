@@ -25,6 +25,14 @@ jobs:
       - name: Unit tests (Vitest)
         run: npm run test
 
+      # Session B — race detector. WARN only (never fails the build): it lists read-then-absolute-write candidates.
+      # The corpus check below guards the detector itself (precision and recall >= 80 % on labelled fixtures).
+      - name: Race detector (warn only)
+        run: node scripts/check-read-then-write.mjs || true
+
+      - name: Race detector — corpus precision / recall
+        run: node scripts/race-corpus/measure.mjs
+
       - name: Production build
         run: npm run build
 

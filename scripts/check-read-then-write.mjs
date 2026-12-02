@@ -24,6 +24,10 @@ const SKIP = /(__tests__|node_modules|\.next|\/generated\/)/
 const FIELD = /^(?:\w*(?:Cents|Balance|balance|Credits|credits|stock|Stock|quantity|Quantity|count|Count|remaining|Remaining|points|Points))$/
 
 function* files(dir) {
+  if (statSync(dir).isFile()) {
+    yield dir
+    return
+  }
   for (const name of readdirSync(dir)) {
     const p = join(dir, name)
     if (SKIP.test(p)) continue
@@ -78,12 +82,18 @@ for (const root of roots.length ? roots : ["lib", "app"]) {
           const key = `${file}:${line}:${field}`
           if (seen.has(key)) continue
           seen.add(key)
-          // Confidence: HIGH when the written value is computed FROM the value read (the field name, or a variable assigned
-          // from an expression that mentions it — e.g. `const next = locked.balanceCents - amount`). LOW otherwise (a
-          // write after a check, e.g. "bid ≥ current" then `current = bid`, or a plain snapshot).
-          const derived = new Set([field])
-          for (const d of fn.body.matchAll(/(?:const|let)\s+(\w+)\s*=\s*([^;\n]+)/g)) if (new RegExp(`\\b${field}\\b`).test(d[2])) derived.add(d[1])
-          const confidence = [...derived].some((n) => new RegExp(`\\b${n}\\b`).test(value)) ? "high" : "low"
+          // Confidence: HIGH only for the lost-update shape — the written value is ARITHMETIC (+ or −) on the field READ
+          // FROM THE ROW just loaded (`row.field`, where `row = await …findUnique/findFirst(…)`), directly or through a
+          // variable derived from it (`const next = locked.balanceCents - amount`). LOW otherwise: a check-then-write
+          // (bid ≥ current, then current = bid) or a snapshot copied from another object (`settlement.totalCents`).
+          const rows = [...fn.body.matchAll(/(?:const|let)\s+(\w+)\s*=\s*await\s+[\w.]+\.(?:findUnique|findFirst|findUniqueOrThrow|findFirstOrThrow)\(/g)].map((x) => x[1])
+          const readExpr = new RegExp(`\\b(?:${rows.join("|") || "\\$never"})(?:\\?)?\\.${field}\\b`)
+          const arith = (e) => /[+\-](?!>)/.test(e.replace(/\?\?/g, ""))
+          const derived = new Set()
+          for (const d of fn.body.matchAll(/(?:const|let)\s+(\w+)\s*=\s*([^;\n]+)/g)) if (readExpr.test(d[2]) && arith(d[2])) derived.add(d[1])
+          const direct = readExpr.test(value) && arith(value)
+          const viaDerived = [...derived].some((n) => new RegExp(`\\b${n}\\b`).test(value))
+          const confidence = direct || viaDerived ? "high" : "low"
           findings.push({ file, line, field, value: value.slice(0, 60), confidence, exempt: exempt ? exempt[1] : null })
         }
       }

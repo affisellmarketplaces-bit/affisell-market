@@ -1,0 +1,4 @@
+async function credit(userId: string, pts: number) {
+  const u = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { loyaltyPoints: true } })
+  await prisma.user.update({ where: { id: userId }, data: { loyaltyPoints: u.loyaltyPoints + pts } })
+}
