@@ -11,6 +11,7 @@ import {
   AUTODS_UNCERTAIN_STATUS,
   classifyAutoDsCreateStatus,
 } from "@/lib/autods/create-order-outcome"
+import { decideAutoDsPreCall, parseLegacyCutoff, runAutoDsLookup } from "@/lib/autods/pre-call-check"
 import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { whereOrderAccepts } from "@/lib/orders/order-write-guard"
 import { prisma } from "@/lib/prisma"
@@ -91,6 +92,30 @@ export async function submitPaidOrderToAutoDS(orderId: string): Promise<AutoDsSu
     guarded = await guardSupplierPurchase<Sent>(
       { channel: "autods", path: "autods.submit", keys: [`order:${orderId}`] },
       async () => {
+        // PRE-CALL protection (under the reservation): an order that may already exist at AutoDS is never re-sent.
+        const pre = decideAutoDsPreCall({
+          orderCreatedAt: order.createdAt,
+          legacyCutoff: parseLegacyCutoff(process.env.AUTODS_LEGACY_FEED_RETIRED_AT),
+          lookup: await runAutoDsLookup(orderId),
+        })
+        if (pre.action === "attach_existing") {
+          const attached = await prisma.order.updateMany({
+            where: { id: orderId, OR: [{ autodsOrderId: null }, { autodsOrderId: pre.autodsOrderId }] },
+            data: { autodsOrderId: pre.autodsOrderId, autodsStatus: "PROCESSING" },
+          })
+          console.warn("[autods]", { orderId, autodsOrderId: pre.autodsOrderId, result: "pre_call_found_existing", attached: attached.count })
+          return { kind: "placed", supplierOrderId: pre.autodsOrderId, value: { autodsOrderId: pre.autodsOrderId, remoteStatus: "PROCESSING", existing: true } }
+        }
+        if (pre.action === "do_not_send") {
+          console.warn("[autods]", { orderId, result: "pre_call_refused", reason: pre.reason })
+          // Nothing was sent: the claim is released (rejected = nothing created) and the order goes to ops.
+          await prisma.order.updateMany({
+            where: { id: orderId, autodsOrderId: null },
+            data: { fulfillmentStatus: "MANUAL_REQUIRED", fulfillmentErrors: [{ supplierPurchase: pre.reason }] },
+          })
+          return { kind: "rejected", error: pre.reason, value: null }
+        }
+
         const claim = await prisma.order.updateMany({
           where: { id: orderId, autodsOrderId: null, status: "paid" },
           data: { autodsStatus: "PENDING" },

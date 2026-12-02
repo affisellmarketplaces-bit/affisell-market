@@ -236,6 +236,12 @@ Included: status exactly `paid` (case/space-insensitive), settlement not `REFUND
 5. Policy: `SUPPLIER_PURCHASES_ENABLED`, `autods` in `SUPPLIER_PURCHASE_CHANNELS`, a quota in `SUPPLIER_PURCHASE_DAILY_LIMITS` (start at 1–5) — values per `lib/supplier-purchase/policy.ts`.
 6. The order feed stays disabled (code, not a flag).
 7. A first order watched end to end (claim placed, AutoDS id attached, webhook applied, money invariants clean).
+8. **Pre-call protection** (`lib/autods/pre-call-check.ts`): `AUTODS_LEGACY_FEED_RETIRED_AT` set to the moment the
+   feed / manual era ended (unset = no order is ever sent). Orders created before it are never sent automatically
+   unless a lookup adapter (search AutoDS by `sell_site_order_id`) proves they do not exist. Simulation
+   (`scripts/sql/sim-autods-double-purchase.ts`): engine re-buying an order bought without a claim 834 → 0.
+9. **No manual purchase in the AutoDS dashboard** outside the reservation: ops record it first
+   (`resolve:supplier-purchase-claim`), otherwise a later engine run cannot know it exists without the lookup adapter.
 
 ## Effect of the CLOSED `autods` channel (default after #76)
 

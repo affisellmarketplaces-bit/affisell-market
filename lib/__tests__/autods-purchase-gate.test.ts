@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
  */
 type OrderRow = {
   id: string
+  createdAt: Date
   status: string
   paymentSettlementStatus: string
   autodsOrderId: string | null
@@ -64,6 +65,8 @@ const OPEN = {
   SUPPLIER_PURCHASES_ENABLED: "true",
   SUPPLIER_PURCHASE_CHANNELS: "autods",
   SUPPLIER_PURCHASE_DAILY_LIMITS: "autods=unlimited",
+  // Pre-call protection: orders created after the end of the feed / manual era may be sent (see pre-call-check.ts).
+  AUTODS_LEGACY_FEED_RETIRED_AT: "2026-12-01T00:00:00Z",
 }
 const saved = { ...process.env }
 let orders: Map<string, { status: string; paymentSettlementStatus: string }>
@@ -72,6 +75,7 @@ let claims: ReturnType<typeof memoryClaimStore>
 function paidOrder(): OrderRow {
   return {
     id: "o1",
+    createdAt: new Date("2026-12-05T10:00:00Z"),
     status: "paid",
     paymentSettlementStatus: "PAID",
     autodsOrderId: null,
@@ -310,3 +314,53 @@ describe("A's second review of #76 — R1, R4 and the races around a webhook dur
   })
 })
 
+
+describe("PRE-CALL protection — an order that may already exist at AutoDS is never re-sent (residual doubles of the simulation)", () => {
+  it("cutoff NOT configured → no order is sent (fail closed), order goes to MANUAL_REQUIRED, claim re-claimable", async () => {
+    Object.assign(process.env, OPEN)
+    delete process.env.AUTODS_LEGACY_FEED_RETIRED_AT
+    const r = await submitPaidOrderToAutoDS("o1")
+    expect(r).toMatchObject({ ok: false, error: "autods_legacy_cutoff_unset" })
+    expect(st.posts).toBe(0)
+  })
+  it("order created BEFORE the end of the feed / manual era → never sent automatically (may exist at AutoDS)", async () => {
+    Object.assign(process.env, OPEN, { AUTODS_LEGACY_FEED_RETIRED_AT: "2026-12-10T00:00:00Z" })
+    expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: false, error: "autods_legacy_era_order_needs_check" })
+    expect(st.posts).toBe(0)
+  })
+  it("lookup adapter says FOUND → no POST, the existing AutoDS order is attached (placed)", async () => {
+    Object.assign(process.env, OPEN, { AUTODS_LEGACY_FEED_RETIRED_AT: "2026-12-10T00:00:00Z" })
+    const { setAutoDsLookupAdapter } = await import("@/lib/autods/pre-call-check")
+    setAutoDsLookupAdapter(async () => ({ kind: "found", autodsOrderId: "ADS-OLD" }))
+    try {
+      expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: true, autodsOrderId: "ADS-OLD", alreadyExists: true })
+      expect(st.posts).toBe(0)
+    } finally {
+      setAutoDsLookupAdapter(null)
+    }
+  })
+  it("lookup ERROR → no POST (an unanswered search is never an absence)", async () => {
+    Object.assign(process.env, OPEN)
+    const { setAutoDsLookupAdapter } = await import("@/lib/autods/pre-call-check")
+    setAutoDsLookupAdapter(async () => {
+      throw new Error("autods 503")
+    })
+    try {
+      expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: false })
+      expect(st.posts).toBe(0)
+    } finally {
+      setAutoDsLookupAdapter(null)
+    }
+  })
+  it("lookup ABSENT → sent once, even for a legacy-era order (the adapter proved it does not exist)", async () => {
+    Object.assign(process.env, OPEN, { AUTODS_LEGACY_FEED_RETIRED_AT: "2026-12-10T00:00:00Z" })
+    const { setAutoDsLookupAdapter } = await import("@/lib/autods/pre-call-check")
+    setAutoDsLookupAdapter(async () => ({ kind: "absent" }))
+    try {
+      expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: true, autodsOrderId: "ADS-1" })
+      expect(st.posts).toBe(1)
+    } finally {
+      setAutoDsLookupAdapter(null)
+    }
+  })
+})

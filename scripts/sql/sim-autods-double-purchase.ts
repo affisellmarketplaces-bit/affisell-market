@@ -32,12 +32,17 @@ function prng(seed: number) {
 }
 
 type Step = { kind: "legacy_buy" | "engine_buy" | "event" | "refund"; order: string }
+type Mode = "old" | "c7" | "c7_precall_no_adapter" | "c7_precall_adapter"
+/** Orders created before the end of the feed / manual era (only those can have been bought without a claim). */
+const legacyOf = new Map<string, boolean>()
 function draw(seed: number): Step[] {
   const r = prng(seed)
   const steps: Step[] = []
   for (let i = 0; i < ORDERS; i++) {
     const o = `s${seed}_o${i}`
-    if (r() < 0.25) steps.push({ kind: "legacy_buy", order: o }, { kind: "event", order: o })
+    const legacy = r() < 0.5
+    legacyOf.set(o, legacy)
+    if (legacy && r() < 0.5) steps.push({ kind: "legacy_buy", order: o }, { kind: "event", order: o })
     steps.push({ kind: "engine_buy", order: o })
     if (r() < 0.5) steps.push({ kind: "engine_buy", order: o })
     if (r() < 0.15) steps.push({ kind: "refund", order: o })
@@ -62,17 +67,27 @@ function draw(seed: number): Step[] {
   return ordered
 }
 
-function sqlFor(s: Step, mode: "old" | "c7"): string {
+function sqlFor(s: Step, mode: Mode): string {
   const key = lit(`order:${s.order}`)
   const oid = lit(s.order)
   if (s.kind === "refund") return `UPDATE "Ord" SET "status" = 'refunded', "settlement" = 'REFUNDED' WHERE "id" = ${oid};`
   if (s.kind === "legacy_buy") return `INSERT INTO "SupplierOrder" ("orderId", "via") VALUES (${oid}, 'no_claim');`
   const mark = s.kind === "event" ? `INSERT INTO "EventSeen" ("orderId") VALUES (${oid});\n` : ""
-  if (s.kind === "engine_buy")
+  if (s.kind === "engine_buy") {
+    // PRE-CALL protection (lib/autods/pre-call-check.ts), evaluated under the claim:
+    //   no adapter → a legacy-era order is never sent (goes to ops);
+    //   adapter → an order that already exists at AutoDS (bought without claim) is attached, not re-bought.
+    const legacy = legacyOf.get(s.order) === true
+    if (mode === "c7_precall_no_adapter" && legacy) return `INSERT INTO "ManualQueue" ("orderId") VALUES (${oid}) ON CONFLICT DO NOTHING;`
+    const lookupGuard =
+      mode === "c7_precall_adapter"
+        ? ` AND NOT EXISTS (SELECT 1 FROM "SupplierOrder" x WHERE x."orderId" = ${oid} AND x."via" = 'no_claim')`
+        : ""
     // the engine's order money fence + the REAL claim: buys only an open order whose claim it takes
     return `WITH c AS (${bind(SQL.tryClaim, [key, "'autods'", "'autods.submit'", lit(`tok_${s.order}_${Math.random().toString(36).slice(2, 7)}`)])})
-INSERT INTO "SupplierOrder" ("orderId", "via") SELECT ${oid}, 'engine' FROM c, "Ord" o WHERE o."id" = ${oid} AND o."status" = 'paid';
+INSERT INTO "SupplierOrder" ("orderId", "via") SELECT ${oid}, 'engine' FROM c, "Ord" o WHERE o."id" = ${oid} AND o."status" = 'paid'${lookupGuard};
 UPDATE "SupplierPurchaseClaim" SET "status" = 'placed', "supplierOrderId" = 'ENG-' || "id", "token" = NULL WHERE "id" = ${key} AND "status" = 'claimed';`
+  }
   // signed AutoDS event carrying our id
   const attach = `${mark}UPDATE "SupplierPurchaseClaim" SET "status" = 'placed', "supplierOrderId" = 'ADS-' || ${oid} WHERE ${bind(ATTACH_SUPPLIER_ORDER_SQL.split("WHERE")[1]!, [key, "'autods'"])};`
   if (mode === "old") return attach
@@ -86,11 +101,12 @@ async function main() {
     q(readFileSync("prisma/migrations/20261127120000_supplier_purchase_claim/migration.sql", "utf8"))
     q(`CREATE TABLE "Ord" ("id" text PRIMARY KEY, "status" text NOT NULL, "settlement" text NOT NULL, "adversarial" boolean NOT NULL)`)
     q(`CREATE SEQUENCE "step_seq"`)
+    q(`CREATE TABLE "ManualQueue" ("orderId" text PRIMARY KEY)`)
     q(`CREATE TABLE "SupplierOrder" ("id" serial PRIMARY KEY, "orderId" text NOT NULL, "via" text NOT NULL, "seq" bigint NOT NULL DEFAULT nextval('step_seq'))`)
     q(`CREATE TABLE "EventSeen" ("id" serial PRIMARY KEY, "orderId" text NOT NULL, "seq" bigint NOT NULL DEFAULT nextval('step_seq'))`)
     const result: Record<string, Record<string, number>> = {}
-    for (const mode of ["old", "c7"] as const) {
-      q(`TRUNCATE "Ord", "SupplierOrder", "SupplierPurchaseClaim", "EventSeen"`)
+    for (const mode of ["old", "c7", "c7_precall_no_adapter", "c7_precall_adapter"] as const) {
+      q(`TRUNCATE "Ord", "SupplierOrder", "SupplierPurchaseClaim", "EventSeen", "ManualQueue"`)
       for (let seed = 1; seed <= SEEDS; seed++) {
         const steps = draw(seed)
         const adv = new Set(steps.filter((s) => s.kind === "legacy_buy").map((s) => s.order))
@@ -112,16 +128,23 @@ async function main() {
         double_without_reservation: n(`SELECT count(DISTINCT s."orderId") FROM "SupplierOrder" s WHERE s."via" = 'engine' AND EXISTS (SELECT 1 FROM "SupplierOrder" x WHERE x."orderId" = s."orderId" AND x."via" = 'no_claim')`),
         healthy_bought_once: n(`SELECT count(*) FROM "Ord" o WHERE NOT o."adversarial" AND o."status" = 'paid' AND (SELECT count(*) FROM "SupplierOrder" s WHERE s."orderId" = o."id") = 1`),
         healthy_paid: n(`SELECT count(*) FROM "Ord" o WHERE NOT o."adversarial" AND o."status" = 'paid'`),
+        // who bought FIRST: the claimless buy (feed / manual) then the engine = preventable by a pre-call check;
+        // the engine first then a claimless buy = a human / the legacy feed re-buying what we bought: not our call
+        double_claimless_first: n(`SELECT count(DISTINCT e."orderId") FROM "SupplierOrder" e JOIN "SupplierOrder" x ON x."orderId" = e."orderId" AND x."via" = 'no_claim' WHERE e."via" = 'engine' AND x."seq" < e."seq"`),
+        double_engine_first: n(`SELECT count(DISTINCT e."orderId") FROM "SupplierOrder" e JOIN "SupplierOrder" x ON x."orderId" = e."orderId" AND x."via" = 'no_claim' WHERE e."via" = 'engine' AND x."seq" > e."seq"`),
+        sent_to_ops_instead: n(`SELECT count(*) FROM "ManualQueue"`),
         healthy_paid_unbought: n(`SELECT count(*) FROM "Ord" o WHERE NOT o."adversarial" AND o."status" = 'paid' AND NOT EXISTS (SELECT 1 FROM "SupplierOrder" s WHERE s."orderId" = o."id")`),
       }
     }
     console.log(JSON.stringify(result, null, 2))
     const ok =
       result.old!.double_after_event > 0 && // the simulation SEES the bug on the old clause
-      result.c7!.double_after_event === 0 && // C7 prevents every double purchase it CAN see (event before the buy)
-      result.c7!.double_purchases === result.c7!.double_without_reservation && // what remains = bought before any signal
-      result.c7!.double_purchases <= result.old!.double_purchases &&
-      result.c7!.healthy_bought_once === result.old!.healthy_bought_once // no legitimate purchase blocked
+      result.c7!.double_after_event === 0 && // C7 prevents every double purchase it CAN see
+      result.c7_precall_no_adapter!.double_purchases === 0 && // pre-call: none left, even before any signal
+      result.c7_precall_adapter!.double_claimless_first === 0 && // the engine never re-buys what exists at AutoDS
+      result.c7_precall_adapter!.double_purchases === result.c7_precall_adapter!.double_engine_first &&
+      result.c7_precall_adapter!.healthy_bought_once === result.old!.healthy_bought_once && // with a lookup: no cost
+      result.c7!.healthy_bought_once === result.old!.healthy_bought_once
     console.log(ok ? "SIMULATION: PASS" : "SIMULATION: FAIL")
     process.exit(ok ? 0 : 1)
   })
