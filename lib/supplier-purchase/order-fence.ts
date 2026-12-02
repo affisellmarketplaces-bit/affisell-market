@@ -66,6 +66,19 @@ export function orderFenceVerdict(orderIds: readonly string[], rows: readonly Fe
 export const ORDER_NOT_PURCHASABLE = "order_not_purchasable"
 
 /**
+ * W6 — a grouped purchase (one SupplierFulfillmentOrder = N order lines) is refused WHOLE when ONE line is closed,
+ * disputed or unpaid. The closed line belongs to the refund / dispute flow; its PAID siblings must not be left looking
+ * "in progress" with nothing buying them. Returns the lines of the purchase that are still purchasable (present and not
+ * blocked by the state machine): the caller sends them to the ops queue (MANUAL_REQUIRED), never re-buys them itself.
+ */
+export function purchasableLinesOfRefusedPurchase(orderIds: readonly string[], rows: readonly FencedOrderRow[]): string[] {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const present = [...new Set(orderIds)].filter((id) => byId.has(id))
+  const blocked = new Set(ordersBlockingSupplierPurchase(present.map((id) => byId.get(id)!)).map((b) => b.id))
+  return present.filter((id) => !blocked.has(id)).sort()
+}
+
+/**
  * READ-ONLY report: a claim that BOUGHT (placed), may have bought (claimed / uncertain) or PAID for an order that is now
  * closed or disputed. Joined on the `order:` key; the verdict itself is decided in TypeScript by the same machine.
  */

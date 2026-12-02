@@ -19,6 +19,7 @@ import { resolveFulfillmentChannel } from "@/lib/auto-order/resolve-channel"
 import { logAutoOrder } from "@/lib/auto-order/telemetry"
 import type { BatchRunResult, ShippingAddressPayload, SupplierGroup } from "@/lib/auto-order/types"
 import { prisma } from "@/lib/prisma"
+import { purchasableLinesOfRefusedPurchase } from "@/lib/supplier-purchase/order-fence"
 import { computeShipDeadlineAt } from "@/lib/supplier-ship-sla-shared"
 import {
   marketplaceWholesaleCentsForOption,
@@ -248,6 +249,7 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
           // flow owns it — never push it back into the MANUAL_REQUIRED queue.
           if (code.includes("order_not_purchasable")) {
             logAutoOrder("order_closed_before_purchase", { batchId: batch.id, providerId: group.providerId, code })
+            await sendPaidSiblingsToOps(group, code, batch.id, group.providerId)
           } else if (!code.startsWith("supplier_purchase_already_placed")) {
             for (const l of group.lines) {
               await prisma.order.update({
@@ -288,6 +290,7 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
         })
         // Refused by the order money fence (nothing paid): the order was closed meanwhile — not ops work.
         const orderClosed = (payment.error ?? "").startsWith("order_not_purchasable")
+        if (orderClosed) await sendPaidSiblingsToOps(group, payment.error ?? "order_not_purchasable", batch.id, group.providerId)
         for (const l of orderClosed ? [] : group.lines) {
           await prisma.order.update({
             where: { id: l.orderId },
@@ -369,4 +372,37 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
   }
 
   return finalizeAutoFulfillmentBatch(batch.id)
+}
+
+/**
+ * W6 — the order money fence refused a GROUPED purchase because ONE of its lines is closed / disputed / unpaid. That
+ * line is the refund or dispute flow's; its still-paid siblings go to the ops queue (MANUAL_REQUIRED) instead of being
+ * left "in progress" with nothing buying them. Never re-buys anything; a read failure marks nobody (logged).
+ */
+async function sendPaidSiblingsToOps(group: SupplierGroup, code: string, batchId: string, providerId: string): Promise<void> {
+  const ids = group.lines.map((l) => l.orderId)
+  if (ids.length < 2) return
+  let rows: Array<{ id: string; status: string; paymentSettlementStatus: string }>
+  try {
+    rows = (
+      await prisma.order.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true, paymentSettlementStatus: true },
+      })
+    ).map((r) => ({ id: r.id, status: r.status, paymentSettlementStatus: String(r.paymentSettlementStatus) }))
+  } catch (e) {
+    logAutoOrder("sibling_lines_unread", { batchId, providerId, code, error: e instanceof Error ? e.name : "error" })
+    return
+  }
+  const siblings = purchasableLinesOfRefusedPurchase(ids, rows)
+  for (const orderId of siblings) {
+    await prisma.order.update({
+      where: { id: orderId },
+      data: {
+        fulfillmentStatus: "MANUAL_REQUIRED",
+        fulfillmentErrors: [{ supplierPurchase: code, reason: "sibling_line_not_purchasable" }] as Prisma.InputJsonValue,
+      },
+    })
+  }
+  if (siblings.length > 0) logAutoOrder("paid_siblings_sent_to_ops", { batchId, providerId, code, lines: siblings.length })
 }

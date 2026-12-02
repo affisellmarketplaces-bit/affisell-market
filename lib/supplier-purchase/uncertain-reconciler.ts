@@ -41,10 +41,24 @@ export type SupplierLookup =
  *   3. create is idempotent on OUR key (a resend with the same key returns the existing order, never a second one);
  *   4. distinct answers for "not found" and "error / unauthorised / rate-limited" (an error must never read as absent).
  */
+/**
+ * W7 — what we may have SENT to the supplier for one claim. The claim key (`order:<Order.id>`) is NOT always the
+ * supplier reference: AutoDS receives `Order.id` (`sell_site_order_id`), the batch engine sends `afb-<batchId>-<SFO.id>`
+ * (CJ `orderNumber`) and a line retried in a later batch was sent under ANOTHER reference. So the lookup gets every
+ * candidate, and absence is concluded only when the supplier has none of them.
+ */
+export type LookupTarget = {
+  claimId: string
+  /** null for a non-`order:` key (blind / china): those adapters derive their own reference from claimId. */
+  orderId: string | null
+  /** Every reference that may have been sent, sorted, de-duplicated: the order id + one `afb-…` per batch job. */
+  sentReferences: string[]
+}
+
 export interface SupplierOrderLookupAdapter {
   readonly channel: string
-  /** `claimId` is `order:<Order.id>`; the adapter derives the key it sent to the supplier. Must not throw for "absent". */
-  lookupByOurKey(claimId: string): Promise<SupplierLookup>
+  /** Must search EVERY `target.sentReferences` entry (or use `combineLookups`). Must not throw for "absent". */
+  lookupByOurKey(target: LookupTarget): Promise<SupplierLookup>
   /** True only when the supplier guarantees (3): a resend with the same key cannot create a second order. */
   readonly createIsIdempotentOnOurKey: boolean
 }
@@ -94,6 +108,21 @@ export function needsOpsAlert(claim: UncertainClaim, now: Date, alertAfterMs: nu
   return now.getTime() - claim.updatedAt.getTime() >= alertAfterMs
 }
 
+/**
+ * One answer per candidate reference → one verdict. Any error → error (an unanswered candidate may be the real order);
+ * two DIFFERENT supplier ids → error (two orders exist: a human decides, the claim is never marked from a guess);
+ * one id (possibly found under several references) → found; absent only when EVERY candidate is absent.
+ */
+export function combineLookups(answers: readonly SupplierLookup[]): SupplierLookup {
+  if (answers.length === 0) return { kind: "error", detail: "no_reference_to_search" }
+  const err = answers.find((a) => a.kind === "error")
+  if (err) return err
+  const ids = [...new Set(answers.flatMap((a) => (a.kind === "found" ? [a.supplierOrderId.trim()] : [])))]
+  if (ids.length > 1) return { kind: "error", detail: `several_supplier_orders:${ids.sort().join(",")}` }
+  if (ids.length === 1) return { kind: "found", supplierOrderId: ids[0]! }
+  return { kind: "absent" }
+}
+
 /** Compare-and-set statements: $1 id, $2 the exact error text read ('' for NULL). */
 export const RECONCILE_SQL = {
   listUncertain: `SELECT "id", "channel", "error", "updatedAt" FROM "SupplierPurchaseClaim"
@@ -104,6 +133,10 @@ WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
   // updatedAt is NOT bumped by the notes: the claim's age (ops alert) keeps counting from the purchase attempt.
   noteFirstAbsence: `UPDATE "SupplierPurchaseClaim" SET "error" = 'reconcile:absent_1@' || $3 || ' | ' || coalesce("error", '')
 WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
+  /** W7 — the batch-engine references under which this order line may have been sent ($1 = Order.id). */
+  sentEngineReferences: `SELECT DISTINCT 'afb-' || s."batchId" || '-' || s."id" AS "ref"
+FROM "SupplierFulfillmentOrderLine" l JOIN "SupplierFulfillmentOrder" s ON s."id" = l."supplierFulfillmentOrderId"
+WHERE l."orderId" = $1 ORDER BY 1`,
   confirmAbsence: `UPDATE "SupplierPurchaseClaim" SET "error" = 'reconcile:confirmed_absent@' || $3 || ' | ' || coalesce("error", '')
 WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
 } as const
@@ -124,14 +157,14 @@ export type ReconcileReport = {
 }
 
 /**
- * One pass over a channel's uncertain claims. `lookup` asks the supplier by OUR key (the claim id, e.g. `order:<id>`,
- * which is what we sent as the supplier's external reference). Never throws for one claim; a lookup that throws is an
+ * One pass over a channel's uncertain claims. `lookup` asks the supplier with EVERY reference we may have sent (W7:
+ * `lookupTargetOf` — the order id and each batch-engine `afb-…` reference). Never throws for one claim; a lookup that throws is an
  * `error` (nothing changes).
  */
 export async function reconcileUncertainClaims(args: {
   db: RawDb
   channel: string
-  lookup: (claimId: string) => Promise<SupplierLookup>
+  lookup: (target: LookupTarget) => Promise<SupplierLookup>
   now?: Date
   limit?: number
   minAgeMs?: number
@@ -151,7 +184,7 @@ export async function reconcileUncertainClaims(args: {
     if (needsOpsAlert(claim, now, args.alertAfterMs ?? 2 * 3600_000)) report.opsAlerts.push(claim.id)
     let lookup: SupplierLookup
     try {
-      lookup = await args.lookup(claim.id)
+      lookup = await args.lookup(await lookupTargetOf(args.db, claim.id))
     } catch (e) {
       lookup = { kind: "error", detail: e instanceof Error ? e.message : String(e) }
     }
@@ -178,4 +211,15 @@ export async function reconcileUncertainClaims(args: {
     }
   }
   return report
+}
+
+/**
+ * W7 — every reference that may have been sent for a claim. A failed read THROWS (the runner turns it into a lookup
+ * error: nothing changes), never "no reference" — searching fewer references could conclude a false absence.
+ */
+export async function lookupTargetOf(db: RawDb, claimId: string): Promise<LookupTarget> {
+  if (!claimId.startsWith("order:")) return { claimId, orderId: null, sentReferences: [claimId] }
+  const orderId = claimId.slice("order:".length).trim()
+  const rows = await db.$queryRawUnsafe<Array<{ ref: string }>>(RECONCILE_SQL.sentEngineReferences, orderId)
+  return { claimId, orderId, sentReferences: [...new Set([orderId, ...rows.map((r) => r.ref)])].sort() }
 }

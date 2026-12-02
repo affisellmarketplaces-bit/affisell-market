@@ -131,3 +131,31 @@ describe("engine — an order closed before its purchase is not pushed back into
     expect(pay.indexOf("orderFence(args.held.keys)")).toBeLessThan(pay.indexOf("stripe.transfers.create"))
   })
 })
+
+describe("W6 — a grouped purchase refused because ONE line is closed: the paid siblings go to ops", () => {
+  const row = (id: string, status: string, paymentSettlementStatus: string) => ({ id, status, paymentSettlementStatus })
+  it("returns only the lines still purchasable (sorted); closed / disputed / unpaid / missing lines are excluded", async () => {
+    const { purchasableLinesOfRefusedPurchase } = await import("@/lib/supplier-purchase/order-fence")
+    const rows = [
+      row("b_paid", "paid", "PAID"),
+      row("a_refunded", "refunded", "REFUNDED"),
+      row("c_paid", "paid", "PAID"),
+      row("d_dispute", "disputed", "PAID"),
+    ]
+    expect(purchasableLinesOfRefusedPurchase(["b_paid", "a_refunded", "c_paid", "d_dispute", "e_missing"], rows)).toEqual(["b_paid", "c_paid"])
+  })
+  it("every line closed → nobody is sent to ops (the refund flow owns them all)", async () => {
+    const { purchasableLinesOfRefusedPurchase } = await import("@/lib/supplier-purchase/order-fence")
+    expect(purchasableLinesOfRefusedPurchase(["x", "y"], [row("x", "refunded", "REFUNDED"), row("y", "cancelled", "CANCELLED")])).toEqual([])
+  })
+  it("engine: both refusal points (claim and Stripe transfer fence) call sendPaidSiblingsToOps, which only marks MANUAL_REQUIRED", () => {
+    const src = readFileSync("lib/auto-order/engine.ts", "utf8")
+    const claimRefusal = src.indexOf('logAutoOrder("order_closed_before_purchase"')
+    expect(src.indexOf("await sendPaidSiblingsToOps(group, code, batch.id, group.providerId)")).toBeGreaterThan(claimRefusal)
+    expect(src).toMatch(/if \(orderClosed\) await sendPaidSiblingsToOps\(/)
+    const fn = src.slice(src.indexOf("async function sendPaidSiblingsToOps"))
+    expect(fn).toContain('fulfillmentStatus: "MANUAL_REQUIRED"')
+    expect(fn).not.toMatch(/executeSupplierPayment|dispatchPlaceSupplierOrder|beginSupplierPurchase/) // never re-buys
+    expect(fn).toContain("if (ids.length < 2) return") // a single-line purchase has no sibling
+  })
+})

@@ -35,3 +35,17 @@ describe("uncertain-purchase reconciler — decisions", () => {
     expect(needsOpsAlert(claim(null), min(120), 2 * 3600_000)).toBe(true)
   })
 })
+
+describe("W7 — combineLookups (every reference we may have sent)", () => {
+  it("absent only when every candidate is absent; one id under several references is found; two ids or any error → error", async () => {
+    const { combineLookups } = await import("@/lib/supplier-purchase/uncertain-reconciler")
+    const A = { kind: "absent" as const }
+    const F = (id: string) => ({ kind: "found" as const, supplierOrderId: id })
+    expect(combineLookups([A, A])).toEqual(A)
+    expect(combineLookups([A, F("CJ-1")])).toEqual(F("CJ-1"))
+    expect(combineLookups([F("CJ-1"), F(" CJ-1 ")])).toEqual(F("CJ-1"))
+    expect(combineLookups([F("CJ-1"), F("CJ-2")])).toEqual({ kind: "error", detail: "several_supplier_orders:CJ-1,CJ-2" })
+    expect(combineLookups([F("CJ-1"), { kind: "error", detail: "503" }])).toEqual({ kind: "error", detail: "503" })
+    expect(combineLookups([])).toEqual({ kind: "error", detail: "no_reference_to_search" })
+  })
+})
