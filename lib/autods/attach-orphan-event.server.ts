@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma"
-import { ATTACH_SUPPLIER_ORDER_SQL } from "@/lib/supplier-purchase/reconcile"
+import { ATTACH_SUPPLIER_ORDER_SQL, BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL } from "@/lib/supplier-purchase/reconcile"
 import { AUTODS_UNCERTAIN_STATUS } from "@/lib/autods/create-order-outcome"
 
 /**
@@ -15,7 +15,9 @@ import { AUTODS_UNCERTAIN_STATUS } from "@/lib/autods/create-order-outcome"
  * the claim's state: the caller alerts ops (R3) — a signed AutoDS event with our id PROVES an AutoDS order exists.
  */
 export type OrphanAttachResult =
-  | { attached: true }
+  /** `blockedWithoutReservation`: C7 — the AutoDS order existed with NO blocking claim; one was created (ops alerted). */
+  | { attached: true; blockedWithoutReservation?: true }
+  | { attached: false; reason: "order_not_attachable"; blockedWithoutReservation: true; claimStatus?: string }
   /** `claimStatus`: the claim's state when it could not be attached (`none` = no claim, `unreadable` = read failed). */
   | { attached: false; reason: "invalid" | "claim_not_attachable" | "order_not_attachable" | "failed"; claimStatus?: string }
 
@@ -38,7 +40,19 @@ export async function attachOrphanAutoDsEvent(args: { orderId: string; autodsOrd
   try {
     const attached = await prisma.$transaction(async (tx) => {
       const claim = await tx.$executeRawUnsafe(ATTACH_SUPPLIER_ORDER_SQL, `order:${orderId}`, "autods", autodsOrderId)
-      if (claim !== 1) return "claim_not_attachable" as const
+      if (claim !== 1) {
+        // C7: no blocking reservation for an order AutoDS PROVES it holds (no claim, or a `rejected` one) → make the key
+        // non-purchasable NOW, in this transaction, whatever happens to the order row (it may have another id or be
+        // closed: ops are alerted by the caller). Without this, guardSupplierPurchase would accept a second purchase.
+        const blocked = await tx.$executeRawUnsafe(BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL, `order:${orderId}`, "autods", autodsOrderId)
+        if (blocked !== 1) return "claim_not_attachable" as const
+        const order = await tx.order.updateMany({
+          where: { id: orderId, autodsOrderId: null },
+          data: { autodsOrderId, autodsStatus: "PROCESSING" },
+        })
+        console.error("[autods]", { orderId, autodsOrderId, result: "supplier_order_without_reservation_blocked", orderAttached: order.count === 1 })
+        return order.count === 1 ? ("blocked_and_attached" as const) : ("blocked_only" as const)
+      }
       const order = await tx.order.updateMany({
         where: { id: orderId, autodsOrderId: null, autodsStatus: { in: [AUTODS_UNCERTAIN_STATUS, "PENDING"] } },
         data: { autodsOrderId, autodsStatus: "PROCESSING" },
@@ -48,6 +62,9 @@ export async function attachOrphanAutoDsEvent(args: { orderId: string; autodsOrd
       return true as const
     })
     if (attached === true) return { attached: true }
+    if (attached === "blocked_and_attached") return { attached: true, blockedWithoutReservation: true }
+    if (attached === "blocked_only")
+      return { attached: false, reason: "order_not_attachable", blockedWithoutReservation: true, claimStatus: await claimStatus() }
     return { attached: false, reason: attached, claimStatus: await claimStatus() }
   } catch (e) {
     console.warn("[autods]", {

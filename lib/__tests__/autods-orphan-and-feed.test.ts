@@ -18,8 +18,8 @@ vi.mock("@/lib/prisma", () => {
   const order = {
     updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
       const o = st.order
-      const inList = (where.autodsStatus as { in: string[] }).in
-      if (!o || o.id !== where.id || o.autodsOrderId !== null || !inList.includes(o.autodsStatus as string)) return { count: 0 }
+      const inList = (where.autodsStatus as { in: string[] } | undefined)?.in
+      if (!o || o.id !== where.id || o.autodsOrderId !== null || (inList && !inList.includes(o.autodsStatus as string))) return { count: 0 }
       Object.assign(o, data)
       return { count: 1 }
     }),
@@ -34,8 +34,14 @@ vi.mock("@/lib/prisma", () => {
   }
   const tx = {
     order,
-    $executeRawUnsafe: vi.fn(async (_sql: string, key: string, channel: string, supplierOrderId: string) => {
+    $executeRawUnsafe: vi.fn(async (sql: string, key: string, channel: string, supplierOrderId: string) => {
       const c = st.claims.get(key)
+      if (sql.includes("INSERT INTO")) {
+        // C7 block: no claim, or a rejected one → placed with the supplier id; anything else untouched
+        if (c && c.status !== "rejected") return 0
+        st.claims.set(key, { status: "placed", channel, supplierOrderId })
+        return 1
+      }
       if (!c || c.channel !== channel || !["uncertain", "claimed"].includes(c.status)) return 0
       st.claims.set(key, { ...c, status: "placed", supplierOrderId })
       return 1
@@ -104,15 +110,32 @@ describe("D2 — orphan AutoDS event attached by OUR id", () => {
     expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({ attached: false, claimStatus: "placed" })
   })
 
-  it("a REFUSED (rejected) purchase or another channel's claim is never re-attached", async () => {
+  it("C7: a REJECTED claim (resolved 'absent' by hand) + signed AutoDS event → key BLOCKED (placed with the AutoDS id), order attached, flagged", async () => {
     st.claims.set("order:o1", { status: "rejected", channel: "autods", supplierOrderId: null })
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toEqual({
-      attached: false,
-      reason: "claim_not_attachable",
-      claimStatus: "rejected", // R3: the caller alerts ops with this
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toEqual({ attached: true, blockedWithoutReservation: true })
+    expect(st.claims.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-7" })
+    expect(st.order).toMatchObject({ autodsOrderId: "ADS-7" })
+  })
+
+  it("C7: NO claim at all (bought through a path without a reservation) → a blocking claim is created", async () => {
+    st.claims.delete("order:o1")
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-9" })).toEqual({ attached: true, blockedWithoutReservation: true })
+    expect(st.claims.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-9", channel: "autods" })
+  })
+
+  it("C7: no claim + order already carrying ANOTHER AutoDS id → key blocked anyway, order untouched, flagged", async () => {
+    st.claims.delete("order:o1")
+    st.order = { id: "o1", autodsOrderId: "OTHER", autodsStatus: "PROCESSING" }
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({
+      attached: false, reason: "order_not_attachable", blockedWithoutReservation: true, claimStatus: "placed",
     })
+    expect(st.order.autodsOrderId).toBe("OTHER")
+  })
+
+  it("another channel's IN-FLIGHT claim is never touched (neither attached nor blocked)", async () => {
     st.claims.set("order:o1", { status: "uncertain", channel: "cj", supplierOrderId: null })
-    expect((await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).attached).toBe(false)
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({ attached: false, reason: "claim_not_attachable" })
+    expect(st.claims.get("order:o1")).toMatchObject({ status: "uncertain", channel: "cj" })
     expect(st.order!.autodsOrderId).toBeNull()
   })
 

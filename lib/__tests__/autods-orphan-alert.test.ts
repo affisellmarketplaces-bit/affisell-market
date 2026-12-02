@@ -52,6 +52,14 @@ describe("R3 — signed orphan event that cannot be attached", () => {
     expect(st.alerts[0]).toContain("claim rejected")
   })
 
+  it("C7: key blocked because AutoDS held an order WITHOUT reservation → ops alert 'WITHOUT a reservation', exactly one", async () => {
+    st.attach = { attached: false, reason: "order_not_attachable", blockedWithoutReservation: true, claimStatus: "placed" }
+    await event("o1", true)
+    expect(st.alerts).toHaveLength(1)
+    expect(st.alerts[0]).toContain("WITHOUT a reservation")
+    expect(st.alerts[0]).toContain("blocked")
+  })
+
   it("order already carrying another AutoDS id → alert too", async () => {
     st.attach = { attached: false, reason: "order_not_attachable", claimStatus: "uncertain" }
     await event("o1", true)

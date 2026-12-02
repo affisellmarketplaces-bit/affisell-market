@@ -69,7 +69,15 @@ export async function applyAutoDsTrackingUpdate(args: {
   if (!order && sellSite && args.allowAttachBySellSiteOrderId) {
     const attach = await attachOrphanAutoDsEvent({ orderId: sellSite, autodsOrderId })
     if (attach.attached) order = await findOrder()
-    else if (attach.reason !== "invalid") {
+    if ("blockedWithoutReservation" in attach && attach.blockedWithoutReservation) {
+      // C7: AutoDS held an order with NO blocking reservation on our side (bought through a path without a claim, or a
+      // purchase resolved "absent" by hand). The key is now blocked (no second purchase); a person must check it.
+      await runAfterResponse("autods_order_without_reservation_alert", () =>
+        opsWebhookAlert(
+          `[autods] AutoDS order ${autodsOrderId} exists for our order ${sellSite} WITHOUT a reservation on our side. New purchases of it are now blocked. Check how it was bought and whether a duplicate exists.`,
+        ),
+      )
+    } else if (!attach.attached && attach.reason !== "invalid") {
       // R3: a SIGNED AutoDS event carrying our id PROVES AutoDS holds an order for it, yet it cannot be attached — e.g.
       // the purchase was resolved "rejected" by hand (then re-buyable: a second purchase is possible), or the order
       // already has another AutoDS id (two AutoDS orders). Never silent.

@@ -81,5 +81,19 @@ export const ATTACH_SUPPLIER_ORDER_SQL = `UPDATE "SupplierPurchaseClaim"
 SET "status" = 'placed', "supplierOrderId" = $3, "error" = 'attached_by_supplier_event: ' || coalesce("error", ''), "updatedAt" = now()
 WHERE "id" = $1 AND "channel" = $2 AND "status" IN ('uncertain', 'claimed')`
 
+/**
+ * C7 (A's alert 02/12, claim-lifecycle invariant): a supplier order that appears for a key with NO blocking claim
+ * (no row at all, or a `rejected` one — e.g. resolved "absent" by hand, or bought through a path without a claim)
+ * must block every new purchase of that key. Creates the claim as `placed` with the supplier's id, or turns the
+ * `rejected` claim into `placed`. Never touches a claim that is in flight / uncertain (ATTACH handles those) or already
+ * placed (a different id there = two supplier orders: alert, never overwrite). $1 key · $2 channel · $3 supplier id.
+ */
+export const BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL = `INSERT INTO "SupplierPurchaseClaim" ("id", "channel", "path", "status", "supplierOrderId", "attempts", "error", "createdAt", "updatedAt")
+VALUES ($1, $2, 'supplier_event.no_reservation', 'placed', $3, 0, 'blocked_by_supplier_event: supplier order seen without a blocking reservation', now(), now())
+ON CONFLICT ("id") DO UPDATE SET "status" = 'placed', "supplierOrderId" = EXCLUDED."supplierOrderId", "channel" = EXCLUDED."channel",
+  "token" = NULL, "error" = 'blocked_by_supplier_event (was rejected): ' || coalesce("SupplierPurchaseClaim"."error", ''), "updatedAt" = now()
+WHERE "SupplierPurchaseClaim"."status" = 'rejected'
+RETURNING "id"`
+
 export const ANOMALY_SQL = `SELECT "id", "channel", "path", "status", "supplierOrderId", "paidCents", "paymentRef", "error", "updatedAt"
 FROM "SupplierPurchaseClaim" WHERE "status" IN ('claimed', 'uncertain') ORDER BY "updatedAt"`
