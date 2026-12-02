@@ -3,11 +3,20 @@ import { matchesWhere, type Row } from "@/lib/orders/where-eval"
 export { matchesWhere, type Row }
 
 /** Fake `db.order.updateMany` over in-memory rows; `beforeEach(call)` lets a test land a concurrent write first. */
-export function fakeOrderDb(rows: Row[], beforeEach?: (callIndex: number, rows: Row[]) => void) {
+export function fakeOrderDb(rows: Row[], beforeEach?: (callIndex: number, rows: Row[]) => void, opts: { withCount?: boolean } = {}) {
   const calls: Array<{ where: Record<string, unknown>; data: Record<string, unknown>; count: number }> = []
   return {
     calls,
+    reads: 0,
     order: {
+      ...(opts.withCount
+        ? {
+            async count(raw: unknown) {
+              const args = raw as { where?: Record<string, unknown> }
+              return rows.filter((r) => matchesWhere(r, args.where ?? {})).length
+            },
+          }
+        : {}),
       async updateMany(raw: unknown) {
         const args = raw as { where?: unknown; data: unknown }
         beforeEach?.(calls.length, rows)

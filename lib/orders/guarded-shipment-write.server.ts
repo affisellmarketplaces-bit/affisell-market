@@ -45,8 +45,9 @@ export type ShipmentWriteInput = {
   /**
    * Optional: "the order has not progressed past this event" as a DATABASE condition (e.g. for a SHIPPED event:
    * `{ fulfillmentStatus: { notIn: ["DELIVERED"] } }`). Added to every write; when it is what stops the write, the
-   * outcome is `stale` (nothing but `alwaysData` written) — a late / out-of-order event decided in the statement
+   * outcome is `stale` (nothing written) — a late / out-of-order event decided in the statement
    * itself, not on the snapshot, so two events of different stages processed at once cannot move the order backwards.
+   * A stale outcome writes nothing at all (see `notWritten`).
    */
   progressGuard?: Prisma.OrderWhereInput
   now?: Date
@@ -62,10 +63,16 @@ export type ShipmentWriteOutcome =
       trackingFirst?: boolean
     }
   | { kind: "refused"; reason: "order_closed" | "order_unpaid" | "closed_meanwhile"; trackingKept: boolean }
-  /** Only with `progressGuard`: the order is open but already further along — nothing but `alwaysData` written. */
+  /** Only with `progressGuard`: the order is open but already further along — NOTHING written (not even `alwaysData`). */
   | { kind: "stale"; first: false }
 
-type Db = { order: { updateMany(args: Prisma.OrderUpdateManyArgs): Promise<{ count: number }> } }
+type Db = {
+  order: {
+    updateMany(args: Prisma.OrderUpdateManyArgs): Promise<{ count: number }>
+    /** Optional (the Prisma client and transaction clients have it): lets the stale probe be a pure read. */
+    count?(args: { where: Prisma.OrderWhereInput }): Promise<number>
+  }
+}
 
 async function refuse(
   db: Db,
@@ -120,14 +127,18 @@ export async function writeOrderShipment(db: Db, input: ShipmentWriteInput): Pro
       })
     ).count > 0
 
-  /** Every write failed: closed meanwhile, or (with a progress guard) open but further along → stale. */
+  /**
+   * Every write failed: closed meanwhile, or (with a progress guard) open but already further along → stale.
+   * A stale event writes NOTHING — not even `alwaysData`: its facts are OLDER than what the order already holds, so
+   * writing them would move the writer's own mirror columns backwards (AutoDS: `autodsStatus` DELIVERED → SHIPPED for
+   * good in the admin panel; → PROCESSING puts the order back in the AutoDS poller; → FAILED shows a shipped order as
+   * failed to ops). The probe is a read when the client offers `count`, else a no-op update of the same row.
+   */
   const notWritten = async (): Promise<ShipmentWriteOutcome> => {
     if (input.progressGuard) {
-      const probe = await db.order.updateMany({
-        where: { ...whereOrderAccepts("shipment_facts", orderId), NOT: input.progressGuard },
-        data: input.alwaysData && Object.keys(input.alwaysData).length > 0 ? input.alwaysData : { id: orderId },
-      })
-      if (probe.count > 0) return { kind: "stale", first: false }
+      const where: Prisma.OrderWhereInput = { AND: [whereOrderAccepts("shipment_facts", orderId), { NOT: input.progressGuard }] }
+      const progressed = db.order.count ? (await db.order.count({ where })) > 0 : (await db.order.updateMany({ where, data: { id: orderId } })).count > 0
+      if (progressed) return { kind: "stale", first: false }
     }
     return refuse(db, input, "closed_meanwhile")
   }
