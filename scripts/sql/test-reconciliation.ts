@@ -161,6 +161,19 @@ async function main() {
       JSON.stringify(fa.filter((f) => f.code === "agent_balance_drift").map((f) => `${f.refs.agentId}:${f.severity}:${f.observed}`)))
     check("consistent agents (ag_ok, ag_unres, ag_fresh, ag_rev, ag_paidrev) produce no drift", !fa.some((f) => f.code.startsWith("agent_balance") && f.refs.agentId !== "ag_double" && f.refs.agentId !== "ag_lost"))
 
+    // 2c. edge cases: no ledger + zero balance → nothing; a balance set by hand / seed without ledger → drift (known,
+    //     documented false positive: the action is "explain it", never "fix the balance"); reversal before the window → not listed
+    q(`INSERT INTO "SourcingAgent" VALUES ('ag_new',0),('ag_seeded',1500),('ag_oldrev',5000)`)
+    q(`INSERT INTO "AgentLedgerEntry" ("id","agentId","type","amountCents","balanceAfterCents","stripeTransferId","idempotencyKey","createdAt") VALUES
+        ('c8','ag_oldrev','CREDIT',5000,5000,NULL,NULL,now() - interval '90 days'),
+        ('d8','ag_oldrev','DEBIT',5000,0,NULL,'withdraw:ag_oldrev:k1',now() - interval '90 days'),
+        ('r8','ag_oldrev','CREDIT',5000,5000,NULL,'withdraw-reversal:d8',now() - interval '90 days')`)
+    const fe = await runReconciliation(readOnly, { since, checks: ["agent_withdrawals"] })
+    check("edge: new agent (no ledger, balance 0) → nothing", !fe.some((f) => f.refs.agentId === "ag_new"))
+    check("edge: balance without any ledger entry (seed / manual edit) → drift high, gap = full balance", fe.some((f) => f.refs.agentId === "ag_seeded" && f.code === "agent_balance_drift" && f.severity === "high" && f.observed.includes("gap 1500")))
+    check("edge: a reversal older than the report window is not re-listed; its agent is consistent", !fe.some((f) => f.refs.ledgerEntryId === "d8" || f.refs.agentId === "ag_oldrev"))
+    check("edge: no finding proposes an automatic fix (every action is a lookup or an owner/ops decision)", fe.filter((f) => f.domain === "agent_payout").every((f) => !/automatic|auto-?fix|UPDATE /i.test(f.proposedAction)))
+
     // 3. a check that cannot run is reported, never silently skipped
     q(`DROP TABLE "ProcessedWebhook"`)
     const f3 = await runReconciliation(readOnly, { since, checks: ["stripe_webhooks", "status_vs_settlement"] })
