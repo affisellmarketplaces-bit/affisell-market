@@ -10,7 +10,7 @@ import { baseOrderRow, createFakeOrderDb } from "./helpers/fake-order-db"
  */
 
 const fake = vi.hoisted(() => ({ db: null as null | ReturnType<typeof import("./helpers/fake-order-db").createFakeOrderDb> }))
-const hooks = vi.hoisted(() => ({ onValidate: null as null | (() => void), alerts: [] as string[], payouts: [] as string[], releases: [] as string[], shippedMails: [] as string[], trackingEvents: [] as string[] }))
+const hooks = vi.hoisted(() => ({ verifiedBy: "format" as string, validateArgs: [] as Array<Record<string, unknown>>, registered: [] as string[], onValidate: null as null | (() => void), alerts: [] as string[], payouts: [] as string[], releases: [] as string[], shippedMails: [] as string[], trackingEvents: [] as string[] }))
 
 vi.mock("@/lib/prisma", () => ({
   get prisma() {
@@ -39,9 +39,16 @@ vi.mock("@/lib/trusted-carriers-shared", () => ({
   isTrustedCarrierLabelForCountry: () => true,
 }))
 vi.mock("@/lib/ship-tracking-validate", () => ({
-  validateShipTrackingForShip: async () => {
+  validateShipTrackingForShip: async (a: Record<string, unknown>) => {
+    hooks.validateArgs.push(a)
     hooks.onValidate?.()
-    return { ok: true, normalized: "TRK123", verifiedBy: "format" }
+    return { ok: true, normalized: "TRK123", verifiedBy: hooks.verifiedBy }
+  },
+}))
+vi.mock("@/lib/aftership-tracking", () => ({
+  registerAfterShipTracking: async (a: { orderId: string }) => {
+    hooks.registered.push(a.orderId)
+    return true
   },
 }))
 vi.mock("@/lib/order-tracking-event", () => ({ recordOrderTrackingEvent: async (e: { orderId: string }) => void hooks.trackingEvents.push(e.orderId) }))
@@ -88,6 +95,9 @@ beforeEach(() => {
   fake.db = createFakeOrderDb()
   fake.db.seed(baseOrderRow())
   hooks.onValidate = null
+  hooks.verifiedBy = "format"
+  hooks.validateArgs = []
+  hooks.registered = []
   hooks.alerts = []
   hooks.payouts = []
   hooks.releases = []
@@ -149,6 +159,27 @@ describe("supplier route — mark_shipped (step 4)", () => {
     expect(fake.db!.row().trackingNumber).toBe("OTHER")
     expect(fake.db!.state.notifications).toEqual([])
     expect(hooks.payouts).toEqual([])
+  })
+})
+
+describe("carrier registration happens only after the guarded write (step 4)", () => {
+  it.each([["supplier route", () => ship()], ["manual mark-shipped", () => manualShip()]])("%s: validation never registers; a shipped order is registered once", async (_l, run) => {
+    hooks.verifiedBy = "aftership"
+    expect((await run()).status).toBe(200)
+    expect(hooks.validateArgs.every((a) => a.register === false)).toBe(true)
+    expect(hooks.registered).toEqual(["o1"])
+  })
+
+  it.each([["supplier route", () => ship()], ["manual mark-shipped", () => manualShip()]])("%s: refund landing during validation → NO carrier registration", async (_l, run) => {
+    hooks.verifiedBy = "aftership"
+    hooks.onValidate = refund
+    expect((await run()).status).toBe(409)
+    expect(hooks.registered).toEqual([])
+  })
+
+  it("format-only verification (no AfterShip) registers nothing, as before", async () => {
+    expect((await ship()).status).toBe(200)
+    expect(hooks.registered).toEqual([])
   })
 })
 

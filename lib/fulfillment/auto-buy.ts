@@ -23,6 +23,7 @@ import { notifyOrderCancelled } from "@/lib/emails/notify-order-cancelled"
 import { prisma } from "@/lib/prisma"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { recordSupplierOrderPlaced, supplierOrderOnClosedOrderAlert } from "@/lib/orders/supplier-order-record.server"
+import { ordersBlockingSupplierPurchase } from "@/lib/orders/order-write-guard"
 import { opsWebhookAlert } from "@/lib/ops-webhook"
 export const MAX_ATTEMPTS = 3
 const RETRY_DELAY_MS = 10 * 60 * 1000
@@ -183,6 +184,8 @@ export async function processAutoBuyFulfillmentLog(fulfillmentLogId: string): Pr
       order: {
         select: {
           id: true,
+          status: true,
+          paymentSettlementStatus: true,
           variantLabel: true,
           quantity: true,
           shippingAddress: true,
@@ -232,6 +235,19 @@ export async function processAutoBuyFulfillmentLog(fulfillmentLogId: string): Pr
       orderId: log.orderId,
       supplierOrderIdTail: existingSupplierOrderId.supplierOrderId.slice(-6),
     })
+    return
+  }
+
+  // Step 4: money first — never create a virtual card nor ask AliExpress for an order that is closed / never paid /
+  // disputed (the purchase guard would refuse it too, but only after the card exists, and failAutoBuy would then start
+  // the stock-out refund pipeline on an order that is already refunded). Terminal: no retry, no refund.
+  const blocked = ordersBlockingSupplierPurchase([{ id: log.orderId, status: log.order.status, paymentSettlementStatus: log.order.paymentSettlementStatus }])[0]
+  if (blocked) {
+    await prisma.fulfillmentLog.update({
+      where: { id: log.id },
+      data: { status: "FAILED", errorMsg: `ORDER_NOT_PURCHASABLE:${blocked.reason}` },
+    })
+    logAutoBuy("order_not_purchasable", { orderId: log.orderId, reason: blocked.reason })
     return
   }
 

@@ -17,6 +17,7 @@ import {
   isTrustedCarrierLabelForCountry,
 } from "@/lib/trusted-carriers-shared"
 import { validateShipTrackingForShip } from "@/lib/ship-tracking-validate"
+import { registerAfterShipTracking } from "@/lib/aftership-tracking"
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import {
   assertSupplierMayRegisterTracking,
@@ -169,7 +170,9 @@ export async function PATCH(
     trackingNumber: tracking,
     orderId,
     customerEmail: existing.customerEmail,
-    register: true,
+    // Step 4: registration with the carrier happens only AFTER the guarded write shipped the order (below) — never
+    // for an order refunded / cancelled while the supplier was validating.
+    register: false,
   })
   if (!trackingCheck.ok) {
     return Response.json({ error: trackingCheck.message, code: trackingCheck.code, params: trackingCheck.params }, { status: 400 })
@@ -254,6 +257,10 @@ export async function PATCH(
     return Response.json({ error: "Order is not awaiting shipment", code: "order_not_shippable" }, { status: 409 })
   }
   const updated = result.order
+  if (trackingCheck.verifiedBy === "aftership") {
+    // Same registration validateShipTrackingForShip used to do up front — now only once the order really shipped.
+    void registerAfterShipTracking({ trackingNumber: normalizedTracking, carrier, orderId, customerEmail: existing.customerEmail })
+  }
 
   void notifyMarketplaceOrderShipped(updated.id, {
     trackingNumber: normalizedTracking,
