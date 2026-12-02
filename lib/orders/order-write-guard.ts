@@ -86,3 +86,14 @@ export function ordersBlockingSupplierPurchase(
   }
   return out
 }
+
+/**
+ * DATABASE form of "may this order still be bought from a supplier?" — the same rule as
+ * `ordersBlockingSupplierPurchase` (machine refuses `fulfilment_started` for a money reason: closed, never paid,
+ * disputed), as a `where` clause, so a LIST of orders offered to a purchasing partner (e.g. the WooCommerce-compatible
+ * order feed AutoDS imports from) can never include an order nobody pays for. Proven equal to
+ * `ordersBlockingSupplierPurchase` on the status × settlement grid (`order-write-guard.test.ts`).
+ */
+export function whereOrderPurchasable(): Prisma.OrderWhereInput {
+  return { AND: [notClosed(), notUnpaid(), { status: { notIn: DISPUTED_STATUS_SPELLINGS } }] }
+}
