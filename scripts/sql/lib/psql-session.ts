@@ -97,6 +97,11 @@ export class PsqlSession implements RawDb {
     }
   }
 
+  /** Raw statement (BEGIN / COMMIT / ROLLBACK, or any SQL): returns psql's text output. For race benches. */
+  exec(sql: string): Promise<string> {
+    return this.run(sql)
+  }
+
   async close(): Promise<void> {
     this.proc.stdin.end("\\q\n")
     await new Promise((r) => this.proc.on("close", r))
