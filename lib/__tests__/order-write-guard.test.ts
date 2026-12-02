@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { isClosed, transitionOrder, type OrderState } from "@/lib/orders/order-state-machine"
-import { whereOrderAccepts } from "@/lib/orders/order-write-guard"
+import { ordersBlockingSupplierPurchase, whereOrderAccepts, whereOrderPurchasable } from "@/lib/orders/order-write-guard"
 
 import { matchesWhere } from "./helpers/order-where-eval"
 
@@ -46,6 +46,14 @@ describe("whereOrderAccepts ≡ order state machine (every status × settlement)
     const bad = GRID.filter((s) => {
       const machine = transitionOrder(s, { type: "fulfilment_started" }).outcome !== "refuse"
       return matchesWhere(row(s), whereOrderAccepts("preparing_status", "o1")) !== machine
+    })
+    expect(bad).toEqual([])
+  })
+
+  it("whereOrderPurchasable: matches exactly the orders ordersBlockingSupplierPurchase lets through", () => {
+    const bad = GRID.filter((s) => {
+      const blocked = ordersBlockingSupplierPurchase([{ id: "o1", ...s }]).length > 0
+      return matchesWhere(row(s), whereOrderPurchasable()) === blocked
     })
     expect(bad).toEqual([])
   })
