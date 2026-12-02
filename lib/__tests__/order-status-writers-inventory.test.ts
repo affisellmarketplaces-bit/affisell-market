@@ -42,10 +42,10 @@ export const STATUS_WRITERS: Record<string, Entry> = {
   // ── Shipping / fulfilment (the #68 class of defect: can a "shipped" re-open a closed order?) ──────────────────────
   // Step 2: "preparing" is a conditional write (whereOrderAccepts); shipments go through writeOrderShipment.
   "lib/fulfillment/orchestrator.ts": { model: "order", event: "preparing (auto-buy) — shipped via MIGRATED writer", guard: "guarded", risk: "low" },
-  "lib/fulfillment/auto-buy.ts": { model: "order", event: "paid / fulfilling / shipped (auto-buy)", guard: "partial", risk: "medium" },
-  "app/api/supplier/orders/[orderId]/route.ts": { model: "order", event: "preparing / shipped (supplier action)", guard: "partial", risk: "medium" },
-  "app/api/orders/[id]/mark-shipped/route.ts": { model: "order", event: "shipped (manual)", guard: "partial", risk: "low" },
-  "lib/aliexpress-fulfill-order.ts": { model: "order", event: "fulfilling (AliExpress)", guard: "none", risk: "medium" },
+  // Step 4: "preparing" in ONE statement conditioned by whereOrderAccepts("preparing_status"); "shipped" is MIGRATED.
+  "app/api/supplier/orders/[orderId]/route.ts": { model: "order", event: "preparing (supplier action) — shipped via MIGRATED writer", guard: "guarded", risk: "low" },
+  // Step 4: the ONE writer of "fulfilling" (AliExpress DS fulfil, auto-buy, dry run) — whereOrderMayRecordSupplierOrder.
+  "lib/orders/supplier-order-record.server.ts": { model: "order", event: "fulfilling (supplier order placed)", guard: "guarded", risk: "low" },
   "lib/digital-delivery/instant-fulfill.ts": { model: "order", event: "shipped (digital delivery)", guard: "none", risk: "medium" },
   "lib/booking/confirm-pass.ts": { model: "order", event: "shipped (booking pass)", guard: "none", risk: "medium" },
   // ── Payment ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -54,7 +54,8 @@ export const STATUS_WRITERS: Record<string, Entry> = {
   "lib/marketplace-checkout.ts": { model: "order", event: "order created (pending)", guard: "none", risk: "low" },
   "lib/boutique/create-reseller-order.server.ts": { model: "order", event: "order created (reseller)", guard: "none", risk: "low" },
   "lib/stripe-checkout-session-expired.ts": { model: "order", event: "cancelled (checkout expired)", guard: "none", risk: "low" },
-  "lib/stripe-lightning.ts": { model: "order", event: "transfers_settled (Lightning)", guard: "none", risk: "medium" },
+  // Step 4: claim carries whereOrderPayable; SETTLED only under SETTLEMENT_MAY_SETTLE (G3).
+  "lib/stripe-lightning.ts": { model: "order", event: "transfers_settled (Lightning)", guard: "guarded", risk: "low" },
   "lib/transfers/process-transfers.ts": { model: "order", event: "transfers_settled", guard: "guarded", risk: "low" },
   // ── Refunds, disputes, cancellations ─────────────────────────────────────────────────────────────────────────────
   "lib/stripe-commission-refund.ts": { model: "order", event: "refund_partial / refund_full", guard: "none", risk: "low" },
@@ -81,12 +82,17 @@ export const STATUS_WRITERS: Record<string, Entry> = {
  * themselves any more (the scan must not find them) and must call `writeOrderShipment`; the central writer must keep
  * its conditional clauses. A regression (someone re-adds `prisma.order.update({ … status: "shipped" })`) fails here.
  */
-export const MIGRATED_WRITERS: Record<string, { event: string; via: string }> = {
+export const MIGRATED_WRITERS: Record<string, { event: string; via: string | string[] }> = {
   "lib/suppliers/sync-order-status.ts": { event: "shipped/delivered (partner status cron)", via: "writeOrderShipment" },
   "lib/autods/apply-tracking-update.ts": { event: "shipped/delivered (AutoDS)", via: "writeOrderShipment" },
   "lib/fulfillment/orchestrator.ts": { event: "shipped (fulfilment group tracking)", via: "writeOrderShipment" },
   // Step 3: #68's route — closes its dispute race and its duplicate notifications.
   "app/api/webhooks/supplier-order/route.ts": { event: "shipped/delivered (partner webhook, #68)", via: "writeOrderShipment" },
+  // Step 4: the five writers left after step 3 (Lightning is listed above as guarded: it writes no order status).
+  "app/api/supplier/orders/[orderId]/route.ts": { event: "shipped (supplier action)", via: "writeOrderShipment" },
+  "app/api/orders/[id]/mark-shipped/route.ts": { event: "shipped (manual)", via: "writeOrderShipment" },
+  "lib/aliexpress-fulfill-order.ts": { event: "fulfilling (AliExpress DS)", via: "recordSupplierOrderPlaced" },
+  "lib/fulfillment/auto-buy.ts": { event: "fulfilling / shipped (auto-buy)", via: ["recordSupplierOrderPlaced", "writeOrderShipment"] },
 }
 const CENTRAL_WRITER = "lib/orders/guarded-shipment-write.server.ts"
 
@@ -180,11 +186,30 @@ describe("Order / BlindDropshipOrder status writers — inventory (state machine
     const problems: string[] = []
     for (const [f, m] of Object.entries(MIGRATED_WRITERS)) {
       const src = readFileSync(join(ROOT, f), "utf8")
-      if (!src.includes(`${m.via}(`)) problems.push(`${f}: does not call ${m.via}`)
+      for (const via of Array.isArray(m.via) ? m.via : [m.via]) {
+        if (!src.includes(`${via}(`)) problems.push(`${f}: does not call ${via}`)
+      }
+      if (/status:\s*"fulfilling"/.test(src) && !src.includes("recordSupplierOrderPlaced(")) problems.push(`${f}: writes "fulfilling" itself`)
       if (/\b(?:prisma|tx|fulfillmentPrisma)\.order\.update\s*\(/.test(src)) problems.push(`${f}: unconditional order.update is back`)
       if (/status:\s*"(shipped|delivered|completed)"/.test(src)) problems.push(`${f}: writes a shipped/delivered status itself`)
     }
     expect(problems).toEqual([])
+  })
+
+  it("step 4: the money conditions stay in the statements (supplier order record, Lightning claim + settlement, preparing)", () => {
+    const rec = readFileSync(join(ROOT, "lib/orders/supplier-order-record.server.ts"), "utf8")
+    expect(rec).toContain("whereOrderMayRecordSupplierOrder(orderId)")
+    expect(rec).not.toMatch(/\.order\.update\s*\(/)
+    const ln = readFileSync(join(ROOT, "lib/stripe-lightning.ts"), "utf8")
+    expect(ln).toContain("whereOrderPayable(orderId)")
+    expect(ln).toContain("SETTLEMENT_MAY_SETTLE")
+    expect(ln).not.toMatch(/\.order\.update\s*\(/)
+    // Step 4b: process-transfers decides SETTLED in the statement too (no snapshot-computed settlement write).
+    const pt = readFileSync(join(ROOT, "lib/transfers/process-transfers.ts"), "utf8")
+    expect(pt).toContain("SETTLEMENT_MAY_SETTLE")
+    expect(pt).not.toMatch(/paymentSettlementStatus\s*=\s*settlementAfterTransfersSucceeded/)
+    const sup = readFileSync(join(ROOT, "app/api/supplier/orders/[orderId]/route.ts"), "utf8")
+    expect(sup).toContain('whereOrderAccepts("preparing_status", orderId)')
   })
 
   it("the central writer keeps its conditional clauses and the first-shipment claim", () => {
