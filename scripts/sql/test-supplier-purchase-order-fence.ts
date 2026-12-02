@@ -116,7 +116,7 @@ async function main() {
   process.env.PGDATABASE = DB
   db(readFileSync("prisma/migrations/20261127120000_supplier_purchase_claim/migration.sql", "utf8"))
   db(`CREATE TABLE "FulfillmentProvider" ("id" text PRIMARY KEY, "walletBalanceCents" int NOT NULL)`)
-  db(`CREATE TABLE ${T} ("id" text PRIMARY KEY, "status" text NOT NULL, "paymentSettlementStatus" text NOT NULL)`)
+  db(`CREATE TABLE ${T} ("id" text PRIMARY KEY, "status" text NOT NULL, "paymentSettlementStatus" text NOT NULL, "autodsOrderId" text UNIQUE, "autodsStatus" text)`)
   db(`INSERT INTO "FulfillmentProvider" VALUES ('prov', 10000)`)
 
   const A = new PsqlSession()
@@ -270,6 +270,46 @@ async function main() {
     await storeA.tryClaimAll(["order:o_rej"], "autods", "t", "t14")
     await storeA.settleAll(["order:o_rej"], "t14", "rejected", null, "autods_http_400")
     check("orphan event: a REFUSED purchase is never attached (stays re-claimable only through a new claim)", (await att("order:o_rej", "autods", "ADS-Z")) === 0 && claimRow("order:o_rej") === "rejected/-")
+
+    // 15 R1 / R4 on real sessions: a signed webhook ATTACHES the AutoDS id (claim + order, one transaction, held open)
+    // while our create call answers. The conditional writes of submit-paid-order.ts, as SQL (Prisma `where` with
+    // `autodsOrderId: null` / `OR [null, same id]`): they must wait for the attachment and then touch nothing.
+    order("o_r1", "paid", "PAID")
+    db(`UPDATE ${T} SET "autodsStatus" = 'PENDING' WHERE "id" = 'o_r1'`)
+    await storeA.tryClaimAll(["order:o_r1"], "autods", "t", "t15")
+    const pidA15 = await pidOf(A)
+    let releaseB!: () => void
+    const gateB = new Promise<void>((r) => (releaseB = r))
+    let attachedOpen!: () => void
+    const isAttachedOpen = new Promise<void>((r) => (attachedOpen = r))
+    const attachTx = B.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(ATTACH_SUPPLIER_ORDER_SQL, "order:o_r1", "autods", "ADS-W")
+      await tx.$executeRawUnsafe(
+        `UPDATE ${T} SET "autodsOrderId" = 'ADS-W', "autodsStatus" = 'PROCESSING' WHERE "id" = 'o_r1' AND "autodsOrderId" IS NULL AND "autodsStatus" IN ('UNCERTAIN', 'PENDING')`,
+      )
+      attachedOpen()
+      await gateB
+    })
+    await isAttachedOpen
+    const markUncertain = A.$executeRawUnsafe(
+      `UPDATE ${T} SET "autodsStatus" = 'UNCERTAIN' WHERE "id" = 'o_r1' AND "autodsOrderId" IS NULL`,
+    )
+    const waited15 = await waitsOnLock(pidA15)
+    releaseB()
+    await attachTx
+    const n15 = await markUncertain
+    check("R1 (real PG): markUncertain WAITS for an in-flight attachment, then writes nothing", waited15 && n15 === 0,
+      `waited ${waited15}, rows ${n15}`)
+    check("…PROCESSING and the real id are kept; claim placed",
+      db(`SELECT "autodsOrderId" || '/' || "autodsStatus" FROM ${T} WHERE "id" = 'o_r1'`) === "ADS-W/PROCESSING" && claimRow("order:o_r1") === "placed/-")
+    const n15b = await A.$executeRawUnsafe(
+      `UPDATE ${T} SET "autodsOrderId" = 'ADS-Y', "autodsStatus" = 'PROCESSING' WHERE "id" = 'o_r1' AND ("autodsOrderId" IS NULL OR "autodsOrderId" = 'ADS-Y')`,
+    )
+    check("R4 (real PG): a different id answered later never replaces the attached one", n15b === 0 && db(`SELECT "autodsOrderId" FROM ${T} WHERE "id" = 'o_r1'`) === "ADS-W")
+    const n15c = await A.$executeRawUnsafe(
+      `UPDATE ${T} SET "autodsOrderId" = 'ADS-W', "autodsStatus" = 'PROCESSING' WHERE "id" = 'o_r1' AND ("autodsOrderId" IS NULL OR "autodsOrderId" = 'ADS-W')`,
+    )
+    check("R4 (real PG): the SAME id answered is an idempotent replay (1 row, unchanged value)", n15c === 1)
   } finally {
     await A.close().catch(() => undefined)
     await B.close().catch(() => undefined)

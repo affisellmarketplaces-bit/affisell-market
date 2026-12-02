@@ -28,8 +28,15 @@ const st = vi.hoisted(() => ({
   answers: [] as Array<{ status: number; body: unknown }>,
   onPost: null as null | (() => void),
   onUpdate: null as null | (() => void),
+  alerts: [] as string[],
 }))
 
+vi.mock("@/lib/ops-webhook", () => ({
+  opsWebhookAlert: vi.fn(async (text: string) => {
+    st.alerts.push(text)
+    return { slack: false, discord: false }
+  }),
+}))
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     order: {
@@ -60,6 +67,7 @@ const OPEN = {
 }
 const saved = { ...process.env }
 let orders: Map<string, { status: string; paymentSettlementStatus: string }>
+let claims: ReturnType<typeof memoryClaimStore>
 
 function paidOrder(): OrderRow {
   return {
@@ -97,8 +105,10 @@ beforeEach(() => {
   st.answers = []
   st.onPost = null
   st.onUpdate = null
+  st.alerts = []
   orders = new Map([["o1", { status: "paid", paymentSettlementStatus: "PAID" }]])
-  setSupplierPurchaseClaimStoreForTests(memoryClaimStore({}, orders))
+  claims = memoryClaimStore({}, orders)
+  setSupplierPurchaseClaimStoreForTests(claims)
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
@@ -223,6 +233,80 @@ describe("A's cross-review of #76 — D1 ambiguous answers, D2 UNCERTAIN, D3 ref
     Object.assign(process.env, OPEN)
     await submitPaidOrderToAutoDS("o1")
     expect((st.order as unknown as { fulfillmentStatus?: string }).fulfillmentStatus).toBe("ORDERED")
+  })
+})
+
+/** A signed AutoDS webhook attaching the real id WHILE our create call is in flight (what attach-orphan-event does). */
+function webhookAttachesDuringSend(autodsId: string) {
+  st.onPost = () => {
+    st.order!.autodsOrderId = autodsId
+    st.order!.autodsStatus = "PROCESSING"
+    const row = claims.rows.get("order:o1")!
+    claims.rows.set("order:o1", { ...row, status: "placed", supplierOrderId: autodsId })
+  }
+}
+
+describe("A's second review of #76 — R1, R4 and the races around a webhook during the send", () => {
+  it("webhook during the send, then the SAME id in the 2xx → placed, nothing overwritten", async () => {
+    Object.assign(process.env, OPEN)
+    webhookAttachesDuringSend("ADS-1")
+    expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: true, autodsOrderId: "ADS-1" })
+    expect(st.order!.autodsOrderId).toBe("ADS-1")
+    expect(claims.rows.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-1" })
+  })
+
+  it("R1: webhook attached during the send, then an UNCERTAIN answer → PROCESSING and the id are kept (was: back to UNCERTAIN)", async () => {
+    Object.assign(process.env, OPEN)
+    webhookAttachesDuringSend("ADS-W")
+    st.answers = [{ status: 504, body: {} }]
+    await submitPaidOrderToAutoDS("o1")
+    expect(st.order).toMatchObject({ autodsOrderId: "ADS-W", autodsStatus: "PROCESSING" })
+    expect(claims.rows.get("order:o1")!.status).toBe("placed") // the proof stays
+  })
+
+  it("R1: same for a refusal answer — an attached order is never marked FAILED", async () => {
+    Object.assign(process.env, OPEN)
+    webhookAttachesDuringSend("ADS-W")
+    st.answers = [{ status: 400, body: {} }]
+    await submitPaidOrderToAutoDS("o1")
+    expect(st.order).toMatchObject({ autodsOrderId: "ADS-W", autodsStatus: "PROCESSING" })
+  })
+
+  it("R4: a real AutoDS id is never replaced — webhook attached ADS-W, the 2xx says ADS-Y → kept, uncertain, ops alerted", async () => {
+    Object.assign(process.env, OPEN)
+    webhookAttachesDuringSend("ADS-W")
+    st.answers = [{ status: 201, body: { id: "ADS-Y" } }]
+    const r = await submitPaidOrderToAutoDS("o1")
+    expect(r).toMatchObject({ ok: false, error: "uncertain:autods_id_conflict:ADS-Y" })
+    expect(st.order!.autodsOrderId).toBe("ADS-W")
+    expect(st.alerts.some((a) => a.includes("ADS-Y") && a.includes("ADS-W"))).toBe(true)
+  })
+
+  it("R4: 2xx WITHOUT an id → our id is NOT stored as the AutoDS id; PENDING; claim uncertain (placed_without_id), never re-sent", async () => {
+    Object.assign(process.env, OPEN)
+    st.answers = [{ status: 201, body: { status: "PENDING" } }]
+    const r = await submitPaidOrderToAutoDS("o1")
+    expect(r).toMatchObject({ ok: false, error: "uncertain:placed_without_id", retryable: false })
+    expect(st.order).toMatchObject({ autodsOrderId: null, autodsStatus: "PENDING" })
+    expect(claims.rows.get("order:o1")).toMatchObject({ status: "uncertain", error: "placed_without_id" })
+    await submitPaidOrderToAutoDS("o1")
+    expect(st.posts).toBe(1)
+  })
+
+  it("R4: …and the order IS created, so its fulfilment facts are written (unless closed)", async () => {
+    Object.assign(process.env, OPEN)
+    st.answers = [{ status: 201, body: {} }]
+    await submitPaidOrderToAutoDS("o1")
+    expect((st.order as unknown as { fulfillmentStatus?: string }).fulfillmentStatus).toBe("ORDERED")
+  })
+
+  it("daily quota: autods=1 → the second order is refused before any call (no bypass)", async () => {
+    Object.assign(process.env, OPEN, { SUPPLIER_PURCHASE_DAILY_LIMITS: "autods=1" })
+    expect((await submitPaidOrderToAutoDS("o1")).ok).toBe(true)
+    st.order = { ...paidOrder(), id: "o2" }
+    orders.set("o2", { status: "paid", paymentSettlementStatus: "PAID" })
+    expect(await submitPaidOrderToAutoDS("o2")).toMatchObject({ ok: false, error: "supplier_purchase_blocked:daily_limit_reached" })
+    expect(st.posts).toBe(1)
   })
 })
 

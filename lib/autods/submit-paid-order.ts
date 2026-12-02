@@ -105,10 +105,14 @@ export async function submitPaidOrderToAutoDS(orderId: string): Promise<AutoDsSu
           return { kind: "rejected", error: e instanceof Error ? e.message : "payload_build_failed", value: null }
         }
 
-        // An unknown outcome is written UNCERTAIN — never FAILED (ops would re-buy by hand) — and keeps no AutoDS id:
-        // a signed AutoDS webhook carrying our `sell_site_order_id` attaches it later (apply-tracking-update.ts).
+        // Every write below is CONDITIONAL on the order still having no AutoDS id (R1, R4): a signed AutoDS webhook may
+        // attach the real id WHILE this call is in flight (attach-orphan-event.server.ts). What it attached is a
+        // supplier fact and is never overwritten — neither by UNCERTAIN / FAILED nor by another id.
+        const noIdYet = { id: orderId, autodsOrderId: null }
+        // Unknown outcome: UNCERTAIN, never FAILED (ops would re-buy by hand); no AutoDS id: a signed AutoDS webhook
+        // carrying our `sell_site_order_id` attaches it later.
         const markUncertain = () =>
-          prisma.order.update({ where: { id: orderId }, data: { autodsStatus: AUTODS_UNCERTAIN_STATUS } })
+          prisma.order.updateMany({ where: noIdYet, data: { autodsStatus: AUTODS_UNCERTAIN_STATUS } })
         let res: { status: number; body: unknown }
         try {
           res = await postAutoDsOrder(config.createOrderUrl, config.apiKey, payload)
@@ -129,27 +133,51 @@ export async function submitPaidOrderToAutoDS(orderId: string): Promise<AutoDsSu
             body && typeof body === "object" && "error" in body
               ? JSON.stringify((body as { error: unknown }).error)
               : `autods_http_${status}`
-          await prisma.order.update({ where: { id: orderId }, data: { autodsStatus: AUTODS_REFUSED_STATUS } })
+          await prisma.order.updateMany({ where: noIdYet, data: { autodsStatus: AUTODS_REFUSED_STATUS } })
           console.error("[autods]", { orderId, result: "create_rejected", status, detail })
           return { kind: "rejected", error: status === 429 ? "autods_http_429" : detail, value: null }
         }
-        const autodsOrderId = extractAutoDsOrderId(body) ?? orderId
+        const extracted = extractAutoDsOrderId(body)?.trim() || null
         const remoteStatus = mapAutoDsRemoteStatus(body)
-        // Supplier facts are always kept (they are what reconciliation and a recall need) …
-        await prisma.order.update({ where: { id: orderId }, data: { autodsOrderId, autodsStatus: remoteStatus } })
-        // … but the fulfilment facts are written only if the order still accepts shipment facts (#72 machine clause): a
-        // refund landing during the call must not put "ORDERED" on a refunded order. The purchase itself is reported
-        // (report:supplier-purchase-claims → placed_on_closed_order) and ops are told to cancel it at AutoDS.
+        // The order IS created (2xx) — the fulfilment facts follow the machine clause either way (D3) …
         const accepted = await prisma.order.updateMany({
           where: whereOrderAccepts("shipment_facts", orderId),
           data: { fulfilledAt: new Date(), fulfillmentStatus: "ORDERED" },
         })
         if (accepted.count === 0) {
-          console.warn("[autods]", { orderId, autodsOrderId, result: "placed_on_closed_order" })
+          console.warn("[autods]", { orderId, autodsOrderId: extracted, result: "placed_on_closed_order" })
           void opsWebhookAlert(
-            `[autods] order ${orderId} was closed while AutoDS placed ${autodsOrderId}: cancel it at AutoDS before it ships`,
+            `[autods] order ${orderId} was closed while AutoDS placed it (${extracted ?? "id unknown"}): cancel it at AutoDS before it ships`,
           ).catch(() => undefined)
         }
+        if (!extracted) {
+          // R4: 2xx WITHOUT a readable AutoDS id. Our own id is NOT written as the AutoDS id any more (later webhooks
+          // carry AutoDS's real id and could then never find nor attach the order). The order exists: PENDING without
+          // id, claim `uncertain` (placed_without_id) — never re-sent, attached by the next signed AutoDS webhook.
+          await prisma.order.updateMany({ where: noIdYet, data: { autodsStatus: "PENDING" } })
+          console.warn("[autods]", { orderId, result: "placed_without_id", status })
+          return { kind: "uncertain", error: "placed_without_id", value: null }
+        }
+        // R4: the AutoDS id is written only if none is stored, or the same one (idempotent replay).
+        const facts = await prisma.order.updateMany({
+          where: { id: orderId, OR: [{ autodsOrderId: null }, { autodsOrderId: extracted }] },
+          data: { autodsOrderId: extracted, autodsStatus: remoteStatus },
+        })
+        if (facts.count === 0) {
+          const stored = await prisma.order.findUnique({ where: { id: orderId }, select: { autodsOrderId: true } })
+          console.error("[autods]", { orderId, result: "autods_id_conflict", stored: stored?.autodsOrderId, answered: extracted })
+          void opsWebhookAlert(
+            `[autods] order ${orderId}: AutoDS answered id ${extracted} but ${stored?.autodsOrderId ?? "?"} is already attached — two AutoDS orders may exist, check and cancel the duplicate`,
+          ).catch(() => undefined)
+          return { kind: "uncertain", error: `autods_id_conflict:${extracted}`, value: null }
+        }
+        const autodsOrderId = extracted
+        console.log("[autods]", {
+          orderId,
+          autodsOrderId,
+          autodsStatus: remoteStatus,
+          result: status === 200 ? "existing_order" : "created",
+        })
         return { kind: "placed", supplierOrderId: autodsOrderId, value: { autodsOrderId, remoteStatus, existing: status === 200 } }
       },
     )

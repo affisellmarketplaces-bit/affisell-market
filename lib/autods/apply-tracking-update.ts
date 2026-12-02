@@ -67,7 +67,19 @@ export async function applyAutoDsTrackingUpdate(args: {
   // Orphan event (purchase `uncertain`: we never got the AutoDS id): attach it by OUR id, signed webhooks only.
   const sellSite = args.payload.sellSiteOrderId?.trim()
   if (!order && sellSite && args.allowAttachBySellSiteOrderId) {
-    if (await attachOrphanAutoDsEvent({ orderId: sellSite, autodsOrderId })) order = await findOrder()
+    const attach = await attachOrphanAutoDsEvent({ orderId: sellSite, autodsOrderId })
+    if (attach.attached) order = await findOrder()
+    else if (attach.reason !== "invalid") {
+      // R3: a SIGNED AutoDS event carrying our id PROVES AutoDS holds an order for it, yet it cannot be attached — e.g.
+      // the purchase was resolved "rejected" by hand (then re-buyable: a second purchase is possible), or the order
+      // already has another AutoDS id (two AutoDS orders). Never silent.
+      console.error("[autods]", { orderId: sellSite, autodsOrderId, result: "orphan_event_unattachable", ...attach })
+      await runAfterResponse("autods_orphan_unattachable_alert", () =>
+        opsWebhookAlert(
+          `[autods] AutoDS order ${autodsOrderId} exists for our order ${sellSite} but cannot be attached (${attach.reason}, claim ${attach.claimStatus ?? "?"}). Check before any new purchase; cancel the duplicate at AutoDS if there is one.`,
+        ),
+      )
+    }
   }
   if (!order) {
     console.log("[autods]", {
