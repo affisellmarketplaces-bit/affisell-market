@@ -224,6 +224,19 @@ Included: status exactly `paid` (case/space-insensitive), settlement not `REFUND
 
 **Ops procedure** (manual, per row): (1) `never_submitted` → after opening the channel, the next payment trigger does not re-run for old orders: submit via the ops tool or buy by hand in AutoDS and record the id; (2) `in_flight…` / `uncertain` → search AutoDS by OUR order id (`sell_site_order_id`); found → record the id (or wait for the signed webhook), absent twice 30 min apart → `npm run resolve:supplier-purchase-claim -- --key order:<id> --as rejected --apply` then resubmit; (3) `refused_by_autods` → read the error, fix (address, stock, product), resubmit; (4) any row whose order gets refunded meanwhile → nothing to buy; if AutoDS has it, cancel there.
 
+## Conditions to REOPEN the `autods` channel (all required — owner decision, session B 02/12)
+
+1. #76 merged and deployed (the claim migration applied first, `schema:verify` green) — on `main` before #76 the AutoDS
+   path has NO reservation and re-POSTs after a timeout / 5xx.
+2. **C7 in place** (`BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL`, `scripts/sql/test-autods-c7-block.ts`): a signed AutoDS event for
+   an order without a blocking reservation blocks the key — no second purchase.
+3. `AUTODS_WEBHOOK_SECRET` configured (without it no orphan event is attached nor blocked: fail-closed, but blind).
+4. The inventory above run read-only and every `never_submitted` / `uncertain` row checked at AutoDS by our id
+   (A's operational condition: the legacy feed may have been active in production).
+5. Policy: `SUPPLIER_PURCHASES_ENABLED`, `autods` in `SUPPLIER_PURCHASE_CHANNELS`, a quota in `SUPPLIER_PURCHASE_DAILY_LIMITS` (start at 1–5) — values per `lib/supplier-purchase/policy.ts`.
+6. The order feed stays disabled (code, not a flag).
+7. A first order watched end to end (claim placed, AutoDS id attached, webhook applied, money invariants clean).
+
 ## Effect of the CLOSED `autods` channel (default after #76)
 
 | | Effect |
