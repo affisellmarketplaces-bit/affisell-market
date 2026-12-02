@@ -29,6 +29,26 @@ export type SupplierLookup =
   | { kind: "absent" }
   | { kind: "error"; detail: string }
 
+/**
+ * What a future supplier adapter must provide (NOT implemented for any supplier yet — no network call in this module).
+ * AutoDS: to be confirmed with AutoDS that an order can be searched by our `sell_site_order_id`.
+ *
+ * Guarantees required FROM THE SUPPLIER before an absence may ever lead to a new purchase (`confirmed_absent` →
+ * `rejected` by a human today; any automatic policy needs all four):
+ *   1. search by OUR key is exact (no fuzzy match) and covers every order created with that key, whatever its state
+ *      (cancelled / failed orders included);
+ *   2. a documented maximum lag between create and searchability (our `minAbsentGapMs` must exceed it);
+ *   3. create is idempotent on OUR key (a resend with the same key returns the existing order, never a second one);
+ *   4. distinct answers for "not found" and "error / unauthorised / rate-limited" (an error must never read as absent).
+ */
+export interface SupplierOrderLookupAdapter {
+  readonly channel: string
+  /** `claimId` is `order:<Order.id>`; the adapter derives the key it sent to the supplier. Must not throw for "absent". */
+  lookupByOurKey(claimId: string): Promise<SupplierLookup>
+  /** True only when the supplier guarantees (3): a resend with the same key cannot create a second order. */
+  readonly createIsIdempotentOnOurKey: boolean
+}
+
 export type ReconcileDecision =
   | { action: "mark_found"; supplierOrderId: string }
   | { action: "note_first_absence"; at: Date }

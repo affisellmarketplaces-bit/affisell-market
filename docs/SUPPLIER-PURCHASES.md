@@ -192,3 +192,46 @@ Proof: `scripts/sql/test-supplier-purchase-order-fence.ts` (real PostgreSQL, the
 **Commercial consequence to decide (owner)**: if `AUTODS_API_KEY` is set in production, AutoDS orders stop at deploy until `SUPPLIER_PURCHASE_CHANNELS` lists `autods` with a quota in `SUPPLIER_PURCHASE_DAILY_LIMITS` — exactly like the other channels. Checking whether the key is set needs read access to production variables (not done).
 
 Tests: `lib/__tests__/autods-purchase-gate.test.ts` (4 of 5 fail on #35's file: closed by default, once per order, no re-POST after a timeout, refund-pending order refused) and the AutoDS case in `checkout-deliverability.test.ts`.
+
+## AutoDS order feed — disabled by design (A's second review of #76: N1, N2)
+
+The WooCommerce-compatible feed (`GET /wp-json/wc/v3/orders`, `…/orders/:id`) let AutoDS IMPORT paid orders and buy them on its side. That is a second AutoDS purchase path with **no claim and no daily quota** (N2), and with the direct API also on, an order in flight (`PENDING`) or `UNCERTAIN` (no AutoDS id yet) could be imported and bought twice (N1). A filter on `autodsStatus` would narrow N1 but not close it (the feed is a read; AutoDS may act on a list read before our API call). **Decision (founder, 02/12): the direct API is the only AutoDS purchase path.** The feed always answers an empty page / 404 and never reads orders; `AUTODS_WOOCOMMERCE_EXPOSE_ORDERS` is ignored (one `[autods-order-feed] legacy_flag_ignored` warning per instance if still set). The tracking PUT is unchanged.
+
+Re-enabling it is a code change that must first provide: (1) a claim `order:<id>` per order BEFORE it is listed (same lock as the API — the two modes can then never buy one order twice); (2) the channel's daily quota consumed by each exposed order, atomically with that claim; (3) mutual exclusion with the direct API (refused while `AUTODS_API_KEY` is set); (4) the money fence + `whereOrderPurchasable()` + `autodsStatus IS NULL` on every listed order; (5) an owner decision recorded here.
+
+## AutoDS direct API — supplier facts are never overwritten (R1, R3, R4)
+
+- **R1**: `UNCERTAIN` / `FAILED` are written only while the order has no AutoDS id (`updateMany … autodsOrderId: null`): a signed webhook that attached the real id during the call is never undone (real PostgreSQL: the write waits for the attachment, then touches nothing).
+- **R4**: the AutoDS id is written only if none is stored or it is the same one. A different id → kept as is, outcome `uncertain` (`autods_id_conflict`), ops alert (two AutoDS orders may exist). A 2xx **without** a readable id no longer stores OUR id as the AutoDS id (later webhooks could never find the order): the order stays `PENDING` without id, the claim `uncertain` (`placed_without_id`), never re-sent, attached by the next signed AutoDS webhook; its fulfilment facts are written (it was created).
+- **R3**: a signed AutoDS event carrying our `sell_site_order_id` that cannot be attached (claim `rejected` after a manual resolution, another AutoDS id already on the order, …) raises an ops alert naming both ids and the claim state — it proves an AutoDS order exists.
+
+## Before / after opening the `autods` channel — paid orders AutoDS has not bought
+
+Read-only inventory: `scripts/sql/readonly/autods-paid-unsubmitted.sql` (tested on seeded data: `scripts/sql/test-autods-paid-unsubmitted.sh`). Run it in a read-only session, by the owner; Claude does not run it on production.
+
+| Column | Meaning |
+|---|---|
+| `order_id`, `created_at`, `age_hours` | the order and how long it has been waiting |
+| `order_status`, `settlement`, `fulfillment_status` | money / fulfilment state (always `paid` + an open settlement here) |
+| `autods_status`, `bucket` | `never_submitted` (NULL), `in_flight_or_placed_without_id` (PENDING), `uncertain` (UNCERTAIN), `refused_by_autods` (FAILED), `other:*` |
+| `claim_status`, `claim_supplier_order_id`, `claim_error`, `claim_updated_at` | the supplier-purchase claim `order:<id>` if any (`uncertain`, `placed` attached by webhook, `rejected`, …) |
+| `product_id`, `autods_source_product_id`, `quantity`, `selling_price_cents` | what to buy |
+
+Included: status exactly `paid` (case/space-insensitive), settlement not `REFUNDED` / `REFUND_PENDING_CLAWBACK` / `CANCELLED`, no `autodsOrderId`, physical (or unknown kind), product with `importSource = autods` and a `sourceProductId`. Excluded: closed, disputed, unpaid, already shipped / preparing, digital, non-AutoDS products, orders with an AutoDS id.
+
+- **False positives**: an order AutoDS DID create but whose answer we never read (`PENDING`/`UNCERTAIN`) — check AutoDS by our id before any purchase; `FAILED` orders may have been bought by hand outside the platform.
+- **False negatives**: products made AutoDS-eligible only by `AUTODS_ALLOW_ANY_SOURCE_PRODUCT_ID=1` (not `importSource = autods`) — run a variant without the `importSource` condition if that flag is set; orders already moved to `preparing` by another path; a database without the claim table (remove the join).
+
+**Ops procedure** (manual, per row): (1) `never_submitted` → after opening the channel, the next payment trigger does not re-run for old orders: submit via the ops tool or buy by hand in AutoDS and record the id; (2) `in_flight…` / `uncertain` → search AutoDS by OUR order id (`sell_site_order_id`); found → record the id (or wait for the signed webhook), absent twice 30 min apart → `npm run resolve:supplier-purchase-claim -- --key order:<id> --as rejected --apply` then resubmit; (3) `refused_by_autods` → read the error, fix (address, stock, product), resubmit; (4) any row whose order gets refunded meanwhile → nothing to buy; if AutoDS has it, cancel there.
+
+## Effect of the CLOSED `autods` channel (default after #76)
+
+| | Effect |
+|---|---|
+| Checkout, AutoDS product, `AUTODS_API_KEY` set | refused before payment (`PRODUCT_TEMPORARILY_UNAVAILABLE`, `CHECKOUT_DELIVERABILITY_MODE=enforce` by default) — the buyer is never charged for a line that cannot ship |
+| Checkout, `AUTODS_API_KEY` NOT set | no AutoDS dependency: nothing changes (no AutoDS purchase path exists at all) |
+| Listings already published | stay visible; only paying for them is refused (key set) |
+| Paid orders not submitted yet | not submitted (guard refuses, no claim written) — listed by the inventory above |
+| Orders in submission (`PENDING`, `UNCERTAIN`) | never re-sent; signed webhooks still attach them; the claim report / reconciler cover the uncertain ones |
+| Refunds | never blocked (a refund depends on no claim); a purchase on an order refunded afterwards is reported (`placed_on_closed_order`) |
+| Ops alerts | placed on a closed order, AutoDS id conflict, unattachable signed orphan event, uncertain > 2 h (reconciler, prototype) |
