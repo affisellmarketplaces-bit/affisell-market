@@ -265,3 +265,14 @@ Simulation (`scripts/sql/sim-autods-double-purchase.ts`, mode `c7_precall_adapte
 out of 8 000 orders, healthy orders bought exactly once, under hypothesis H — the historical feed only bought at order
 creation and is retired. A person who buys WITHOUT reserving is not stopped by code (operating rule); C7 still blocks
 the key when the supplier's signed event arrives. No admin screen calls it yet.
+
+### Human fulfilment gate (`MANUAL_PURCHASE_RESERVATION` = off | warn | enforce, default off)
+
+`lib/supplier-purchase/human-purchase-gate.ts`, called by every route where a signed-in person moves an order to
+preparing / shipped or registers tracking: supplier PATCH `mark_preparing` / `mark_shipped`, `POST /api/orders/[id]/mark-shipped`,
+`POST /api/fulfillment/[groupId]/tracking` (every line of the group). `start` takes the reservation (`human:{actorId}`,
+placed) or refuses `already_purchased` / `purchase_in_progress` / `order_not_purchasable` (409, code
+`supplier_purchase_reservation`); `ship` after an ENGINE purchase is allowed and logged `tracking_after_engine_purchase`.
+`warn` writes nothing and logs what enforce would refuse. Switching to `enforce` is an owner decision; the supplier UI
+must translate the 409 code first (session C). `lib/__tests__/human-purchase-gate-inventory.test.ts` fails if a new
+human route moves orders without the gate (signed webhooks are listed as machine paths, covered by C7).
