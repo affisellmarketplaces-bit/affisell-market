@@ -20,7 +20,7 @@ export function checkoutDeliverabilityMode(raw: string | undefined): Deliverabil
 /** Why a line needs an automatic supplier purchase (one entry per path that would buy it). */
 export type PurchaseDependency = {
   channel: SupplierPurchaseChannel
-  via: "auto_buy" | "engine" | "engine_payment" | "china_agent" | "blind_dropship"
+  via: "auto_buy" | "engine" | "engine_payment" | "china_agent" | "blind_dropship" | "autods"
 }
 
 export type LineDeliverability =

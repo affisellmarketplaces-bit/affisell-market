@@ -122,6 +122,15 @@ describe("which purchases a paid order would trigger (same rules as the purchase
     expect((await loadPurchaseDependencies("p_china"))?.map((d) => d.channel)).toEqual(["china_agent"])
   })
 
+  it("AutoDS auto-order (B review of #35): an AutoDS product depends on the autods channel as soon as AutoDS is configured", async () => {
+    add("p_autods", { importSource: "autods", sourceProductId: "SRC-1" })
+    expect((await loadPurchaseDependencies("p_autods"))?.map((d) => `${d.channel}/${d.via}`)).toEqual([])
+    vi.stubEnv("AUTODS_API_KEY", "k")
+    expect((await loadPurchaseDependencies("p_autods"))?.map((d) => `${d.channel}/${d.via}`)).toEqual(["autods/autods"])
+    const r = await assertCheckoutDeliverable("test", [{ productId: "p_autods", ref: "l1" }])
+    expect(r).not.toBeNull() // channel closed by default → refused before Stripe, never charged
+  })
+
   it("a lookup failure is unknown, never 'deliverable'", async () => {
     expect(await loadPurchaseDependencies("p_broken")).toBeNull()
     expect(await loadPurchaseDependencies("p_missing")).toBeNull()

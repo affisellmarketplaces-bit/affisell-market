@@ -184,3 +184,11 @@ happened. Log: `[supplier-purchase] place_order_blocked_at_execution`. Test: `li
 The engine does not push such orders back into `MANUAL_REQUIRED` (the refund / dispute flow owns them). Keys `blind:` / `china:` are not fenced (other tables, other rules). Residual window: between the last check and the supplier's answer — reported, not closable without the supplier.
 
 Proof: `scripts/sql/test-supplier-purchase-order-fence.ts` (real PostgreSQL, the app's real claim store and guard, interleavings forced through `pg_stat_activity`; 24/24, 13 failures with the fence removed) and `lib/__tests__/supplier-purchase-order-fence.test.ts` (fence = machine on every status × settlement; memory store; report; engine).
+
+## AutoDS auto-order was outside the lock (session B review)
+
+`lib/autods/submit-paid-order.ts` calls AutoDS `/auto-order/order/create-external`: AutoDS BUYS from the source marketplace with the account's payment method, for every paid order of an AutoDS product, as soon as `AUTODS_API_KEY` is set — the 12th entry point, missing from §1's inventory. It also re-POSTed after a timeout / 5xx on the next trigger (duplicate purchase risk) and checked `status = 'paid'` only. Now: channel **`autods`** (closed by default, like the others), `guardSupplierPurchase` with key `order:<id>` (once per order, order money fence), timeout / 5xx = `uncertain` (never re-sent), 4xx = `rejected` (re-claimable; 429 still retryable), and checkout refuses an AutoDS line while the channel is closed (`loadPurchaseDependencies` → `autods/autods`).
+
+**Commercial consequence to decide (owner)**: if `AUTODS_API_KEY` is set in production, AutoDS orders stop at deploy until `SUPPLIER_PURCHASE_CHANNELS` lists `autods` with a quota in `SUPPLIER_PURCHASE_DAILY_LIMITS` — exactly like the other channels. Checking whether the key is set needs read access to production variables (not done).
+
+Tests: `lib/__tests__/autods-purchase-gate.test.ts` (4 of 5 fail on #35's file: closed by default, once per order, no re-POST after a timeout, refund-pending order refused) and the AutoDS case in `checkout-deliverability.test.ts`.

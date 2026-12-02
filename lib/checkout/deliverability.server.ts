@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server"
 
 import { resolveFulfillmentDependency } from "@/lib/auto-order/resolve-channel"
+import { orderEligibleForAutoDs } from "@/lib/autods/build-create-order-payload"
+import { getAutoDsConfig } from "@/lib/autods/config"
 import { precheckChinaBuyRoute } from "@/lib/china-buying/china-buy-qc-gate"
 import {
   checkoutDeliverabilityMode,
@@ -40,11 +42,15 @@ export async function loadPurchaseDependencies(productId: string): Promise<Purch
         supplierWholesaleCents: true,
         chinaBuyingAgentId: true,
         sourceUrl: true,
+        sourceProductId: true,
         supplierLink: { select: { isActive: true, autoBuyEnabled: true, aeProductId: true } },
       },
     })
     if (!product) return null
     const deps: PurchaseDependency[] = []
+
+    // AutoDS auto-order: submitted for every paid order of an eligible product as soon as AutoDS is configured.
+    if (getAutoDsConfig() && orderEligibleForAutoDs(product)) deps.push({ channel: "autods", via: "autods" })
 
     const link = product.supplierLink
     if (link?.isActive && link.autoBuyEnabled && link.aeProductId.trim())

@@ -22,6 +22,11 @@ export const SUPPLIER_PURCHASE_CHANNEL_IDS = [
   "partner_rest",
   "china_agent",
   "supplier_payment",
+  /**
+   * AutoDS auto-order (`lib/autods/submit-paid-order.ts`, `/auto-order/order/create-external`): AutoDS buys from the
+   * source marketplace with the account's payment method. It was outside the lock (found in session B's review).
+   */
+  "autods",
 ] as const
 export type SupplierPurchaseChannel = (typeof SUPPLIER_PURCHASE_CHANNEL_IDS)[number]
 
