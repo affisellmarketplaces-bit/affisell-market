@@ -32,7 +32,7 @@ function prng(seed: number) {
 }
 
 type Step = { kind: "legacy_buy" | "engine_buy" | "event" | "refund"; order: string }
-type Mode = "old" | "c7" | "c7_precall_no_adapter" | "c7_precall_adapter"
+type Mode = "old" | "c7" | "c7_precall_no_adapter" | "c7_precall_adapter" | "c7_precall_adapter_manual_reserved"
 /** Orders created before the end of the feed / manual era (only those can have been bought without a claim). */
 const legacyOf = new Map<string, boolean>()
 function draw(seed: number): Step[] {
@@ -71,7 +71,23 @@ function sqlFor(s: Step, mode: Mode): string {
   const key = lit(`order:${s.order}`)
   const oid = lit(s.order)
   if (s.kind === "refund") return `UPDATE "Ord" SET "status" = 'refunded', "settlement" = 'REFUNDED' WHERE "id" = ${oid};`
-  if (s.kind === "legacy_buy") return `INSERT INTO "SupplierOrder" ("orderId", "via") VALUES (${oid}, 'no_claim');`
+  if (s.kind === "legacy_buy") {
+    if (mode !== "c7_precall_adapter_manual_reserved") return `INSERT INTO "SupplierOrder" ("orderId", "via") VALUES (${oid}, 'no_claim');`
+    // Hypothesis H (to be confirmed by D/A): the historical feed only bought at order creation, i.e. before the engine
+    // ever touched the order (no claim yet) and it is retired by #76. A claimless buy AFTER a claim exists is therefore
+    // a PERSON, who now goes through lib/supplier-purchase/manual-reservation.ts: the REAL tryClaim SQL, buys only if
+    // the claim is taken and the order is still paid, then settles `placed`.
+    const take = bind(SQL.tryClaim, [key, "'autods'", "'manual.ops'", lit(`man_${s.order}_${Math.random().toString(36).slice(2, 7)}`)])
+    return `DO $sim$ BEGIN
+IF NOT EXISTS (SELECT 1 FROM "SupplierPurchaseClaim" WHERE "id" = ${key}) THEN
+  INSERT INTO "SupplierOrder" ("orderId", "via") VALUES (${oid}, 'no_claim');
+ELSE
+  WITH c AS (${take})
+  INSERT INTO "SupplierOrder" ("orderId", "via") SELECT ${oid}, 'manual' FROM c, "Ord" o WHERE o."id" = ${oid} AND o."status" = 'paid';
+  UPDATE "SupplierPurchaseClaim" SET "status" = 'placed', "supplierOrderId" = 'MAN-' || "id", "token" = NULL WHERE "id" = ${key} AND "status" = 'claimed' AND "path" = 'manual.ops';
+END IF;
+END $sim$;`
+  }
   const mark = s.kind === "event" ? `INSERT INTO "EventSeen" ("orderId") VALUES (${oid});\n` : ""
   if (s.kind === "engine_buy") {
     // PRE-CALL protection (lib/autods/pre-call-check.ts), evaluated under the claim:
@@ -80,7 +96,7 @@ function sqlFor(s: Step, mode: Mode): string {
     const legacy = legacyOf.get(s.order) === true
     if (mode === "c7_precall_no_adapter" && legacy) return `INSERT INTO "ManualQueue" ("orderId") VALUES (${oid}) ON CONFLICT DO NOTHING;`
     const lookupGuard =
-      mode === "c7_precall_adapter"
+      mode === "c7_precall_adapter" || mode === "c7_precall_adapter_manual_reserved"
         ? ` AND NOT EXISTS (SELECT 1 FROM "SupplierOrder" x WHERE x."orderId" = ${oid} AND x."via" = 'no_claim')`
         : ""
     // the engine's order money fence + the REAL claim: buys only an open order whose claim it takes
@@ -105,7 +121,7 @@ async function main() {
     q(`CREATE TABLE "SupplierOrder" ("id" serial PRIMARY KEY, "orderId" text NOT NULL, "via" text NOT NULL, "seq" bigint NOT NULL DEFAULT nextval('step_seq'))`)
     q(`CREATE TABLE "EventSeen" ("id" serial PRIMARY KEY, "orderId" text NOT NULL, "seq" bigint NOT NULL DEFAULT nextval('step_seq'))`)
     const result: Record<string, Record<string, number>> = {}
-    for (const mode of ["old", "c7", "c7_precall_no_adapter", "c7_precall_adapter"] as const) {
+    for (const mode of ["old", "c7", "c7_precall_no_adapter", "c7_precall_adapter", "c7_precall_adapter_manual_reserved"] as const) {
       q(`TRUNCATE "Ord", "SupplierOrder", "SupplierPurchaseClaim", "EventSeen", "ManualQueue"`)
       for (let seed = 1; seed <= SEEDS; seed++) {
         const steps = draw(seed)
@@ -133,6 +149,7 @@ async function main() {
         double_claimless_first: n(`SELECT count(DISTINCT e."orderId") FROM "SupplierOrder" e JOIN "SupplierOrder" x ON x."orderId" = e."orderId" AND x."via" = 'no_claim' WHERE e."via" = 'engine' AND x."seq" < e."seq"`),
         double_engine_first: n(`SELECT count(DISTINCT e."orderId") FROM "SupplierOrder" e JOIN "SupplierOrder" x ON x."orderId" = e."orderId" AND x."via" = 'no_claim' WHERE e."via" = 'engine' AND x."seq" > e."seq"`),
         sent_to_ops_instead: n(`SELECT count(*) FROM "ManualQueue"`),
+        manual_reserved_buys: n(`SELECT count(*) FROM "SupplierOrder" WHERE "via" = 'manual'`),
         healthy_paid_unbought: n(`SELECT count(*) FROM "Ord" o WHERE NOT o."adversarial" AND o."status" = 'paid' AND NOT EXISTS (SELECT 1 FROM "SupplierOrder" s WHERE s."orderId" = o."id")`),
       }
     }
@@ -144,7 +161,9 @@ async function main() {
       result.c7_precall_adapter!.double_claimless_first === 0 && // the engine never re-buys what exists at AutoDS
       result.c7_precall_adapter!.double_purchases === result.c7_precall_adapter!.double_engine_first &&
       result.c7_precall_adapter!.healthy_bought_once === result.old!.healthy_bought_once && // with a lookup: no cost
-      result.c7!.healthy_bought_once === result.old!.healthy_bought_once
+      result.c7!.healthy_bought_once === result.old!.healthy_bought_once &&
+      result.c7_precall_adapter_manual_reserved!.double_purchases === 0 && // a person goes through the reservation
+      result.c7_precall_adapter_manual_reserved!.healthy_bought_once === result.old!.healthy_bought_once
     console.log(ok ? "SIMULATION: PASS" : "SIMULATION: FAIL")
     process.exit(ok ? 0 : 1)
   })

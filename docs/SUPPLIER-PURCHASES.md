@@ -254,3 +254,14 @@ Included: status exactly `paid` (case/space-insensitive), settlement not `REFUND
 | Orders in submission (`PENDING`, `UNCERTAIN`) | never re-sent; signed webhooks still attach them; the claim report / reconciler cover the uncertain ones |
 | Refunds | never blocked (a refund depends on no claim); a purchase on an order refunded afterwards is reported (`placed_on_closed_order`) |
 | Ops alerts | placed on a closed order, AutoDS id conflict, unattachable signed orphan event, uncertain > 2 h (reconciler, prototype) |
+
+## Manual purchases go through the reservation (before the supplier call)
+
+A person who buys an order by hand (AutoDS dashboard, supplier site) calls `reserveManualSupplierPurchase` first
+(`lib/supplier-purchase/manual-reservation.ts`): same claim as the engine, path `manual.ops`. `already_placed` = do
+NOT buy; `refused` = someone is buying or nobody knows (reconcile first); `reserved` = buy, then
+`confirmManualSupplierPurchase(held, supplierOrderId)` or `closeManualSupplierPurchase(held, "not_bought" | "unsure")`.
+Simulation (`scripts/sql/sim-autods-double-purchase.ts`, mode `c7_precall_adapter_manual_reserved`): 0 double purchase
+out of 8 000 orders, healthy orders bought exactly once, under hypothesis H — the historical feed only bought at order
+creation and is retired. A person who buys WITHOUT reserving is not stopped by code (operating rule); C7 still blocks
+the key when the supplier's signed event arrives. No admin screen calls it yet.
