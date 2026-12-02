@@ -5053,6 +5053,7 @@
     "buyNowItem": "Comprar este artículo",
     "inStock": "En stock",
     "outOfStock": "Agotado",
+    "temporarilyUnavailable": "No disponible temporalmente",
     "quantity": "Cantidad",
     "quantityOption": "Cantidad: {count}",
     "quantityAria": "Seleccionar cantidad",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Carrito",
     "liveListing": "Oferta en vivo",
     "redirecting": "Redirigiendo…",
+    "adding": "Añadiendo…",
     "storeOffer": "Oferta de tienda · {offer}",
     "cashbackPct": "{pct}% de cashback",
     "storeBonusPct": "{pct}% bonus tienda",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell es un intermediario técnico y anfitrión. Sigues siendo el vendedor y responsable de tus obligaciones contables, sociales y fiscales. Las cifras pueden cambiar; prevalecen las condiciones de proveedor (CGA)."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Tu pedido aún no ha salido",
+    "situationPreparingLongBody": "Se pagó hace {days} días y todavía no tiene número de seguimiento. Lo estamos comprobando con el vendedor; no tienes que hacer nada.",
+    "situationSupplierCheckTitle": "Estamos verificando tu pedido con el proveedor",
+    "situationSupplierCheckBody": "Hemos recibido tu pago. El envío necesita una verificación por nuestra parte antes de salir; no tienes que hacer nada y no se te cobrará nada más. Te escribiremos en cuanto esté resuelto.",
+    "situationRefundTitle": "Reembolso en curso",
+    "situationRefundBody": "El reembolso se ha enviado a tu banco. Suele aparecer en 5 a 10 días hábiles, según tu banco.",
+    "situationContactSupport": "Contactar con soporte",
     "back": "← Volver a mis pedidos",
     "orderRef": "Pedido {id}…",
     "verifiedPartner": "Vendido por un socio verificado de Affisell",
@@ -8831,5 +8840,9 @@
       "dimensions": "Dimensiones"
     },
     "returnWindowBadge": "Devoluciones aceptadas hasta {days} días"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Un artículo no se puede entregar en este momento. No se te ha cobrado nada. Quítalo para pedir el resto.",
+    "retryLater": "El pago no está disponible temporalmente. No se te ha cobrado nada: inténtalo de nuevo en un momento."
   }
 }

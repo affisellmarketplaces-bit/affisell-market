@@ -5053,6 +5053,7 @@
     "buyNowItem": "Kup ten artykuł",
     "inStock": "W magazynie",
     "outOfStock": "W magazynie niedostępny",
+    "temporarilyUnavailable": "Chwilowo niedostępny",
     "quantity": "Ilość",
     "quantityOption": "Ilość: {count}",
     "quantityAria": "Wybierz ilość",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Koszyk",
     "liveListing": "Oferta na żywo",
     "redirecting": "Przekierowanie…",
+    "adding": "Dodawanie…",
     "storeOffer": "Oferta sklepu · {offer}",
     "cashbackPct": "{pct}% cashbacku",
     "storeBonusPct": "{pct}% bonus sklepu",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell jest pośrednikiem technicznym i hostem. Pozostajesz sprzedawcą i odpowiadasz za swoje obowiązki księgowe, ubezpieczeniowe i podatkowe. Wartości mogą się zmieniać; obowiązują warunki dostawcy (CGA)."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Twoje zamówienie jeszcze nie zostało wysłane",
+    "situationPreparingLongBody": "Zostało opłacone {days} dni temu i nie ma jeszcze numeru przesyłki. Sprawdzamy to ze sprzedawcą — nie musisz nic robić.",
+    "situationSupplierCheckTitle": "Sprawdzamy Twoje zamówienie u dostawcy",
+    "situationSupplierCheckBody": "Płatność została otrzymana. Przed wysyłką potrzebna jest weryfikacja z naszej strony; nie musisz nic robić i nic więcej nie zostanie pobrane. Napiszemy, gdy tylko wszystko się wyjaśni.",
+    "situationRefundTitle": "Zwrot w toku",
+    "situationRefundBody": "Zwrot został wysłany do Twojego banku. Zwykle pojawia się w ciągu 5–10 dni roboczych, zależnie od banku.",
+    "situationContactSupport": "Skontaktuj się z pomocą",
     "back": "← Wróć do moich zamówień",
     "orderRef": "Zamówienie {id}…",
     "verifiedPartner": "Sprzedane przez zweryfikowanego partnera Affisell",
@@ -8831,5 +8840,9 @@
       "dimensions": "Wymiary"
     },
     "returnWindowBadge": "Zwrot możliwy w ciągu {days} dni"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Jednego produktu nie można teraz dostarczyć. Nie pobrano żadnej opłaty. Usuń go, aby zamówić resztę.",
+    "retryLater": "Płatność jest chwilowo niedostępna. Nie pobrano żadnej opłaty — spróbuj ponownie za chwilę."
   }
 }

@@ -5053,6 +5053,7 @@
     "buyNowItem": "购买此商品",
     "inStock": "有货",
     "outOfStock": "缺货",
+    "temporarilyUnavailable": "暂时无法购买",
     "quantity": "数量",
     "quantityOption": "数量：{count}",
     "quantityAria": "选择数量",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "购物车",
     "liveListing": "在售",
     "redirecting": "跳转中…",
+    "adding": "正在加入…",
     "storeOffer": "店铺优惠 · {offer}",
     "cashbackPct": "{pct}% 返现",
     "storeBonusPct": "{pct}% 店铺奖励",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell 是技术中介与托管方。你仍是卖家，需自行负责会计、社保与税务义务。相关数字可能变动；以供应商条款（CGA）为准。"
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "您的订单尚未发货",
+    "situationPreparingLongBody": "该订单已于 {days} 天前付款，目前还没有物流单号。我们正在与卖家核实，您无需进行任何操作。",
+    "situationSupplierCheckTitle": "我们正在与供应商核实您的订单",
+    "situationSupplierCheckBody": "我们已收到您的付款。发货前需要我们进行一次核实；您无需进行任何操作，也不会再被扣款。处理完毕后我们会立即发邮件通知您。",
+    "situationRefundTitle": "退款处理中",
+    "situationRefundBody": "退款已发送至您的银行，通常会在 5 到 10 个工作日内到账，具体取决于您的银行。",
+    "situationContactSupport": "联系客服",
     "back": "← 返回我的订单",
     "orderRef": "订单 {id}…",
     "verifiedPartner": "由已验证的 Affisell 合作伙伴销售",
@@ -8831,5 +8840,9 @@
       "dimensions": "尺寸"
     },
     "returnWindowBadge": "支持 {days} 天内退货"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "有一件商品暂时无法配送。您尚未被扣款。移除该商品即可购买其余商品。",
+    "retryLater": "支付暂时不可用。您尚未被扣款，请稍后再试。"
   }
 }

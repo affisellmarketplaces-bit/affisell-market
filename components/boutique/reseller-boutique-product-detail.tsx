@@ -54,6 +54,9 @@ const ORDER_ERROR_HINTS: Record<string, string> = {
   stripe_session_failed: "Session Stripe impossible — réessayez.",
   listing_not_found: "Produit introuvable ou non listé.",
   invalid_variant: "Cette combinaison de variantes n'est pas disponible.",
+  // #35/#76: the supplier channel cannot ship this product now — retrying will not help, and nothing was charged.
+  PRODUCT_TEMPORARILY_UNAVAILABLE:
+    "Ce produit ne peut pas être livré pour le moment. Vous n'avez pas été débité.",
 }
 
 const brandedChipSelected =

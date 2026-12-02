@@ -5053,6 +5053,7 @@
     "buyNowItem": "Acquista questo articolo",
     "inStock": "Disponibile",
     "outOfStock": "Fuori stock",
+    "temporarilyUnavailable": "Temporaneamente non disponibile",
     "quantity": "Quantità",
     "quantityOption": "Qtà: {count}",
     "quantityAria": "Seleziona quantità",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Carrello",
     "liveListing": "Offerta live",
     "redirecting": "Reindirizzamento…",
+    "adding": "Aggiunta…",
     "storeOffer": "Offerta negozio · {offer}",
     "cashbackPct": "{pct}% di cashback",
     "storeBonusPct": "{pct}% bonus negozio",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell è un intermediario tecnico e host. Rimani il venditore e sei responsabile dei tuoi obblighi contabili, previdenziali e fiscali. Le cifre possono cambiare; prevalgono i termini fornitore (CGA)."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Il tuo ordine non è ancora partito",
+    "situationPreparingLongBody": "È stato pagato {days} giorni fa e non ha ancora un numero di tracciamento. Stiamo verificando con il venditore: non devi fare nulla.",
+    "situationSupplierCheckTitle": "Stiamo verificando il tuo ordine con il fornitore",
+    "situationSupplierCheckBody": "Il pagamento è stato ricevuto. La spedizione richiede una verifica da parte nostra prima di partire; non devi fare nulla e non ti verrà addebitato altro. Ti scriveremo appena sarà risolto.",
+    "situationRefundTitle": "Rimborso in corso",
+    "situationRefundBody": "Il rimborso è stato inviato alla tua banca. Di solito compare entro 5-10 giorni lavorativi, a seconda della banca.",
+    "situationContactSupport": "Contatta l'assistenza",
     "back": "← Torna ai miei ordini",
     "orderRef": "Ordine {id}…",
     "verifiedPartner": "Venduto da un partner Affisell verificato",
@@ -8831,5 +8840,9 @@
       "dimensions": "Dimensioni"
     },
     "returnWindowBadge": "Resi accettati entro {days} giorni"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Un articolo non può essere consegnato al momento. Non ti è stato addebitato nulla. Rimuovilo per ordinare il resto.",
+    "retryLater": "Il pagamento non è momentaneamente disponibile. Non ti è stato addebitato nulla: riprova tra poco."
   }
 }

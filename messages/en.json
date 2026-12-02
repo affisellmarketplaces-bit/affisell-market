@@ -5053,6 +5053,7 @@
     "buyNowItem": "Buy this item",
     "inStock": "In stock",
     "outOfStock": "Out of stock",
+    "temporarilyUnavailable": "Temporarily unavailable",
     "quantity": "Quantity",
     "quantityOption": "Qty: {count}",
     "quantityAria": "Select quantity",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Cart",
     "liveListing": "Live listing",
     "redirecting": "Redirecting…",
+    "adding": "Adding…",
     "storeOffer": "Store offer · {offer}",
     "cashbackPct": "{pct}% cashback",
     "storeBonusPct": "{pct}% store bonus",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell is a technical intermediary and host. You remain the seller and are responsible for your accounting, social and tax obligations. Figures may change; supplier terms (CGA) prevail."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Your order hasn't shipped yet",
+    "situationPreparingLongBody": "It was paid {days} days ago and has no tracking number yet. We are checking with the seller — you don't need to do anything.",
+    "situationSupplierCheckTitle": "We're checking your order with the supplier",
+    "situationSupplierCheckBody": "Your payment has been received. The shipment needs a check on our side before it leaves; you don't need to do anything and nothing else will be charged. We'll email you as soon as it's sorted.",
+    "situationRefundTitle": "Refund in progress",
+    "situationRefundBody": "The refund has been sent to your bank. It usually appears within 5 to 10 business days, depending on your bank.",
+    "situationContactSupport": "Contact support",
     "back": "← Back to my orders",
     "orderRef": "Order {id}…",
     "verifiedPartner": "Sold by a verified Affisell partner",
@@ -8831,5 +8840,9 @@
       "dimensions": "Dimensions"
     },
     "returnWindowBadge": "Returns accepted within {days} days"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "One item can't be delivered right now. You have not been charged. Remove it to order the rest.",
+    "retryLater": "Payment is temporarily unavailable. You have not been charged — please try again in a moment."
   }
 }

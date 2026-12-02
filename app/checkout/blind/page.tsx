@@ -1,5 +1,7 @@
 "use client"
 
+import { useTranslations } from "next-intl"
+import { checkoutRefusalKind } from "@/lib/commerce/checkout-error"
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js"
 import { loadStripe } from "@stripe/stripe-js"
 import Link from "next/link"
@@ -120,6 +122,7 @@ export default function BlindCheckoutPage() {
   const [blindOrderId, setBlindOrderId] = useState<string | null>(null)
   const [stepBusy, setStepBusy] = useState(false)
   const [formErr, setFormErr] = useState<string | null>(null)
+  const tErr = useTranslations("checkoutErrors")
 
   const stripePromise = useMemo(() => (stripePk ? loadStripe(stripePk) : null), [])
 
@@ -216,9 +219,21 @@ export default function BlindCheckoutPage() {
           })),
         }),
       })
-      const data = (await res.json()) as { clientSecret?: string; blindDropshipOrderId?: string; error?: string }
+      const data = (await res.json().catch(() => ({}))) as {
+        clientSecret?: string
+        blindDropshipOrderId?: string
+        error?: string
+      }
       if (!res.ok) {
-        setFormErr(data.error ?? `Error ${res.status}`)
+        // Never print a server code to the shopper (was: "PRODUCT_TEMPORARILY_UNAVAILABLE").
+        const kind = checkoutRefusalKind(res.status, data)
+        setFormErr(
+          kind === "temporarily_unavailable"
+            ? tErr("temporarilyUnavailable")
+            : kind === "payment_unavailable"
+              ? tErr("retryLater")
+              : (data.error ?? `Error ${res.status}`)
+        )
         return
       }
       if (!data.clientSecret || !data.blindDropshipOrderId) {

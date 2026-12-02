@@ -5053,6 +5053,7 @@
     "buyNowItem": "Acheter cet article",
     "inStock": "En stock",
     "outOfStock": "Rupture de stock",
+    "temporarilyUnavailable": "Momentanément indisponible",
     "quantity": "Quantité",
     "quantityOption": "Quantité : {count}",
     "quantityAria": "Choisir la quantité",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Panier",
     "liveListing": "Offre en ligne",
     "redirecting": "Redirection…",
+    "adding": "Ajout…",
     "storeOffer": "Offre boutique · {offer}",
     "cashbackPct": "{pct}% de cashback",
     "storeBonusPct": "{pct}% de bonus boutique",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell agit comme intermédiaire technique et hébergeur. Vous restez vendeur des produits et responsable de vos obligations comptables, sociales et fiscales. Les montants ci-dessus peuvent évoluer ; les CGA font foi."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Votre commande n'est pas encore partie",
+    "situationPreparingLongBody": "Elle a été payée il y a {days} jours et n'a pas encore de numéro de suivi. Nous vérifions avec le vendeur ; vous n'avez rien à faire.",
+    "situationSupplierCheckTitle": "Nous vérifions votre commande avec le fournisseur",
+    "situationSupplierCheckBody": "Votre paiement est bien reçu. L'envoi demande une vérification de notre part avant de partir ; vous n'avez rien à faire et rien d'autre ne vous sera débité. Nous vous écrivons dès que c'est réglé.",
+    "situationRefundTitle": "Remboursement en cours",
+    "situationRefundBody": "Le remboursement a été envoyé à votre banque. Il apparaît en général sous 5 à 10 jours ouvrés selon votre banque.",
+    "situationContactSupport": "Contacter le support",
     "back": "← Retour à mes commandes",
     "orderRef": "Commande {id}…",
     "verifiedPartner": "Vendu par un partenaire Affisell vérifié",
@@ -8831,5 +8840,9 @@
       "dimensions": "Dimensions"
     },
     "returnWindowBadge": "Retours acceptés sous {days} jours"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Un article ne peut pas être livré pour le moment. Vous n'avez pas été débité. Retirez-le pour commander le reste.",
+    "retryLater": "Le paiement est momentanément indisponible. Vous n'avez pas été débité : réessayez dans un instant."
   }
 }

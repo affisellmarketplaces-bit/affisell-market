@@ -87,6 +87,8 @@ type Props = {
     actionStackHint: string
     securePayment: string
     addToCart: string
+    adding?: string
+    redirecting?: string
     buyNowShort: string
     alertPriceDrop: string
     priceAlertSavedSub: string
@@ -295,7 +297,7 @@ export function ListingPurchaseDock({
               >
                 <span className="absolute inset-0 bg-gradient-to-t from-black/10 to-transparent opacity-0 transition group-hover:opacity-100" aria-hidden />
                 <ShoppingBag className="relative h-5 w-5 shrink-0" aria-hidden />
-                <span className="relative">{cartBusy ? "Adding…" : productT.addToCart}</span>
+                <span className="relative">{cartBusy ? (productT.adding ?? productT.addToCart) : productT.addToCart}</span>
               </motion.button>
               <div
                 className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-zinc-200/90 bg-zinc-50/90 dark:border-zinc-700 dark:bg-zinc-900/60 lg:hidden"
@@ -314,7 +316,7 @@ export function ListingPurchaseDock({
               className={cn("group flex h-12 w-full", brand.ctaSecondary)}
             >
               <MousePointerClick className={cn("h-4 w-4 shrink-0 lg:hidden", brand.accentIcon)} aria-hidden />
-              <span className="relative">{buyBusy ? "Redirecting…" : productT.buyNowShort}</span>
+              <span className="relative">{buyBusy ? (productT.redirecting ?? productT.buyNowShort) : productT.buyNowShort}</span>
               <ArrowRight className={cn("hidden h-5 w-5 shrink-0 lg:block", brand.accentIcon)} aria-hidden />
             </motion.button>
 

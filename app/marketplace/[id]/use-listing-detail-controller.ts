@@ -53,6 +53,11 @@ import { descriptionHasImageMarkers, stripDescriptionImageMarkers } from "@/lib/
 import type { ListingDetailProps } from "./listing-detail-types"
 import { EMPTY_SIZE_OPTIONS, listingAtAGlance, splitListingTitle, t } from "./listing-detail-utils"
 import { sliceSafe } from "@/lib/truncate-text"
+import {
+  purchasableStock,
+  readListingPurchasability,
+  type ListingPurchasability,
+} from "@/lib/commerce/listing-purchasability"
 
 export function useListingDetailController(props: ListingDetailProps) {
   const {
@@ -102,7 +107,22 @@ export function useListingDetailController(props: ListingDetailProps) {
   const tryOnVariant =
     brandedStorefront && storeLayoutImmersive ? ("immersive" as const) : ("default" as const)
   const messages = appMessagesForLocale(locale)
-  const productT = messages.Product
+  // A listing whose supplier channel is closed (#35/#76) cannot be paid: say it HERE, honestly ("temporarily
+  // unavailable", never "out of stock"), instead of letting the shopper discover it at payment.
+  const [purchasability, setPurchasability] = useState<ListingPurchasability>("unknown")
+  useEffect(() => {
+    let alive = true
+    void readListingPurchasability(listingId).then((p) => {
+      if (alive) setPurchasability(p)
+    })
+    return () => {
+      alive = false
+    }
+  }, [listingId])
+  const productT =
+    purchasability === "temporarily_unavailable"
+      ? { ...messages.Product, outOfStock: messages.Product.temporarilyUnavailable ?? messages.Product.outOfStock }
+      : messages.Product
   const checkoutSellerName =
     brandedStorefront && (partnerLabel?.trim() || storefront?.name?.trim())
       ? (partnerLabel?.trim() || storefront!.name.trim())
@@ -378,14 +398,17 @@ export function useListingDetailController(props: ListingDetailProps) {
   }, [description])
 
   const availableStock = useMemo(() => {
-    if (activeVariantRow) return Math.max(0, Math.round(activeVariantRow.stock) || 0)
-    return resolveListingAvailableStock({
-      productStock: stock,
-      variants,
-      selectedColor,
-      selectedSize,
-    })
-  }, [activeVariantRow, stock, variants, selectedColor, selectedSize])
+    const raw = activeVariantRow
+      ? Math.max(0, Math.round(activeVariantRow.stock) || 0)
+      : resolveListingAvailableStock({
+          productStock: stock,
+          variants,
+          selectedColor,
+          selectedSize,
+        })
+    // Unpayable listing → every buy button is disabled through the same path as a stock-out, with its own label.
+    return purchasableStock(raw, purchasability)
+  }, [activeVariantRow, stock, variants, selectedColor, selectedSize, purchasability])
 
   useEffect(() => {
     setPurchaseQty((q) => clampPurchaseQuantity(q, availableStock))
@@ -660,6 +683,7 @@ export function useListingDetailController(props: ListingDetailProps) {
   )
 
   return {
+    purchasability,
     audience,
     brand,
     tryOnVariant,

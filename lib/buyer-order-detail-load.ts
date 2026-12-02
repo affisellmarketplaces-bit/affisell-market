@@ -23,6 +23,8 @@ import type { UnifiedTrackingParcel } from "@/lib/fulfillment/unified-tracking-t
 import { prisma } from "@/lib/prisma"
 import { loadOrderReturnWindowDaysFor } from "@/lib/return-terms.server"
 
+import type { OrderAttention } from "@/lib/commerce/buyer-order-situation"
+
 export type BuyerOrderDetailDto = {
   id: string
   status: string
@@ -52,6 +54,11 @@ export type BuyerOrderDetailDto = {
   trackingTimeline: OrderTrackingTimelineItem[]
   fulfillmentParcels: UnifiedTrackingParcel[]
   fulfillmentParcelCount: number
+  /**
+   * Buyer-safe projection of an internal state that needs the shopper's patience (proposed contract for A/B —
+   * docs/design/COMMERCE-CONTINUITY-2026-12.md §4). Not filled yet: the order page then explains from dates alone.
+   */
+  attention?: OrderAttention
 }
 
 export async function loadBuyerOrderDetail(
