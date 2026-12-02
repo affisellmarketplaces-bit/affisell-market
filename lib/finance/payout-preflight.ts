@@ -21,6 +21,7 @@ export type PreflightCheckId =
   | "dispute_holds"
   | "webhook_freshness"
   | "held_transfers"
+  | "payout_freshness"
 
 /** Every check must be present for a PASS: a result missing one (a future refactor, a skipped gatherer) is BLOCKED. */
 export const REQUIRED_PREFLIGHT_CHECKS: readonly PreflightCheckId[] = [
@@ -33,6 +34,7 @@ export const REQUIRED_PREFLIGHT_CHECKS: readonly PreflightCheckId[] = [
   "dispute_holds",
   "webhook_freshness",
   "held_transfers",
+  "payout_freshness",
 ]
 
 /**
@@ -86,9 +88,15 @@ export type PreflightInput = {
   freshness: { latestChargeAt: string | null; latestWebhookAt: string | null } | null
   /** PENDING transfer attempts the job holds on purpose (`HELD_TRANSFER_CODES`): a person must decide each one. */
   heldTransfers?: Array<{ orderId: string; role: string; errorCode: string; errorMessage: string | null }> | null
+  /**
+   * Payout freshness (2026-12-02 incident: "processed 0, held 50" for days): PENDING attempts, NOT held, whose order is
+   * LIKELY eligible (approximation of lib/order-transfer-gating.ts — order paid/shipped/delivered, not refunded or
+   * cancelled, eligibility date reached). The oldest one's age is how long a beneficiary has been waiting.
+   */
+  payoutQueue?: { eligibleWaiting: number; centsWaiting: number; oldestEligibleSince: string | null } | null
   errors?: Partial<
     Record<
-      "webhooks" | "invariants" | "duplicates" | "consistency" | "refunds" | "disputes" | "freshness" | "heldTransfers",
+      "webhooks" | "invariants" | "duplicates" | "consistency" | "refunds" | "disputes" | "freshness" | "heldTransfers" | "payoutQueue",
       string
     >
   >
@@ -100,6 +108,13 @@ export type PreflightResult = {
   /** When the data was read — a gate refuses a result older than its max age. */
   generatedAt: string
 }
+
+/**
+ * A likely-eligible payout waiting longer than this since it became eligible = payouts are not flowing (the job does
+ * not run, or cannot see it). WARNING, never BLOCKED: a starving queue is a reason to look and to run payouts, not a
+ * reason that running them would be unsafe. 72 h = alert level CRITICAL in the ops procedure.
+ */
+export const PAYOUT_FRESHNESS_WARN_MS = 24 * 60 * 60 * 1000
 
 /** A webhook older than the latest charge by more than this = webhooks are not arriving. */
 export const WEBHOOK_FRESHNESS_TOLERANCE_MS = 60 * 60 * 1000
@@ -326,6 +341,30 @@ export function evaluatePayoutPreflight(input: PreflightInput, now: Date = new D
         held.length > 0
           ? "Review each order in Stripe (transfers of its transfer_group): reverse the extra transfer(s) or record the leg as paid. Never re-run the payout to unblock it."
           : null,
+    })
+  }
+
+  // 10. Payout freshness: are eligible payouts actually leaving? Detects a stopped scheduler and a job that cannot see
+  // eligible legs (head-of-line blocking, fixed by fix/transfers-head-of-line). Unknown = BLOCKED like every check.
+  if (!input.payoutQueue) checks.push(notRun("payout_freshness", "Payout freshness", input.errors?.payoutQueue))
+  else {
+    const pq = input.payoutQueue
+    const since = pq.oldestEligibleSince ? Date.parse(pq.oldestEligibleSince) : null
+    const waitedMs = since === null || !Number.isFinite(since) ? 0 : now.getTime() - since
+    const late = pq.eligibleWaiting > 0 && waitedMs > PAYOUT_FRESHNESS_WARN_MS
+    const hours = Math.floor(waitedMs / 3_600_000)
+    checks.push({
+      id: "payout_freshness",
+      status: late ? "WARNING" : "PASS",
+      summary: late
+        ? `${pq.eligibleWaiting} likely-eligible payout leg(s) waiting, oldest for ${hours} h${hours >= 72 ? " (CRITICAL: beneficiaries unpaid)" : ""}`
+        : pq.eligibleWaiting > 0
+          ? `${pq.eligibleWaiting} likely-eligible payout leg(s) waiting less than 24 h`
+          : "No eligible payout waiting",
+      evidence: [`waiting ${pq.eligibleWaiting} leg(s), ${pq.centsWaiting} cents`, `oldest eligible since ${pq.oldestEligibleSince ?? "none"}`],
+      recommendation: late
+        ? "Check that the payout job runs (scheduler) and sees every eligible leg (head-of-line fix). Read-only detail: scripts/sql/readonly/pending-transfers-starvation.sql."
+        : null,
     })
   }
 
