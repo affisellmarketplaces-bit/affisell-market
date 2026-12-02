@@ -209,6 +209,16 @@ const SCENARIOS: Scenario[] = [
     defect: (f) => f.startsWith("shipped/"),
   },
   {
+    id: "s11",
+    healthy: { status: "delivered", settlement: "PAID" },
+    writer: "lib/transfers/process-transfers.ts applyOrderSettlement (step 4b) — SETTLED from its snapshot while a refund commits",
+    start: { status: "delivered", settlement: "PAID" },
+    race: `UPDATE ${"{T}"} SET "paymentSettlementStatus" = 'REFUNDED', status = 'refunded' WHERE id = '{id}'`,
+    current: (id) => `UPDATE ${TABLE} SET "paymentSettlementStatus" = 'SETTLED', "payoutStatus" = 'PAID' WHERE id = '${id}' RETURNING 'written'`,
+    guarded: (id) => `UPDATE ${TABLE} SET "paymentSettlementStatus" = 'SETTLED' WHERE ${W({ AND: [{ id }, SETTLEMENT_MAY_SETTLE] })} RETURNING 'written'`,
+    defect: (f) => f.includes("/SETTLED/"),
+  },
+  {
     id: "s9",
     healthy: { status: "fulfilling", settlement: "PARTIALLY_REFUNDED" },
     writer: "lib/aliexpress-fulfill-order.ts replay on an order ALREADY SHIPPED — 'fulfilling' moved it backwards",

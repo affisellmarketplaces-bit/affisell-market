@@ -30,6 +30,7 @@ import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-st
 import { alertSplitTransferFailed } from "@/lib/transfers/split-slack-alert"
 import { logStripeWebhookError, logStripeWebhookInfo } from "@/lib/stripe-webhook-observability"
 import { prisma } from "@/lib/prisma"
+import { SETTLEMENT_MAY_SETTLE } from "@/lib/orders/order-write-guard"
 import { getStripeClient } from "@/lib/stripe"
 import * as Sentry from "@sentry/nextjs"
 
@@ -61,7 +62,14 @@ async function syncOnboardingFailure(accountId: string) {
   })
 }
 
-async function applyOrderSettlement(orderId: string) {
+/**
+ * Records the outcome of an order's transfers on the order. Step 4b (state machine): the settlement and payout status
+ * are decided IN the statements, not from the snapshot read at the top — a `charge.refunded` / cancellation recorded
+ * between this read and the write used to be overwritten with SETTLED (same defect as Lightning, step 4). Facts
+ * (amounts, transfer ids, dates, splitStatus) are always recorded: the money moved.
+ * Exported for the step-4b tests only.
+ */
+export async function applyOrderSettlement(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
@@ -75,7 +83,7 @@ async function applyOrderSettlement(orderId: string) {
   const supplierAttempt = order.transferAttempts.find((a) => a.role === "SUPPLIER")
   const affiliateAttempt = order.transferAttempts.find((a) => a.role === "AFFILIATE")
 
-  const data: Prisma.OrderUpdateInput = { splitStatus }
+  const data: Prisma.OrderUpdateManyMutationInput = { splitStatus }
 
   if (supplierAttempt?.status === "SUCCESS") {
     data.supplierPayoutCents = supplierAttempt.amountCents
@@ -91,11 +99,6 @@ async function applyOrderSettlement(orderId: string) {
     }
   }
   if (splitStatus === "SUCCESS") {
-    // Never overwrite a refund state with SETTLED (a charge refunded after the payouts left is owned by the clawback pipeline).
-    data.paymentSettlementStatus = settlementAfterTransfersSucceeded(order.paymentSettlementStatus)
-    if (order.payoutStatus === "PENDING") {
-      data.payoutStatus = "PAID"
-    }
     const destinations = order.transferAttempts
       .map((a) => a.destination)
       .filter(Boolean)
@@ -107,7 +110,31 @@ async function applyOrderSettlement(orderId: string) {
     }
   }
 
-  await prisma.order.update({ where: { id: orderId }, data })
+  await prisma.order.updateMany({ where: { id: orderId }, data })
+
+  if (splitStatus === "SUCCESS") {
+    // Never overwrite a refund state with SETTLED (a charge refunded after the payouts left is owned by the clawback
+    // pipeline) — decided at write time (SETTLEMENT_MAY_SETTLE = the statement form of settlementAfterTransfersSucceeded).
+    const settled = await prisma.order.updateMany({
+      where: { AND: [{ id: orderId }, SETTLEMENT_MAY_SETTLE] },
+      data: { paymentSettlementStatus: "SETTLED" },
+    })
+    await prisma.order.updateMany({ where: { id: orderId, payoutStatus: "PENDING" }, data: { payoutStatus: "PAID" } })
+    const expectedSettled = settlementAfterTransfersSucceeded(order.paymentSettlementStatus) === "SETTLED"
+    if (settled.count === 0 && expectedSettled) {
+      // The snapshot said "may settle", the database said no: a refund / cancellation landed while the transfers ran.
+      console.error("[process-transfers]", { orderId, result: "refund_landed_during_settlement_settlement_kept" })
+      try {
+        const { opsWebhookAlert } = await import("@/lib/ops-webhook")
+        await opsWebhookAlert(
+          `⚠️ Transfers of order ${orderId} succeeded but a refund / cancellation was recorded meanwhile: settlement kept ` +
+            `(not SETTLED). Check the clawback of transfer_group=${orderId}.`,
+        )
+      } catch {
+        /* the log line above is the fallback */
+      }
+    }
+  }
 
   logStripeWebhookInfo({
     level: "info",

@@ -204,6 +204,10 @@ describe("Order / BlindDropshipOrder status writers — inventory (state machine
     expect(ln).toContain("whereOrderPayable(orderId)")
     expect(ln).toContain("SETTLEMENT_MAY_SETTLE")
     expect(ln).not.toMatch(/\.order\.update\s*\(/)
+    // Step 4b: process-transfers decides SETTLED in the statement too (no snapshot-computed settlement write).
+    const pt = readFileSync(join(ROOT, "lib/transfers/process-transfers.ts"), "utf8")
+    expect(pt).toContain("SETTLEMENT_MAY_SETTLE")
+    expect(pt).not.toMatch(/paymentSettlementStatus\s*=\s*settlementAfterTransfersSucceeded/)
     const sup = readFileSync(join(ROOT, "app/api/supplier/orders/[orderId]/route.ts"), "utf8")
     expect(sup).toContain('whereOrderAccepts("preparing_status", orderId)')
   })
