@@ -102,9 +102,17 @@ export type ClaimStore = {
    * else `<reason>:<orderId>`. Used right before a call that cannot be inside a transaction. Optional for test stores.
    */
   orderFence?(keys: string[]): Promise<string | null>
+  /**
+   * DIV-5: records every reference about to be sent, for every key, BEFORE the external call. Throws on failure (the
+   * caller then sends nothing). Idempotent (a resend of the same reference adds nothing).
+   */
+  recordSentReferences?(keys: string[], channel: string, references: string[]): Promise<void>
 }
 
 export const SUPPLIER_PURCHASE_CLAIM_SQL = {
+  recordSentReference: `INSERT INTO "SupplierPurchaseSentReference" ("claimId", "channel", "reference")
+SELECT k, $2, r FROM unnest($1::text[]) AS k, unnest($3::text[]) AS r
+ON CONFLICT ("claimId", "reference") DO NOTHING`,
   tryClaim: `INSERT INTO "SupplierPurchaseClaim" ("id", "channel", "path", "status", "attempts", "token", "createdAt", "updatedAt")
 VALUES ($1, $2, $3, 'claimed', 1, $4, now(), now())
 ON CONFLICT ("id") DO UPDATE SET "status" = 'claimed', "path" = EXCLUDED."path", "error" = NULL, "token" = EXCLUDED."token",
@@ -198,6 +206,9 @@ export function sqlClaimStore(db: RawDbWithTx): ClaimStore {
         }
         throw e
       }
+    },
+    async recordSentReferences(keys, channel, references) {
+      await db.$executeRawUnsafe(SUPPLIER_PURCHASE_CLAIM_SQL.recordSentReference, keys, channel, references)
     },
     async orderFence(keys) {
       const ids = orderIdsOfPurchaseKeys(keys)
@@ -402,6 +413,11 @@ export async function guardSupplierPurchase<T>(
      * buying the same order use the same key, so only one of them can ever send.
      */
     keys: string[]
+    /**
+     * DIV-5: the reference(s) this call will send to the supplier (our order number there). Recorded BEFORE `send`;
+     * if they cannot be recorded, nothing is sent (the claim is released as rejected = nothing created).
+     */
+    sentReferences?: string[]
     /** Continue a claim a previous step holds (see beginSupplierPurchase) instead of claiming again. */
     heldToken?: string | null
     env?: Record<string, string | undefined>
@@ -452,6 +468,18 @@ export async function guardSupplierPurchase<T>(
     store = begun.store
   }
   const ctx = { channel: args.channel, path: args.path, keys: held.keys }
+
+  const refs = [...new Set((args.sentReferences ?? []).map((r) => r.trim()).filter(Boolean))]
+  if (refs.length > 0) {
+    try {
+      if (!store.recordSentReferences) throw new Error("store_cannot_record_sent_references")
+      await store.recordSentReferences(held.keys, args.channel, refs)
+    } catch (e) {
+      await settleQuietly(store, held, "rejected", null, `sent_reference_unrecorded: ${errText(e)}`)
+      log("refused_sent_reference_unrecorded", { ...ctx, error: errText(e) })
+      return { kind: "claim_store_unavailable", error: `sent_reference_unrecorded: ${errText(e)}` }
+    }
+  }
 
   let outcome: PurchaseSendOutcome<T>
   try {

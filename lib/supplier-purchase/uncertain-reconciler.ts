@@ -133,6 +133,8 @@ WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
   // updatedAt is NOT bumped by the notes: the claim's age (ops alert) keeps counting from the purchase attempt.
   noteFirstAbsence: `UPDATE "SupplierPurchaseClaim" SET "error" = 'reconcile:absent_1@' || $3 || ' | ' || coalesce("error", '')
 WHERE "id" = $1 AND "status" = 'uncertain' AND coalesce("error", '') = $2`,
+  /** DIV-5 — references recorded at send time for this claim (every path). */
+  recordedSentReferences: `SELECT DISTINCT "reference" AS "ref" FROM "SupplierPurchaseSentReference" WHERE "claimId" = $1 ORDER BY 1`,
   /** W7 — the batch-engine references under which this order line may have been sent ($1 = Order.id). */
   sentEngineReferences: `SELECT DISTINCT 'afb-' || s."batchId" || '-' || s."id" AS "ref"
 FROM "SupplierFulfillmentOrderLine" l JOIN "SupplierFulfillmentOrder" s ON s."id" = l."supplierFulfillmentOrderId"
@@ -218,8 +220,11 @@ export async function reconcileUncertainClaims(args: {
  * error: nothing changes), never "no reference" — searching fewer references could conclude a false absence.
  */
 export async function lookupTargetOf(db: RawDb, claimId: string): Promise<LookupTarget> {
-  if (!claimId.startsWith("order:")) return { claimId, orderId: null, sentReferences: [claimId] }
+  // DIV-5: every reference recorded at send time (SupplierPurchaseSentReference), whatever the path. Unreadable →
+  // throws (lookup error, nothing concluded): searching fewer references could conclude a false absence.
+  const recorded = (await db.$queryRawUnsafe<Array<{ ref: string }>>(RECONCILE_SQL.recordedSentReferences, claimId)).map((r) => r.ref)
+  if (!claimId.startsWith("order:")) return { claimId, orderId: null, sentReferences: [...new Set([claimId, ...recorded])].sort() }
   const orderId = claimId.slice("order:".length).trim()
   const rows = await db.$queryRawUnsafe<Array<{ ref: string }>>(RECONCILE_SQL.sentEngineReferences, orderId)
-  return { claimId, orderId, sentReferences: [...new Set([orderId, ...rows.map((r) => r.ref)])].sort() }
+  return { claimId, orderId, sentReferences: [...new Set([orderId, ...rows.map((r) => r.ref), ...recorded])].sort() }
 }

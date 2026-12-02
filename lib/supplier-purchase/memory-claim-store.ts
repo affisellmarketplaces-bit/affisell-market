@@ -19,11 +19,15 @@ export function memoryClaimStore(
   wallets: Record<string, number> = {},
   /** Order rows for the order money fence (order-fence.ts). Omitted = no fence (stores built before it existed). */
   orders?: Map<string, Omit<FencedOrderRow, "id">>,
+  /** Tests: make recordSentReferences fail (DIV-5 fail-closed path). */
+  opts?: { failSentReferences?: boolean },
 ): ClaimStore & {
   rows: Map<string, Row>
   wallets: Record<string, number>
+  sentReferencesOf(key: string): string[]
 } {
   const rows = new Map<string, Row>()
+  const sentReferences = new Map<string, Array<{ channel: string; reference: string }>>()
   const fence = (keys: string[]): string | null => {
     if (!orders) return null
     const ids = orderIdsOfPurchaseKeys(keys)
@@ -93,6 +97,17 @@ export function memoryClaimStore(
     },
     async orderFence(keys) {
       return fence(keys)
+    },
+    async recordSentReferences(keys, channel, references) {
+      if (opts?.failSentReferences) throw new Error("sent_reference_store_down")
+      for (const k of keys) for (const r of references) {
+        const list = sentReferences.get(k) ?? []
+        if (!list.some((x) => x.reference === r)) list.push({ channel, reference: r })
+        sentReferences.set(k, list)
+      }
+    },
+    sentReferencesOf(key: string) {
+      return (sentReferences.get(key) ?? []).map((x) => x.reference)
     },
     async debitWalletForClaim(keys, token, providerId, cents) {
       if (fence(keys)) return "order_not_purchasable"

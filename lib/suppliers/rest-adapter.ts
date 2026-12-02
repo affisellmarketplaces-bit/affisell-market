@@ -52,7 +52,7 @@ export class RestSupplierAdapter implements SupplierAdapter {
     const keys = data.purchaseKeys?.filter((k) => k.trim()) ?? []
     if (keys.length === 0) throw new Error("supplier_purchase_missing_key")
     const guarded = await guardSupplierPurchase<BlindCreateOrderResult | null>(
-      { channel: "partner_rest", path: "rest-adapter.createOrder", keys, heldToken: data.purchaseClaimToken ?? null },
+      { channel: "partner_rest", path: "rest-adapter.createOrder", keys, heldToken: data.purchaseClaimToken ?? null, sentReferences: [data.reference] },
       async () => {
         let res: Response
         try {

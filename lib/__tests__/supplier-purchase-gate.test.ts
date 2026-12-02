@@ -617,3 +617,33 @@ describe("daily quota — a channel never opens without a stated limit, and the 
     expect(r).toMatchObject({ kind: "blocked", decision: { reason: "daily_limit_reached" } })
   })
 })
+
+describe("DIV-5 — every reference sent is recorded BEFORE the supplier call", () => {
+  it("sent references table missing / store down → nothing sent, claim released as rejected", async () => {
+    const { guardSupplierPurchase } = await import("@/lib/supplier-purchase/guard.server")
+    const { memoryClaimStore } = await import("@/lib/supplier-purchase/memory-claim-store")
+    const store = memoryClaimStore({}, undefined, { failSentReferences: true })
+    let sent = 0
+    const env = { SUPPLIER_PURCHASES_ENABLED: "true", SUPPLIER_PURCHASE_CHANNELS: "cj", SUPPLIER_PURCHASE_DAILY_LIMITS: "cj=unlimited" }
+    const r = await guardSupplierPurchase({ channel: "cj", path: "t", keys: ["order:d5"], sentReferences: ["afb-b-s"], env, store }, async () => {
+      sent += 1
+      return { kind: "placed", supplierOrderId: "CJ-1", value: null }
+    })
+    expect(sent).toBe(0)
+    expect(r).toMatchObject({ kind: "claim_store_unavailable" })
+    expect(store.rows.get("order:d5")?.status).toBe("rejected")
+  })
+  it("recorded before the call: the reference is stored even when the call then throws (uncertain)", async () => {
+    const { guardSupplierPurchase } = await import("@/lib/supplier-purchase/guard.server")
+    const { memoryClaimStore } = await import("@/lib/supplier-purchase/memory-claim-store")
+    const store = memoryClaimStore()
+    const env = { SUPPLIER_PURCHASES_ENABLED: "true", SUPPLIER_PURCHASE_CHANNELS: "cj", SUPPLIER_PURCHASE_DAILY_LIMITS: "cj=unlimited" }
+    await expect(
+      guardSupplierPurchase({ channel: "cj", path: "t", keys: ["order:d6"], sentReferences: ["afb-b-s2"], env, store }, async () => {
+        throw new Error("socket hang up")
+      }),
+    ).rejects.toThrow()
+    expect(store.sentReferencesOf("order:d6")).toEqual(["afb-b-s2"])
+    expect(store.rows.get("order:d6")?.status).toBe("uncertain")
+  })
+})

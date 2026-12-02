@@ -90,7 +90,7 @@ export async function submitPaidOrderToAutoDS(orderId: string): Promise<AutoDsSu
   let guarded: Awaited<ReturnType<typeof guardSupplierPurchase<Sent>>>
   try {
     guarded = await guardSupplierPurchase<Sent>(
-      { channel: "autods", path: "autods.submit", keys: [`order:${orderId}`] },
+      { channel: "autods", path: "autods.submit", keys: [`order:${orderId}`], sentReferences: [orderId] }, // sell_site_order_id
       async () => {
         // PRE-CALL protection (under the reservation): an order that may already exist at AutoDS is never re-sent.
         const pre = decideAutoDsPreCall({

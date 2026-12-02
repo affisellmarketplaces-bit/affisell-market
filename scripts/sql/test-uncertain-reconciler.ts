@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 
-import { SUPPLIER_PURCHASE_CLAIM_SQL as SQL } from "../../lib/supplier-purchase/guard.server"
+import { SUPPLIER_PURCHASE_CLAIM_SQL as SQL, sqlClaimStore } from "../../lib/supplier-purchase/guard.server"
 import { combineLookups, reconcileUncertainClaims, type LookupTarget, type SupplierLookup } from "../../lib/supplier-purchase/uncertain-reconciler"
 import { PsqlSession } from "./lib/psql-session"
 
@@ -37,6 +37,7 @@ async function main() {
   admin(`CREATE DATABASE ${DB}`)
   process.env.PGDATABASE = DB
   db(readFileSync("prisma/migrations/20261127120000_supplier_purchase_claim/migration.sql", "utf8"))
+  db(readFileSync("prisma/migrations/20261203090000_supplier_purchase_sent_reference/migration.sql", "utf8"))
   db(`CREATE TABLE "SupplierFulfillmentOrder" ("id" text PRIMARY KEY, "batchId" text NOT NULL)`)
   db(`CREATE TABLE "SupplierFulfillmentOrderLine" ("id" text PRIMARY KEY, "supplierFulfillmentOrderId" text NOT NULL, "orderId" text NOT NULL)`)
   const A = new PsqlSession()
@@ -130,6 +131,25 @@ async function main() {
     supplier["afb-b7-s7"] = "CJ-7"
     await reconcileUncertainClaims({ db: A, channel: "autods", lookup: byReference, now: base })
     check("W7: two different supplier orders for one line → lookup error, claim unchanged (a human decides)", row("order:two") === "uncertain|-|autods_http_408", row("order:two"))
+    // DIV-5 — a reference recorded at send time (any path, e.g. blind `bd-…`) is searched too
+    claim("blind:o9:s1", "uncertain", 20)
+    db(`INSERT INTO "SupplierPurchaseSentReference" ("claimId","channel","reference") VALUES ('blind:o9:s1','partner_rest','bd-o9')`)
+    supplier["bd-o9"] = "P-9"
+    await reconcileUncertainClaims({ db: A, channel: "autods", lookup: byReference, now: base })
+    check("DIV-5: a blind claim is found under the reference recorded at send time (bd-o9)", row("blind:o9:s1").startsWith("placed|P-9|"), row("blind:o9:s1"))
+    // the REAL store method (sqlClaimStore) writes them: idempotent, one row per (claim, reference)
+    const store = sqlClaimStore(A as never)
+    await store.recordSentReferences!(["order:rec1", "order:rec2"], "cj", ["afb-x-1", "afb-x-1", " "].filter((r) => r.trim()))
+    await store.recordSentReferences!(["order:rec1", "order:rec2"], "cj", ["afb-x-1"])
+    check("DIV-5: sqlClaimStore.recordSentReferences → one row per key × reference, a resend adds nothing", db(`SELECT count(*) FROM "SupplierPurchaseSentReference" WHERE "reference" = 'afb-x-1'`) === "2")
+
+    // recorded-reference table unreadable → nothing concluded either
+    claim("order:norec", "uncertain", 20)
+    db(`ALTER TABLE "SupplierPurchaseSentReference" RENAME TO "SPSR_gone"`)
+    await reconcileUncertainClaims({ db: A, channel: "autods", lookup: byReference, now: base })
+    check("DIV-5: recorded references unreadable → lookup error, nothing noted", row("order:norec") === "uncertain|-|autods_http_408", row("order:norec"))
+    db(`ALTER TABLE "SPSR_gone" RENAME TO "SupplierPurchaseSentReference"`)
+
     // reference table unreadable → nothing concluded (never a false absence from fewer references)
     claim("order:noref", "uncertain", 20)
     db(`ALTER TABLE "SupplierFulfillmentOrderLine" RENAME TO "SFOL_gone"`)

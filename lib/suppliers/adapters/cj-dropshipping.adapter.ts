@@ -155,7 +155,7 @@ export class CjDropshippingSupplierAdapter extends BaseSupplierAdapter {
         return { supplierOrderId: null, status: "FAILED", errorMessage: "supplier_purchase_missing_key", rawRequest }
       }
       const guarded = await guardSupplierPurchase<SupplierOrderResult>(
-        { channel: "cj", path: "cj-dropshipping.placeOrder", keys, heldToken: dto.purchaseClaimToken ?? null },
+        { channel: "cj", path: "cj-dropshipping.placeOrder", keys, heldToken: dto.purchaseClaimToken ?? null, sentReferences: [dto.reference] },
         async () => {
           let created: { orderId?: string; orderNum?: string } | null
           try {

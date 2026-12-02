@@ -6,6 +6,11 @@
       "why": "new isolated table; while it is missing every supplier purchase is refused (claim store unavailable) and checkout closes channels whose quota cannot be read — nothing is sent, paid or half-written",
       "proofTest": "lib/__tests__/supplier-purchase-gate.test.ts",
       "proofTitle": "claim store down → refused, never sent"
+    },
+    "20261203090000_supplier_purchase_sent_reference": {
+      "why": "new isolated table; while it is missing every supplier purchase that records a sent reference is refused before any call (claim released as rejected = nothing created): nothing is sent, paid or half-written",
+      "proofTest": "lib/__tests__/supplier-purchase-gate.test.ts",
+      "proofTitle": "sent references table missing / store down → nothing sent, claim released as rejected"
     }
   }
 }
