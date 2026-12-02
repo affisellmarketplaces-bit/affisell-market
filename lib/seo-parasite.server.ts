@@ -11,7 +11,6 @@ import {
   parseParasiteProductSegment,
 } from "@/lib/seo-parasite-shared"
 import { resolveSiteBaseUrl } from "@/lib/seo-site-url"
-import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type SeoParasitePageData = {
   affiliateSlug: string
@@ -57,11 +56,11 @@ export async function loadSeoParasitePageData(
   if (!store || store.user.role !== "AFFILIATE") return null
 
   const listing = await prisma.affiliateProduct.findFirst({
-    where: withDiscoveryExclusion({
+    where: {
       affiliateId: store.userId,
       productId: parsed.productId,
       ...buyerListedAffiliateProductWhere,
-    }),
+    },
     select: {
       id: true,
       marginCents: true,
@@ -126,7 +125,7 @@ export async function loadSeoParasiteSitemapRows(limit = 5000): Promise<SeoParas
 
   const rows = await withPrismaReconnect(() =>
     prisma.affiliateProduct.findMany({
-      where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
+      where: buyerListedAffiliateProductWhere,
       select: {
         updatedAt: true,
         customTitle: true,

@@ -211,10 +211,11 @@ export async function loadResellerBoutiqueProductDetail(
   if (!id) return null
 
   const listing = await prisma.affiliateProduct.findFirst({
-    where: withDiscoveryExclusion({
+    // Product detail = direct access: never hidden by the discovery filter (founder decision 2026-12-02).
+    where: {
       id,
       ...buyerListedAffiliateProductWhere,
-    }),
+    },
     select: {
       id: true,
       productId: true,

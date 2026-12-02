@@ -128,7 +128,7 @@ export function useListingDetailController(props: ListingDetailProps) {
       ? (partnerLabel?.trim() || storefront!.name.trim())
       : sellerLabel
   const router = useRouter()
-  const { buyNow: buyNowWithIdentity, identitySheet } = useBuyNowWithIdentity()
+  const { buyNow: buyNowWithIdentity, identitySheet, showNotice: showBuyNowNotice } = useBuyNowWithIdentity()
   const reduceMotion = useReducedMotion()
   const [ghostOos, setGhostOos] = useState<GhostOosPayload | null>(null)
   const tryOnReady =
@@ -608,23 +608,24 @@ export function useListingDetailController(props: ListingDetailProps) {
       }
       if (typeof outcome === "object" && outcome.kind === "temporarily_unavailable") {
         // The payment was refused before any charge: the page now says so and every buy button turns off.
+        // Inline notice, not a toast: the global toaster is unmounted on product pages (immersive route).
         setPurchasability("temporarily_unavailable")
-        const { toast } = await import("sonner")
-        toast.error(productT.temporarilyUnavailable ?? messages.Product.outOfStock, {
-          description: messages.checkoutErrors?.productTemporarilyUnavailable,
-        })
+        showBuyNowNotice("productTemporarilyUnavailable")
         return
       }
       if (outcome === "error") {
-        const { toast } = await import("sonner")
         // The slot / seats hint only makes sense for a bookable listing; any other product got a booking message.
         const bookable = bookingCheckoutLive
+        if (!bookable) {
+          showBuyNowNotice("retryLater")
+          return
+        }
+        const { toast } = await import("sonner")
         toast.error(messages.checkout.checkoutError, {
-          description: bookable
-            ? locale === "fr"
+          description:
+            locale === "fr"
               ? "Choisissez un créneau (et vos places si besoin), puis réessayez."
-              : "Pick a time slot (and seats if needed), then try again."
-            : messages.checkoutErrors?.retryLater,
+              : "Pick a time slot (and seats if needed), then try again.",
         })
       }
     } finally {
@@ -645,10 +646,8 @@ export function useListingDetailController(props: ListingDetailProps) {
     locale,
     maxApplicableReward,
     messages.checkout.checkoutError,
-    messages.checkoutErrors,
-    messages.Product.outOfStock,
     bookingCheckoutLive,
-    productT.temporarilyUnavailable,
+    showBuyNowNotice,
     name,
     productT.booking.selectSeatsRequired,
     productT.booking.selectSlotRequired,

@@ -213,10 +213,23 @@ describe("SERVER ERROR at payment", () => {
     expect(buyNowFeedbackKey({ kind: "something_new" })).toBe("retryLater")
   })
 
-  it("the hook announces the outcome; the three callers that ignored it are covered by the default", () => {
+  it("the hook announces the outcome INLINE (the global toaster is unmounted on immersive routes)", async () => {
+    const { isImmersiveBuyerRoute } = await import("@/lib/mobile-chrome")
+    // Where one-tap buy lives, Sonner renders nothing: a toast would be silently dropped (Vercel review, 02/12).
+    for (const route of ["/discover", "/pulse", "/marketplace/cmtcyp6i70003jp04yr9594yd"]) expect(isImmersiveBuyerRoute(route)).toBe(true)
     const hook = read("hooks/use-buy-now-with-identity.tsx")
-    expect(hook).toMatch(/options\.feedback !== "caller"\) void announce\(outcome\)/)
-    expect(hook).toMatch(/void announce\(outcome\)\n {2}\}, \[announce, runBuyNow\]\)/) // after the identity sheet
+    expect(hook).not.toMatch(/from "sonner"|import\("sonner"\)/)
+    expect(hook).toMatch(/<BuyNowNotice/)
+    expect(hook).toMatch(/options\.feedback !== "caller"\) announce\(outcome\)/)
+    expect(hook).toMatch(/announce\(outcome\)\n {2}\}, \[announce, runBuyNow\]\)/) // after the identity sheet
+    // The product page uses the same inline notice for its own refusal messages.
+    const pdp = read("app/marketplace/[id]/use-listing-detail-controller.ts")
+    expect(pdp).toMatch(/showBuyNowNotice\("productTemporarilyUnavailable"\)/)
+    expect(pdp).toMatch(/showBuyNowNotice\("retryLater"\)/)
+    // Every caller mounts the fragment that carries the notice.
+    for (const f of ["app/marketplace/marketplace-listing-card.tsx", "components/discover-feed.tsx", "components/pulse/affisell-pulse-experience.tsx", "components/pulse/buyer-swipe-commerce.tsx", "app/marketplace/[id]/marketplace-listing-detail.tsx"]) {
+      expect(read(f), f).toMatch(/\{identitySheet\}/)
+    }
     for (const f of ["app/marketplace/marketplace-listing-card.tsx", "components/discover-feed.tsx", "components/pulse/affisell-pulse-experience.tsx"]) {
       expect(read(f), f).not.toMatch(/feedback: "caller"/)
     }
@@ -283,12 +296,13 @@ describe("hidden from DISCOVERY, reachable DIRECTLY", () => {
     "lib/auctions-data.server.ts",
     "lib/boutique/load-reseller-storefront.server.ts",
     "lib/ghost/similar-products.ts",
-    "lib/seo-parasite.server.ts",
   ]
   /** Direct access (a page someone already holds the link to, a cart, a payment) or internal use: never hidden. */
   const DIRECT_OR_INTERNAL = [
     "app/product/[id]/page.tsx", // product page — founder decision: stays reachable, says "temporarily unavailable"
     "lib/seo-sitemap.ts", // the page stays indexable
+    // Per-product SEO landing pages and THEIR sitemap rows: a direct link, not a list (Vercel review, 02/12).
+    "lib/seo-parasite.server.ts",
     "app/wishlist/page.tsx",
     "lib/guest-wishlist-server.ts",
     "lib/wishlist-card-status.server.ts",
@@ -317,6 +331,18 @@ describe("hidden from DISCOVERY, reachable DIRECTLY", () => {
   it("every discovery surface wraps its query; no direct-access path does", () => {
     for (const f of DISCOVERY) expect(read(f), f).toMatch(/withDiscoveryExclusion\(/)
     for (const f of DIRECT_OR_INTERNAL) expect(read(f), f).not.toMatch(/withDiscoveryExclusion|discovery-listing-where/)
+  })
+
+  it("a single-listing lookup (product detail) is never filtered, even inside a discovery file", () => {
+    for (const f of DISCOVERY) {
+      for (const m of read(f).matchAll(/\.(findFirst|findUnique|findFirstOrThrow|findUniqueOrThrow)\(\{[\s\S]{0,80}/g)) {
+        expect(m[0], f).not.toMatch(/withDiscoveryExclusion/)
+      }
+    }
+    // The reseller boutique product page (found by the Vercel review): detail loader unwrapped, storefront grid wrapped.
+    const boutique = read("lib/boutique/load-reseller-storefront.server.ts")
+    const detail = boutique.slice(boutique.indexOf("export async function loadResellerBoutiqueProductDetail"))
+    expect(detail.slice(0, detail.indexOf("select:"))).not.toMatch(/withDiscoveryExclusion/)
   })
 
   it("no call site of the listed-listing filter is left unclassified", () => {
@@ -408,6 +434,7 @@ describe("TRANSLATIONS — eight locales", () => {
     ["checkoutErrors", "retryLater", []],
     ["checkoutErrors", "productTemporarilyUnavailable", []],
     ["checkoutErrors", "productOutOfStock", []],
+    ["checkoutErrors", "dismiss", []],
     ["buyerOrderDetail", "situationPreparingLongTitle", []],
     ["buyerOrderDetail", "situationPreparingLongBody", ["{days}"]],
     ["buyerOrderDetail", "situationSupplierCheckTitle", []],

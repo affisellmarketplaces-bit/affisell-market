@@ -1,15 +1,16 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import {
   CartCheckoutIdentitySheet,
   type CheckoutIdentityPayload,
 } from "@/components/cart/cart-checkout-identity-sheet"
+import { BuyNowNotice } from "@/components/commerce/buy-now-notice"
 import { useCheckoutHandoff } from "@/hooks/use-checkout-handoff"
 import { fetchBuyerSessionSnapshot } from "@/lib/buyer-session-client"
-import { buyNowFeedbackKey } from "@/lib/commerce/buy-now-feedback"
+import { buyNowFeedbackKey, type BuyNowFeedbackKey } from "@/lib/commerce/buy-now-feedback"
 import {
   buyNowWithoutLogin,
   type BuyNowOutcome,
@@ -29,16 +30,22 @@ export function useBuyNowWithIdentity() {
   const { overlay: checkoutHandoff, beginHandoff, endHandoff } = useCheckoutHandoff()
   const tErrors = useTranslations("checkoutErrors")
 
-  /** Never leave a failed one-tap buy silent (see lib/commerce/buy-now-feedback.ts). */
-  const announce = useCallback(
-    async (outcome: BuyNowOutcome) => {
-      const key = buyNowFeedbackKey(outcome)
-      if (!key) return
-      const { toast } = await import("sonner")
-      toast.error(tErrors(key))
-    },
-    [tErrors]
-  )
+  /**
+   * Never leave a failed one-tap buy silent (lib/commerce/buy-now-feedback.ts). Shown INLINE (BuyNowNotice), not as a
+   * Sonner toast: the global toaster is unmounted on the immersive routes where one-tap buy lives (product page,
+   * Discover, Pulse) — a toast there was silently dropped.
+   */
+  const [notice, setNotice] = useState<BuyNowFeedbackKey | null>(null)
+  const showNotice = useCallback((key: BuyNowFeedbackKey) => setNotice(key), [])
+  const announce = useCallback((outcome: BuyNowOutcome) => {
+    const key = buyNowFeedbackKey(outcome)
+    if (key) setNotice(key)
+  }, [])
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), 6000)
+    return () => clearTimeout(timer)
+  }, [notice])
 
   const runBuyNow = useCallback(
     async (body: FastCheckoutBody, meta: BuyNowWithoutLoginMeta) => {
@@ -71,7 +78,7 @@ export function useBuyNowWithIdentity() {
         return "needs_identity"
       }
       const outcome = await runBuyNow(body, meta)
-      if (options.feedback !== "caller") void announce(outcome)
+      if (options.feedback !== "caller") announce(outcome)
       return outcome
     },
     [announce, runBuyNow]
@@ -88,7 +95,7 @@ export function useBuyNowWithIdentity() {
       listingId: pending.meta.productId,
       result: typeof outcome === "string" ? outcome : outcome.kind,
     })
-    void announce(outcome)
+    announce(outcome)
   }, [announce, runBuyNow])
 
   const closeIdentity = useCallback(() => {
@@ -100,6 +107,11 @@ export function useBuyNowWithIdentity() {
   const identitySheet = (
     <>
       {checkoutHandoff}
+      <BuyNowNotice
+        message={notice ? tErrors(notice) : null}
+        dismissLabel={tErrors("dismiss")}
+        onDismiss={() => setNotice(null)}
+      />
       <CartCheckoutIdentitySheet
         open={identityOpen}
         onClose={closeIdentity}
@@ -109,5 +121,5 @@ export function useBuyNowWithIdentity() {
     </>
   )
 
-  return { buyNow, identitySheet, identityOpen }
+  return { buyNow, identitySheet, identityOpen, showNotice }
 }

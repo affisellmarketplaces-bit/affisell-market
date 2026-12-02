@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Een artikel kan op dit moment niet worden geleverd. Er is niets afgeschreven. Verwijder het om de rest te bestellen.",
     "retryLater": "Betalen is tijdelijk niet mogelijk. Er is niets afgeschreven — probeer het zo opnieuw.",
     "productTemporarilyUnavailable": "Dit product kan op dit moment niet worden geleverd. Er is niets in rekening gebracht.",
-    "productOutOfStock": "Dit product is zojuist uitverkocht. Er is niets in rekening gebracht."
+    "productOutOfStock": "Dit product is zojuist uitverkocht. Er is niets in rekening gebracht.",
+    "dismiss": "Sluiten"
   }
 }

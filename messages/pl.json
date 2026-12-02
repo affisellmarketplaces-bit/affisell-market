@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Jednego produktu nie można teraz dostarczyć. Nie pobrano żadnej opłaty. Usuń go, aby zamówić resztę.",
     "retryLater": "Płatność jest chwilowo niedostępna. Nie pobrano żadnej opłaty — spróbuj ponownie za chwilę.",
     "productTemporarilyUnavailable": "Tego produktu nie można obecnie dostarczyć. Nie pobrano żadnej opłaty.",
-    "productOutOfStock": "Ten produkt właśnie się wyprzedał. Nie pobrano żadnej opłaty."
+    "productOutOfStock": "Ten produkt właśnie się wyprzedał. Nie pobrano żadnej opłaty.",
+    "dismiss": "Zamknij"
   }
 }

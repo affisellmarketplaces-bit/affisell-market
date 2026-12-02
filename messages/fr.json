@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Un article ne peut pas être livré pour le moment. Vous n'avez pas été débité. Retirez-le pour commander le reste.",
     "retryLater": "Le paiement est momentanément indisponible. Vous n'avez pas été débité : réessayez dans un instant.",
     "productTemporarilyUnavailable": "Ce produit ne peut pas être livré pour le moment. Vous n'avez pas été débité.",
-    "productOutOfStock": "Ce produit vient d'être épuisé. Vous n'avez pas été débité."
+    "productOutOfStock": "Ce produit vient d'être épuisé. Vous n'avez pas été débité.",
+    "dismiss": "Fermer"
   }
 }

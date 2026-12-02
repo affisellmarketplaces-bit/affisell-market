@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Un artículo no se puede entregar en este momento. No se te ha cobrado nada. Quítalo para pedir el resto.",
     "retryLater": "El pago no está disponible temporalmente. No se te ha cobrado nada: inténtalo de nuevo en un momento.",
     "productTemporarilyUnavailable": "Este producto no se puede entregar por el momento. No se te ha cobrado nada.",
-    "productOutOfStock": "Este producto se acaba de agotar. No se te ha cobrado nada."
+    "productOutOfStock": "Este producto se acaba de agotar. No se te ha cobrado nada.",
+    "dismiss": "Cerrar"
   }
 }

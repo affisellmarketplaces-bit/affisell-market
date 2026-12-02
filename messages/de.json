@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Ein Artikel kann derzeit nicht geliefert werden. Es wurde nichts abgebucht. Entfernen Sie ihn, um den Rest zu bestellen.",
     "retryLater": "Die Zahlung ist vorübergehend nicht verfügbar. Es wurde nichts abgebucht – bitte versuchen Sie es gleich noch einmal.",
     "productTemporarilyUnavailable": "Dieses Produkt kann derzeit nicht geliefert werden. Ihnen wurde nichts berechnet.",
-    "productOutOfStock": "Dieses Produkt ist gerade ausverkauft. Ihnen wurde nichts berechnet."
+    "productOutOfStock": "Dieses Produkt ist gerade ausverkauft. Ihnen wurde nichts berechnet.",
+    "dismiss": "Schließen"
   }
 }

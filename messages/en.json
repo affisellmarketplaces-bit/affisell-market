@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "One item can't be delivered right now. You have not been charged. Remove it to order the rest.",
     "retryLater": "Payment is temporarily unavailable. You have not been charged — please try again in a moment.",
     "productTemporarilyUnavailable": "This product can't be delivered right now. You have not been charged.",
-    "productOutOfStock": "This product has just sold out. You have not been charged."
+    "productOutOfStock": "This product has just sold out. You have not been charged.",
+    "dismiss": "Close"
   }
 }

@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "Un articolo non può essere consegnato al momento. Non ti è stato addebitato nulla. Rimuovilo per ordinare il resto.",
     "retryLater": "Il pagamento non è momentaneamente disponibile. Non ti è stato addebitato nulla: riprova tra poco.",
     "productTemporarilyUnavailable": "Questo prodotto non può essere consegnato al momento. Non ti è stato addebitato nulla.",
-    "productOutOfStock": "Questo prodotto è appena andato esaurito. Non ti è stato addebitato nulla."
+    "productOutOfStock": "Questo prodotto è appena andato esaurito. Non ti è stato addebitato nulla.",
+    "dismiss": "Chiudi"
   }
 }

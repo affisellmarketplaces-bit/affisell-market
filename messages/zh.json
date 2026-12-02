@@ -8845,6 +8845,7 @@
     "temporarilyUnavailable": "有一件商品暂时无法配送。您尚未被扣款。移除该商品即可购买其余商品。",
     "retryLater": "支付暂时不可用。您尚未被扣款，请稍后再试。",
     "productTemporarilyUnavailable": "该商品目前无法配送。您未被扣款。",
-    "productOutOfStock": "该商品刚刚售罄。您未被扣款。"
+    "productOutOfStock": "该商品刚刚售罄。您未被扣款。",
+    "dismiss": "关闭"
   }
 }

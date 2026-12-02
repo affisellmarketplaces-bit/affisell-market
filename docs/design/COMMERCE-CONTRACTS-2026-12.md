@@ -29,17 +29,17 @@ Chaque contrat précise :
 
 **Problème.** Le refus de paiement de #35/#76 (`assertCheckoutDeliverable`) fonctionne produit par produit, avec plusieurs requêtes par produit. L'avis `GET /api/checkout/deliverability?ids=` est limité à 50 identifiants et fait N requêtes. Aucun des deux ne peut filtrer une liste de 400 résultats de recherche ou un compteur de catégorie. Il faut donc un **filtre SQL**.
 
-**Ce que C a déjà livré sur #77.** Le point de branchement unique, `lib/commerce/discovery-listing-where.ts`, est déjà relié aux 26 surfaces de découverte :
+**Ce que C a déjà livré sur #77.** Le point de branchement unique, `lib/commerce/discovery-listing-where.ts`, est déjà relié aux 25 surfaces de découverte :
 - accueil, rails et carrousels ;
 - catalogue, recherche, catégories et leurs compteurs, facettes ;
 - vitrines créateur (`/u/…`) et revendeur, Pulse ;
 - ventes croisées de la fiche, alternatives d'un produit épuisé ;
-- recherche de l'agent et de Dona, pages SEO de liste.
+- recherche de l'agent et de Dona.
 
 Aujourd'hui il ne fait **rien** : `discoveryExclusion()` renvoie `null` et chaque requête reste **le même objet** (testé). L'activation tient en **une ligne** dans ce fichier.
 
 **Ce qui n'est volontairement pas branché** (accès direct ou usage interne, liste testée) :
-- la fiche produit et le sitemap (décision 1) ;
+- la fiche produit et le sitemap (décision 1), la fiche de la boutique revendeur, les pages SEO par produit et leurs entrées de sitemap (`lib/seo-parasite.server.ts`) : la revue Vercel du 02/12 avait relevé qu'elles étaient branchées à tort ;
 - le panier, le paiement, l'achat de l'agent et le paiement « blind » ;
 - la liste de souhaits et ses alertes ;
 - la liste « mes annonces » du vendeur (voir C3) ;
@@ -60,7 +60,7 @@ La recherche visuelle (`app/api/search/visual`) n'est pas branchée non plus, pa
 | **Cache** | Le prédicat ne dépend que de l'env : les caches de l'accueil (`last-good`, `unstable_cache`) restent cohérents. Changer un canal demande un redéploiement de l'env, comme aujourd'hui |
 | **Compatibilité** | Avant #35, `null` : rien ne change. Le mode `warn` donne aussi `null`, puisque la barrière ne refuse pas |
 | **Tests attendus (A)** | 1. **Conformité** : pour chaque produit d'un jeu de test, `match(where, p)` ⇒ `!lineDeliverability(p).deliverable`. `lib/orders/where-eval.ts` de #73 évalue un `where` Prisma en mémoire, mais pas encore `mode: "insensitive"` ni les relations : il faut soit l'étendre, soit faire ce test sur une base PostgreSQL locale, comme `scripts/sql/test-*.ts`. 2. Tableau env → `null` / non nul. 3. Mutation : rouvrir le canal donne `null` |
-| **Tests déjà en place (C)** | `commerce-continuity-robustness.test.ts` vérifie que le wrapper est neutre sans exclusion, que l'exclusion ne peut pas être écrasée par les clés de l'appelant (`AND`, pas une clause imbriquée), qu'un fournisseur qui échoue ne masque rien, que les 26 surfaces de découverte sont branchées, qu'aucun accès direct ne l'est, et qu'aucun nouvel appel n'est laissé sans classement |
+| **Tests déjà en place (C)** | `commerce-continuity-robustness.test.ts` vérifie que le wrapper est neutre sans exclusion, que l'exclusion ne peut pas être écrasée par les clés de l'appelant (`AND`, pas une clause imbriquée), qu'un fournisseur qui échoue ne masque rien, que les 25 surfaces de découverte sont branchées, qu'aucun accès direct ne l'est (y compris une recherche d'annonce unique, `findFirst`/`findUnique`, à l'intérieur d'un fichier de découverte), et qu'aucun nouvel appel n'est laissé sans classement |
 | **Activation (après accord)** | Dans `discovery-listing-where.ts` : `let provider = () => unpurchasableProductWhere(process.env)`. C'est un seul changement, réversible |
 | **Propriétaires** | A : prédicat et test de conformité. D : sa place dans le Supplier Integration Hub (chaque nouveau connecteur déclare son canal). C : branchement (fait) et activation |
 
@@ -168,3 +168,18 @@ Environnement : Preview de #77, avec la branche de #35/#76 fusionnée en Preview
 | **« Prévenez-moi quand il redevient disponible »** sur la fiche « Momentanément indisponible » | Transforme une visite perdue en intention mesurable (un signal de demande pour rouvrir le canal) | C1 pour savoir quand c'est rouvert ; consentement ; réutilise les alertes de prix de la liste de souhaits | 1,5 j |
 
 À **3, 5 et 10 ans** : les agents d'achat compareront d'abord des engagements **vérifiables** (délais tenus, taux de litige). Les trois briques ci-dessus en sont la base de données ; c'est un actif qui prend de la valeur avec le volume.
+
+## Revue du 02/12 avant fusion (agent de revue Vercel), corrigée
+
+Deux remarques de l'agent de revue Vercel ont été vérifiées dans le code. Elles étaient **fondées** et sont corrigées :
+
+1. **Annonces d'achat silencieuses sur les routes immersives.**
+   - Le toaster global (Sonner) est démonté sur `isImmersiveBuyerRoute` : fiche produit, Discover, Pulse, Luxe…
+   - Ce sont justement les endroits de l'achat en un geste : un message d'échec envoyé là disparaissait sans s'afficher.
+   - **Correction** : un avis intégré à la page (`components/commerce/buy-now-notice.tsx`), monté avec la feuille d'identité que chaque appelant affiche déjà. Il porte `role="alert"`, se ferme d'un clic ou au bout de 6 s, utilise les couleurs de la marque et reste au-dessus de la barre d'achat mobile.
+   - La fiche produit l'utilise aussi pour ses propres refus.
+   - La seule exception est l'indication « choisissez un créneau » des réservations : elle était déjà muette sur la fiche avant #77. C'est signalé, et cela n'a pas été modifié.
+2. **Fiches accessibles par lien direct, qui auraient été masquées après activation de C1.**
+   - Sont concernées la fiche de la boutique revendeur (`loadResellerBoutiqueProductDetail`) et les pages SEO par produit, avec leur sitemap.
+   - **Correction** : elles ne sont plus branchées.
+   - Un test interdit désormais toute recherche d'annonce unique filtrée dans un fichier de découverte.
