@@ -82,18 +82,34 @@ SET "status" = 'placed', "supplierOrderId" = $3, "error" = 'attached_by_supplier
 WHERE "id" = $1 AND "channel" = $2 AND "status" IN ('uncertain', 'claimed')`
 
 /**
- * C7 (A's alert 02/12, claim-lifecycle invariant): a supplier order that appears for a key with NO blocking claim
- * (no row at all, or a `rejected` one — e.g. resolved "absent" by hand, or bought through a path without a claim)
- * must block every new purchase of that key. Creates the claim as `placed` with the supplier's id, or turns the
- * `rejected` claim into `placed`. Never touches a claim that is in flight / uncertain (ATTACH handles those) or already
- * placed (a different id there = two supplier orders: alert, never overwrite). $1 key · $2 channel · $3 supplier id.
+ * C7 (A's alert + contract 02/12, claim-lifecycle invariant): a supplier order that appears for a key with NO blocking
+ * claim (no row, or a `rejected` one — resolved "absent" by hand, or bought through a path without a claim) must block
+ * every new purchase of that key, in the same transaction as the attach attempt.
+ *   - no row → created with status $4: `placed` (+ the supplier id) when the order is still purchasable and carries no
+ *     other supplier id; `uncertain` otherwise (closed / disputed / unpaid order, another id: a person decides);
+ *   - `rejected` row → `uncertain` (blocking, human), never `placed`: an existing reservation is never promoted;
+ *   - claimed / uncertain / placed rows are never touched (ATTACH handles in-flight ones; a different placed id is an
+ *     alert). Idempotent: ON CONFLICT on the claim id; two identical events concurrently → one row, no error.
+ * $1 key · $2 channel · $3 supplier order id · $4 'placed' | 'uncertain' · $5 reason text. RETURNING the final status.
  */
 export const BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL = `INSERT INTO "SupplierPurchaseClaim" ("id", "channel", "path", "status", "supplierOrderId", "attempts", "error", "createdAt", "updatedAt")
-VALUES ($1, $2, 'supplier_event.no_reservation', 'placed', $3, 0, 'blocked_by_supplier_event: supplier order seen without a blocking reservation', now(), now())
-ON CONFLICT ("id") DO UPDATE SET "status" = 'placed', "supplierOrderId" = EXCLUDED."supplierOrderId", "channel" = EXCLUDED."channel",
-  "token" = NULL, "error" = 'blocked_by_supplier_event (was rejected): ' || coalesce("SupplierPurchaseClaim"."error", ''), "updatedAt" = now()
+VALUES ($1, $2, 'supplier_event.no_reservation', $4, $3, 0, 'blocked_by_supplier_event: ' || $5, now(), now())
+ON CONFLICT ("id") DO UPDATE SET "status" = 'uncertain', "supplierOrderId" = EXCLUDED."supplierOrderId", "channel" = EXCLUDED."channel",
+  "token" = NULL, "error" = 'blocked_by_supplier_event (was rejected): ' || $5 || ' | ' || coalesce("SupplierPurchaseClaim"."error", ''), "updatedAt" = now()
 WHERE "SupplierPurchaseClaim"."status" = 'rejected'
-RETURNING "id"`
+RETURNING "status"`
+
+/** C7 status for a NEW blocking claim: `placed` only for a still-purchasable order with no other supplier id. Pure. */
+export function c7NewClaimStatus(args: {
+  orderFenceVerdict: string | null
+  storedSupplierOrderId: string | null
+  eventSupplierOrderId: string
+}): { status: "placed" | "uncertain"; reason: string } {
+  if (args.orderFenceVerdict) return { status: "uncertain", reason: `order_not_purchasable:${args.orderFenceVerdict}` }
+  if (args.storedSupplierOrderId && args.storedSupplierOrderId !== args.eventSupplierOrderId)
+    return { status: "uncertain", reason: `other_supplier_id:${args.storedSupplierOrderId}` }
+  return { status: "placed", reason: "supplier order seen without a blocking reservation" }
+}
 
 export const ANOMALY_SQL = `SELECT "id", "channel", "path", "status", "supplierOrderId", "paidCents", "paymentRef", "error", "updatedAt"
 FROM "SupplierPurchaseClaim" WHERE "status" IN ('claimed', 'uncertain') ORDER BY "updatedAt"`

@@ -16,6 +16,7 @@ const st = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => {
   const order = {
+    findUnique: vi.fn(async () => (st.order ? { autodsOrderId: st.order.autodsOrderId } : null)),
     updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
       const o = st.order
       const inList = (where.autodsStatus as { in: string[] } | undefined)?.in
@@ -34,14 +35,21 @@ vi.mock("@/lib/prisma", () => {
   }
   const tx = {
     order,
-    $executeRawUnsafe: vi.fn(async (sql: string, key: string, channel: string, supplierOrderId: string) => {
-      const c = st.claims.get(key)
-      if (sql.includes("INSERT INTO")) {
-        // C7 block: no claim, or a rejected one → placed with the supplier id; anything else untouched
-        if (c && c.status !== "rejected") return 0
-        st.claims.set(key, { status: "placed", channel, supplierOrderId })
-        return 1
+    $queryRawUnsafe: vi.fn(async (sql: string, ...args: unknown[]) => {
+      if (sql.includes("FOR SHARE")) {
+        const o = st.order
+        return o ? [{ id: o.id, status: o.status ?? "paid", paymentSettlementStatus: o.paymentSettlementStatus ?? "PAID" }] : []
       }
+      // C7 block: no row → created with the decided status; `rejected` → uncertain; anything else untouched
+      const [key, channel, supplierOrderId, status] = args as [string, string, string, string]
+      const c = st.claims.get(key)
+      if (c && c.status !== "rejected") return []
+      const next = c ? "uncertain" : status
+      st.claims.set(key, { status: next, channel, supplierOrderId })
+      return [{ status: next }]
+    }),
+    $executeRawUnsafe: vi.fn(async (_sql: string, key: string, channel: string, supplierOrderId: string) => {
+      const c = st.claims.get(key)
       if (!c || c.channel !== channel || !["uncertain", "claimed"].includes(c.status)) return 0
       st.claims.set(key, { ...c, status: "placed", supplierOrderId })
       return 1
@@ -110,24 +118,33 @@ describe("D2 — orphan AutoDS event attached by OUR id", () => {
     expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({ attached: false, claimStatus: "placed" })
   })
 
-  it("C7: a REJECTED claim (resolved 'absent' by hand) + signed AutoDS event → key BLOCKED (placed with the AutoDS id), order attached, flagged", async () => {
+  it("C7: a REJECTED claim (resolved 'absent' by hand) + signed AutoDS event → key BLOCKED as UNCERTAIN (never promoted to placed), order attached, flagged", async () => {
     st.claims.set("order:o1", { status: "rejected", channel: "autods", supplierOrderId: null })
     expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toEqual({ attached: true, blockedWithoutReservation: true })
-    expect(st.claims.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-7" })
-    expect(st.order).toMatchObject({ autodsOrderId: "ADS-7" })
+    expect(st.claims.get("order:o1")).toMatchObject({ status: "uncertain", supplierOrderId: "ADS-7" })
   })
 
-  it("C7: NO claim at all (bought through a path without a reservation) → a blocking claim is created", async () => {
+  it("C7 (A's test 1): NO claim, paid order → a `placed` claim is created; the order gets the AutoDS id", async () => {
     st.claims.delete("order:o1")
     expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-9" })).toEqual({ attached: true, blockedWithoutReservation: true })
     expect(st.claims.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-9", channel: "autods" })
+    expect(st.order).toMatchObject({ autodsOrderId: "ADS-9" })
   })
 
-  it("C7: no claim + order already carrying ANOTHER AutoDS id → key blocked anyway, order untouched, flagged", async () => {
+  it("C7 (A's test 2): NO claim, REFUNDED / disputed order → `uncertain` (never placed), still blocking", async () => {
+    for (const [status, settlement] of [["refunded", "REFUNDED"], ["disputed", "PAID"], ["cancelled", "CANCELLED"]]) {
+      st.claims.delete("order:o1")
+      st.order = { id: "o1", autodsOrderId: null, autodsStatus: null, status, paymentSettlementStatus: settlement }
+      await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-5" })
+      expect(st.claims.get("order:o1"), status).toMatchObject({ status: "uncertain", supplierOrderId: "ADS-5" })
+    }
+  })
+
+  it("C7: NO claim + order already carrying ANOTHER AutoDS id → `uncertain`, order untouched, flagged", async () => {
     st.claims.delete("order:o1")
     st.order = { id: "o1", autodsOrderId: "OTHER", autodsStatus: "PROCESSING" }
     expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({
-      attached: false, reason: "order_not_attachable", blockedWithoutReservation: true, claimStatus: "placed",
+      attached: false, reason: "order_not_attachable", blockedWithoutReservation: true, claimStatus: "uncertain",
     })
     expect(st.order.autodsOrderId).toBe("OTHER")
   })

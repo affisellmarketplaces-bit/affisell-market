@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma"
-import { ATTACH_SUPPLIER_ORDER_SQL, BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL } from "@/lib/supplier-purchase/reconcile"
+import { ATTACH_SUPPLIER_ORDER_SQL, BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL, c7NewClaimStatus } from "@/lib/supplier-purchase/reconcile"
+import { ORDER_FENCE_SQL, orderFenceVerdict, type FencedOrderRow } from "@/lib/supplier-purchase/order-fence"
 import { AUTODS_UNCERTAIN_STATUS } from "@/lib/autods/create-order-outcome"
 
 /**
@@ -44,13 +45,36 @@ export async function attachOrphanAutoDsEvent(args: { orderId: string; autodsOrd
         // C7: no blocking reservation for an order AutoDS PROVES it holds (no claim, or a `rejected` one) → make the key
         // non-purchasable NOW, in this transaction, whatever happens to the order row (it may have another id or be
         // closed: ops are alerted by the caller). Without this, guardSupplierPurchase would accept a second purchase.
-        const blocked = await tx.$executeRawUnsafe(BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL, `order:${orderId}`, "autods", autodsOrderId)
-        if (blocked !== 1) return "claim_not_attachable" as const
+        // A's contract: `placed` only if the order is still purchasable (money fence, rows read FOR SHARE in this
+        // transaction) and carries no other AutoDS id; otherwise `uncertain` (human).
+        const fenced = await tx.$queryRawUnsafe<FencedOrderRow[]>(ORDER_FENCE_SQL.lock, [orderId])
+        const stored = await tx.order.findUnique({ where: { id: orderId }, select: { autodsOrderId: true } })
+        const decision = c7NewClaimStatus({
+          orderFenceVerdict: orderFenceVerdict([orderId], fenced),
+          storedSupplierOrderId: stored?.autodsOrderId ?? null,
+          eventSupplierOrderId: autodsOrderId,
+        })
+        const blockedRows = await tx.$queryRawUnsafe<Array<{ status: string }>>(
+          BLOCK_KEY_FROM_SUPPLIER_EVENT_SQL,
+          `order:${orderId}`,
+          "autods",
+          autodsOrderId,
+          decision.status,
+          decision.reason,
+        )
+        if (blockedRows.length !== 1) return "claim_not_attachable" as const
         const order = await tx.order.updateMany({
           where: { id: orderId, autodsOrderId: null },
           data: { autodsOrderId, autodsStatus: "PROCESSING" },
         })
-        console.error("[autods]", { orderId, autodsOrderId, result: "supplier_order_without_reservation_blocked", orderAttached: order.count === 1 })
+        console.error("[autods]", {
+          orderId,
+          autodsOrderId,
+          result: "supplier_order_without_reservation_blocked",
+          claimStatus: blockedRows[0]!.status,
+          reason: decision.reason,
+          orderAttached: order.count === 1,
+        })
         return order.count === 1 ? ("blocked_and_attached" as const) : ("blocked_only" as const)
       }
       const order = await tx.order.updateMany({
