@@ -2,7 +2,11 @@ import { evaluateOrderMoneyInvariants, type MoneyInvariantViolation } from "@/li
 import { loadOrderMoneySnapshots } from "@/lib/finance/money-invariants.server"
 import { diagnoseReliability } from "@/lib/reliability/diagnose"
 import {
+  AGENT_WITHDRAW_UNRESOLVED_MS,
   CLAIM_UNCERTAIN_ALERT_MS,
+  findingAgentBalanceDrift,
+  findingAgentWithdrawReversed,
+  findingAgentWithdrawUnresolved,
   findingClaimOnClosedOrder,
   findingClaimUncertainOld,
   findingFullyRefundedSettlementOpen,
@@ -36,6 +40,7 @@ export const CHECK_NAMES = [
   "stripe_webhooks",
   "supplier_claims",
   "delivery_health",
+  "agent_withdrawals",
 ] as const
 export type CheckName = (typeof CHECK_NAMES)[number]
 
@@ -140,6 +145,21 @@ export async function runReconciliation(db: RawSqlClient, opts: ReconcileOptions
       proposedAction: f.action,
       authorization: "ops" as const,
     }))
+  })
+
+  await run("agent_withdrawals", async () => {
+    if (!(await tableExists(db, "AgentLedgerEntry")) || !(await tableExists(db, "SourcingAgent"))) return []
+    const unresolved = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(
+      RECONCILE_SQL.agentWithdrawUnresolved,
+      new Date(now.getTime() - AGENT_WITHDRAW_UNRESOLVED_MS),
+    )
+    const reversed = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(RECONCILE_SQL.agentWithdrawReversed, opts.since)
+    const drift = await db.$queryRawUnsafe<Array<Record<string, unknown>>>(RECONCILE_SQL.agentBalanceDrift)
+    return [
+      ...unresolved.map(findingAgentWithdrawUnresolved),
+      ...reversed.map(findingAgentWithdrawReversed),
+      ...drift.map(findingAgentBalanceDrift),
+    ]
   })
 
   return sortFindings(out)
