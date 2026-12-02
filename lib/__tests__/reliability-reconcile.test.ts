@@ -63,3 +63,28 @@ describe("step-5 seam: transition journal → outbox (contract for session A)", 
     })
   })
 })
+
+describe("agent withdrawals (follow-up of #79)", () => {
+  it("balance drift: ledger below zero (more withdrawn than earned) is critical; a lost credit is high; negative balance has its own code", async () => {
+    const { findingAgentBalanceDrift } = await import("@/lib/reliability/reconcile/checks")
+    expect(findingAgentBalanceDrift({ id: "a", balanceCents: 0, ledgerCents: -10000, entries: 3 })).toMatchObject({ code: "agent_balance_drift", severity: "critical", authorization: "owner" })
+    expect(findingAgentBalanceDrift({ id: "a", balanceCents: 0, ledgerCents: 2500, entries: 3 })).toMatchObject({ code: "agent_balance_drift", severity: "high" })
+    expect(findingAgentBalanceDrift({ id: "a", balanceCents: -100, ledgerCents: -100, entries: 2 })).toMatchObject({ code: "agent_balance_negative", severity: "critical" })
+  })
+  it("reversal: with a transfer id → paid AND reversed (critical, owner); without → check Stripe (medium, ops)", async () => {
+    const { findingAgentWithdrawReversed } = await import("@/lib/reliability/reconcile/checks")
+    expect(findingAgentWithdrawReversed({ id: "d", agentId: "a", amountCents: 5000, stripeTransferId: "tr_1", reversedAt: new Date() })).toMatchObject({ code: "agent_withdraw_paid_and_reversed", severity: "critical", authorization: "owner" })
+    expect(findingAgentWithdrawReversed({ id: "d", agentId: "a", amountCents: 5000, stripeTransferId: null, reversedAt: new Date() })).toMatchObject({ code: "agent_withdraw_reversed_check_stripe", severity: "medium", authorization: "ops" })
+  })
+  it("an unresolved withdrawal is never retried: the action is a read-only Stripe lookup", async () => {
+    const { findingAgentWithdrawUnresolved, RECONCILE_SQL } = await import("@/lib/reliability/reconcile/checks")
+    const f = findingAgentWithdrawUnresolved({ id: "d", agentId: "a", amountCents: 5000, createdAt: new Date() })
+    expect(f).toMatchObject({ code: "agent_withdraw_unresolved", severity: "high", refs: { ledgerEntryId: "d", agentId: "a" } })
+    expect(f.proposedAction).toMatch(/metadata\.ledgerEntryId/)
+    expect(f.proposedAction).toMatch(/Never call the withdrawal again/)
+    for (const k of ["agentWithdrawUnresolved", "agentWithdrawReversed", "agentBalanceDrift"] as const) {
+      expect(RECONCILE_SQL[k].trimStart()).toMatch(/^SELECT/)
+      expect(RECONCILE_SQL[k]).not.toMatch(/\b(INSERT|UPDATE|DELETE|ALTER|DROP)\b/i)
+    }
+  })
+})
