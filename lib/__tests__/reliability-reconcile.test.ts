@@ -40,3 +40,26 @@ describe("reconciliation engine — pure", () => {
     expect(JSON.stringify(x)).not.toMatch(/@/) // ids only, no personal data
   })
 })
+
+describe("step-5 seam: transition journal → outbox (contract for session A)", () => {
+  it("journal key is deterministic and case-normalised; a different FROM state is a different fact", async () => {
+    const { transitionKey } = await import("@/lib/reliability/transition-journal-contract")
+    const a = transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: "Paid", settlement: "paid" } })
+    const b = transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: " paid", settlement: "PAID " } })
+    expect(a).toBe("transition:o1:shipment_recorded:paid|PAID")
+    expect(a).toBe(b)
+    expect(transitionKey({ orderId: "o1", event: "shipment_recorded", fromState: { status: "preparing", settlement: "PAID" } })).not.toBe(a)
+  })
+  it("each effect gets dedupeKey = journal key + kind, aggregateKey = the order, ids-only payload", async () => {
+    const { outboxEntryFor } = await import("@/lib/reliability/transition-journal-contract")
+    const e = outboxEntryFor({ key: "transition:o1:shipment_recorded:paid|PAID", orderId: "o1", event: "shipment_recorded", created: true }, { kind: "email.order_shipped", payload: { trackingNumber: "T1" }, templateVersion: "v3" })
+    expect(e).toEqual({
+      kind: "email.order_shipped",
+      dedupeKey: "transition:o1:shipment_recorded:paid|PAID:email.order_shipped",
+      aggregateKey: "order:o1",
+      payload: { orderId: "o1", transitionKey: "transition:o1:shipment_recorded:paid|PAID", trackingNumber: "T1" },
+      templateVersion: "v3",
+      notAfter: null,
+    })
+  })
+})
