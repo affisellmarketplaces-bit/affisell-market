@@ -33,7 +33,9 @@ import {
   claimDueSql,
   enqueueSql,
   exhaustExpiredSql,
+  expireStaleSql,
   markFailedSql,
+  replayDeadSql,
   markSentSql,
   outboxHealthSql,
 } from "@/lib/reliability/outbox-sql"
@@ -116,14 +118,24 @@ export type OutboxItem = {
 /** A sender receives the outbox id as idempotency key; it re-reads personal data itself (never stored in the row). */
 export type OutboxSender = (item: OutboxItem, ctx: { idempotencyKey: string }) => Promise<{ providerMessageId?: string | null }>
 
-export type DrainReport = { claimed: number; sent: number; retried: number; dead: number; fencedOut: number; exhausted: number }
+export type DrainReport = {
+  claimed: number
+  sent: number
+  retried: number
+  dead: number
+  fencedOut: number
+  exhausted: number
+  /** Rows past their `notAfter`, closed without being sent. */
+  expired: number
+}
 
 export async function drainOutbox(
   db: RawSqlClient,
   senders: Record<string, OutboxSender>,
   opts: { limit?: number; leaseMs?: number; errorCode?: (e: unknown) => string } = {},
 ): Promise<DrainReport> {
-  const report: DrainReport = { claimed: 0, sent: 0, retried: 0, dead: 0, fencedOut: 0, exhausted: 0 }
+  const report: DrainReport = { claimed: 0, sent: 0, retried: 0, dead: 0, fencedOut: 0, exhausted: 0, expired: 0 }
+  report.expired = await x(db, expireStaleSql())
   report.exhausted = await x(db, exhaustExpiredSql())
   const items = await q<OutboxItem[]>(db, claimDueSql(opts.limit ?? 20, opts.leaseMs))
   report.claimed = items.length
@@ -143,6 +155,18 @@ export async function drainOutbox(
     }
   }
   return report
+}
+
+/**
+ * DEAD-LETTER REPLAY (human decision): a `dead` row gets `extraAttempts` more and is due now. Refused (false) for a
+ * row that is not dead, already replayed 5 times, or past its `notAfter`. The sender MUST stay idempotent on the
+ * outbox id (the provider may have accepted an earlier attempt).
+ */
+export async function replayDeadOutbox(
+  db: RawSqlClient,
+  args: { id: string; by: string; extraAttempts?: number },
+): Promise<boolean> {
+  return (await q<unknown[]>(db, replayDeadSql(args.id, args.by, args.extraAttempts))).length === 1
 }
 
 // ------------------------------------------------------------------------------------------------------------ health

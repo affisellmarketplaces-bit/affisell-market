@@ -4771,6 +4771,8 @@ model Outbox {
   dedupeKey         String    @unique
   payload           Json
   templateVersion   String?
+  aggregateKey      String?
+  notAfter          DateTime? @db.Timestamptz(6)
   status            String    @default("pending")
   attempts          Int       @default(0)
   maxAttempts       Int       @default(8)
@@ -4782,7 +4784,12 @@ model Outbox {
   createdAt         DateTime  @default(now()) @db.Timestamptz(6)
   sentAt            DateTime? @db.Timestamptz(6)
   deadAt            DateTime? @db.Timestamptz(6)
+  expiredAt         DateTime? @db.Timestamptz(6)
+  replayCount       Int       @default(0)
+  lastReplayAt      DateTime? @db.Timestamptz(6)
+  lastReplayBy      String?
 
   @@index([status, nextAttemptAt])
   @@index([status, leaseUntil])
+  @@index([aggregateKey, createdAt])
 }

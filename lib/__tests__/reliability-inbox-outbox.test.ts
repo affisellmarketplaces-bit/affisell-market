@@ -60,7 +60,10 @@ describe("SQL builders — bounds", () => {
   it("the fencing token and the 'processing' state are part of every completion / failure", () => {
     expect(completeSql("i", "t", "o").sql).toMatch(/"leaseToken" = \$2::uuid AND "status" = 'processing'/)
     expect(markFailedSql("i", "t", "c").sql).toMatch(/"leaseToken" = \$2::uuid AND "status" = 'sending'/)
-    expect(claimDueSql(1).sql).toContain("FOR UPDATE SKIP LOCKED")
+    expect(claimDueSql(1).sql).toContain("FOR UPDATE OF c SKIP LOCKED")
+    // per-aggregate order and staleness are part of every claim
+    expect(claimDueSql(1).sql).toMatch(/NOT EXISTS[\s\S]*"aggregateKey" = c."aggregateKey"[\s\S]*\("pending", "sending"\)|NOT EXISTS[\s\S]*"aggregateKey" = c."aggregateKey"/)
+    expect(claimDueSql(1).sql).toContain(`(c."notAfter" IS NULL OR c."notAfter" >= now())`)
   })
 })
 
@@ -117,5 +120,25 @@ describe("not wired — table missing → nothing in the app can fail", () => {
     }
     for (const root of ["app", "lib", "components", "scripts"]) walk(root)
     expect(hits).toEqual([])
+  })
+})
+
+describe("outbox contract 02/12 — ordering, staleness, dead-letter replay (pure; proven on PostgreSQL by the harness)", () => {
+  it("enqueue carries aggregateKey (trimmed, ≤ 200) and notAfter", async () => {
+    const { enqueueSql } = await import("@/lib/reliability/outbox-sql")
+    const b = enqueueSql({ kind: "k", dedupeKey: "d", payload: {}, aggregateKey: "  order:1 ", notAfter: new Date("2026-12-03T00:00:00Z") })
+    expect(b.params.slice(6)).toEqual(["order:1", "2026-12-03T00:00:00.000Z"])
+    expect(enqueueSql({ kind: "k", dedupeKey: "d", payload: {}, aggregateKey: "  " }).params[6]).toBeNull()
+  })
+  it("replay: only a dead row, bounded (5), not past notAfter, at most +10 attempts, audited", async () => {
+    const { replayDeadSql } = await import("@/lib/reliability/outbox-sql")
+    const b = replayDeadSql("id", "  ops:julien ", 99)
+    expect(b.sql).toMatch(/"status" = 'dead' AND "replayCount" < 5 AND \("notAfter" IS NULL OR "notAfter" > now\(\)\)/)
+    expect(b.params).toEqual(["id", "ops:julien", 10])
+    expect(replayDeadSql("id", "   ").params[1]).toBe("unknown")
+  })
+  it("expiry never touches a row being sent right now (live lease)", async () => {
+    const { expireStaleSql } = await import("@/lib/reliability/outbox-sql")
+    expect(expireStaleSql().sql).toContain(`("status" = 'sending' AND "leaseUntil" < now())`)
   })
 })

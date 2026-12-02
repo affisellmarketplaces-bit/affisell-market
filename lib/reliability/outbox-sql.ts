@@ -26,10 +26,14 @@ export function enqueueSql(input: {
   templateVersion?: string | null
   maxAttempts?: number
   notBefore?: Date | null
+  /** Rows of one aggregate (`order:<id>`) are delivered in creation order. */
+  aggregateKey?: string | null
+  /** Past this instant the effect is pointless: it becomes `expired`, never sent. */
+  notAfter?: Date | null
 }): BuiltSql {
   return {
-    sql: `INSERT INTO "Outbox" ("kind", "dedupeKey", "payload", "templateVersion", "maxAttempts", "nextAttemptAt")
-VALUES ($1, $2, $3::jsonb, $4, $5, COALESCE($6::timestamptz, now()))
+    sql: `INSERT INTO "Outbox" ("kind", "dedupeKey", "payload", "templateVersion", "maxAttempts", "nextAttemptAt", "aggregateKey", "notAfter")
+VALUES ($1, $2, $3::jsonb, $4, $5, COALESCE($6::timestamptz, now()), $7, $8::timestamptz)
 ON CONFLICT ("dedupeKey") DO NOTHING
 RETURNING "id"::text AS "id"`,
     params: [
@@ -39,7 +43,39 @@ RETURNING "id"::text AS "id"`,
       input.templateVersion ?? null,
       Math.min(50, Math.max(1, Math.floor(input.maxAttempts ?? 8))),
       input.notBefore ? input.notBefore.toISOString() : null,
+      input.aggregateKey?.trim() ? input.aggregateKey.trim().slice(0, 200) : null,
+      input.notAfter ? input.notAfter.toISOString() : null,
     ],
+  }
+}
+
+/**
+ * Stale effects: a pending row (or a `sending` row whose lease expired) past its `notAfter` → `expired`, never sent.
+ * Run before claiming. A row being sent RIGHT NOW (live lease) is left to finish.
+ */
+export function expireStaleSql(): BuiltSql {
+  return {
+    sql: `UPDATE "Outbox" SET "status" = 'expired', "expiredAt" = now(), "leaseToken" = NULL, "leaseUntil" = NULL,
+  "lastErrorCode" = COALESCE("lastErrorCode", 'not_after_passed')
+WHERE "notAfter" IS NOT NULL AND "notAfter" < now()
+  AND ("status" = 'pending' OR ("status" = 'sending' AND "leaseUntil" < now()))`,
+    params: [],
+  }
+}
+
+/**
+ * DEAD-LETTER REPLAY — a human decision, never automatic. Only a `dead` row; it gets `extraAttempts` more attempts
+ * (attempts are kept: the history stays truthful), is due now, and records who replayed it. At most 5 replays per row
+ * (CHECK). A row whose `notAfter` passed is not replayed (it would expire at once): 0 rows.
+ */
+export function replayDeadSql(id: string, by: string, extraAttempts = 3): BuiltSql {
+  return {
+    sql: `UPDATE "Outbox" SET "status" = 'pending', "deadAt" = NULL, "nextAttemptAt" = now(),
+  "maxAttempts" = LEAST(50, "attempts" + $3::int), "replayCount" = "replayCount" + 1,
+  "lastReplayAt" = now(), "lastReplayBy" = $2
+WHERE "id" = $1::uuid AND "status" = 'dead' AND "replayCount" < 5 AND ("notAfter" IS NULL OR "notAfter" > now())
+RETURNING "id"::text AS "id", "replayCount"`,
+    params: [id, by.trim().slice(0, 80) || "unknown", Math.min(10, Math.max(1, Math.floor(extraAttempts)))],
   }
 }
 
@@ -53,11 +89,19 @@ export function claimDueSql(limit: number, leaseMs = OUTBOX_DEFAULT_LEASE_MS): B
     sql: `UPDATE "Outbox" AS o SET "status" = 'sending', "leaseToken" = gen_random_uuid(),
   "leaseUntil" = now() + ($2::int * interval '1 millisecond'), "attempts" = o."attempts" + 1
 FROM (
-  SELECT "id" FROM "Outbox"
-  WHERE "attempts" < "maxAttempts"
-    AND (("status" = 'pending' AND "nextAttemptAt" <= now()) OR ("status" = 'sending' AND "leaseUntil" < now()))
-  ORDER BY "nextAttemptAt", "createdAt"
-  FOR UPDATE SKIP LOCKED
+  SELECT c."id"
+  FROM "Outbox" c
+  WHERE c."attempts" < c."maxAttempts"
+    AND ((c."status" = 'pending' AND c."nextAttemptAt" <= now()) OR (c."status" = 'sending' AND c."leaseUntil" < now()))
+    AND (c."notAfter" IS NULL OR c."notAfter" >= now())
+    -- Per-aggregate order: not while an EARLIER row of the same aggregate is still undelivered (pending / sending).
+    -- A dead or expired earlier row does not block (it is alerted / pointless); a sent one obviously not.
+    AND (c."aggregateKey" IS NULL OR NOT EXISTS (
+      SELECT 1 FROM "Outbox" e
+      WHERE e."aggregateKey" = c."aggregateKey" AND e."status" IN ('pending', 'sending')
+        AND (e."createdAt", e."id") < (c."createdAt", c."id")))
+  ORDER BY c."nextAttemptAt", c."createdAt"
+  FOR UPDATE OF c SKIP LOCKED
   LIMIT $1
 ) AS due
 WHERE o."id" = due."id"
@@ -105,6 +149,7 @@ export function outboxHealthSql(): BuiltSql {
   count(*) FILTER (WHERE "status" = 'pending' AND "nextAttemptAt" <= now())::int AS "due",
   count(*) FILTER (WHERE "status" = 'sending' AND "leaseUntil" < now())::int AS "stuckSending",
   count(*) FILTER (WHERE "status" = 'dead')::int AS "dead",
+  count(*) FILTER (WHERE "status" = 'expired')::int AS "expired",
   count(*) FILTER (WHERE "status" = 'pending' AND "attempts" > 0)::int AS "retrying",
   COALESCE(EXTRACT(EPOCH FROM (now() - min("createdAt") FILTER (WHERE "status" IN ('pending', 'sending'))))::int, 0) AS "oldestUnsentSec"
 FROM "Outbox"`,

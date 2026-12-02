@@ -54,6 +54,11 @@ CREATE TABLE "Outbox" (
     -- (address, e-mail) is RE-READ at send time, never copied here.
     "payload"           JSONB        NOT NULL,
     "templateVersion"   TEXT,
+    -- Ordering: rows of one aggregate (e.g. `order:<id>`) are delivered in creation order — a row is not claimed while
+    -- an EARLIER row of the same aggregate is still pending / sending. NULL = no ordering constraint.
+    "aggregateKey"      TEXT,
+    -- Staleness: past this instant the effect is pointless (a flash-deal alert…) → `expired`, never sent. NULL = never.
+    "notAfter"          TIMESTAMPTZ,
     "status"            TEXT         NOT NULL DEFAULT 'pending',
     "attempts"          INTEGER      NOT NULL DEFAULT 0,
     "maxAttempts"       INTEGER      NOT NULL DEFAULT 8,
@@ -65,8 +70,16 @@ CREATE TABLE "Outbox" (
     "createdAt"         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     "sentAt"            TIMESTAMPTZ,
     "deadAt"            TIMESTAMPTZ,
+    "expiredAt"         TIMESTAMPTZ,
+    -- Dead-letter replay is a HUMAN decision, recorded on the row (who, when, how many times).
+    "replayCount"       INTEGER      NOT NULL DEFAULT 0,
+    "lastReplayAt"      TIMESTAMPTZ,
+    "lastReplayBy"      TEXT,
     CONSTRAINT "Outbox_pkey" PRIMARY KEY ("id"),
-    CONSTRAINT "Outbox_status_check" CHECK ("status" IN ('pending', 'sending', 'sent', 'dead')),
+    CONSTRAINT "Outbox_status_check" CHECK ("status" IN ('pending', 'sending', 'sent', 'dead', 'expired')),
+    CONSTRAINT "Outbox_expired_has_date" CHECK (("status" = 'expired') = ("expiredAt" IS NOT NULL)),
+    CONSTRAINT "Outbox_replay_bounded" CHECK ("replayCount" BETWEEN 0 AND 5 AND ("lastReplayBy" IS NULL OR length("lastReplayBy") BETWEEN 1 AND 80)),
+    CONSTRAINT "Outbox_aggregate_key_length" CHECK ("aggregateKey" IS NULL OR length("aggregateKey") BETWEEN 1 AND 200),
     CONSTRAINT "Outbox_sending_has_lease" CHECK ("status" <> 'sending' OR ("leaseToken" IS NOT NULL AND "leaseUntil" IS NOT NULL)),
     CONSTRAINT "Outbox_sent_has_date" CHECK (("status" = 'sent') = ("sentAt" IS NOT NULL)),
     CONSTRAINT "Outbox_attempts_bounded" CHECK ("attempts" >= 0 AND "maxAttempts" BETWEEN 1 AND 50 AND "attempts" <= "maxAttempts"),
@@ -75,3 +88,4 @@ CREATE TABLE "Outbox" (
 CREATE UNIQUE INDEX "Outbox_dedupeKey_key" ON "Outbox"("dedupeKey");
 CREATE INDEX "Outbox_status_nextAttemptAt_idx" ON "Outbox"("status", "nextAttemptAt");
 CREATE INDEX "Outbox_status_leaseUntil_idx" ON "Outbox"("status", "leaseUntil");
+CREATE INDEX "Outbox_aggregateKey_createdAt_idx" ON "Outbox"("aggregateKey", "createdAt");

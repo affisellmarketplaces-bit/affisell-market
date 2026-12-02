@@ -23,6 +23,7 @@ import {
   InboxLeaseLostError,
   listStuckInboxEvents,
   readReliabilityHealth,
+  replayDeadOutbox,
   type InboxClaim,
   type RawSqlClient,
 } from "../../lib/reliability/reliability.server"
@@ -277,8 +278,8 @@ async function main() {
       await c.run("BEGIN")
       await d.run("BEGIN")
       const b6 = claimDueSql(6)
-      const rc = (await c.mutated(b6, "FOR UPDATE SKIP LOCKED", "")) as Array<{ id: string }>
-      const pd = d.mutated(b6, "FOR UPDATE SKIP LOCKED", "") as Promise<Array<{ id: string }>>
+      const rc = (await c.mutated(b6, "FOR UPDATE OF c SKIP LOCKED", "")) as Array<{ id: string }>
+      const pd = d.mutated(b6, "FOR UPDATE OF c SKIP LOCKED", "") as Promise<Array<{ id: string }>>
       await sleep(100)
       await c.run("COMMIT")
       const rd = await pd
@@ -364,6 +365,106 @@ async function main() {
         first!.token,
       )
       check("outbox fencing: the old worker's 'sent' matches 0 rows", n === 0)
+      s.close()
+    }
+
+    // ---- contract 02/12: business commit then crash BEFORE any delivery → the row survives, next drain sends it ---
+    {
+      const biz = new Session()
+      await biz.run("BEGIN")
+      await biz.run(`INSERT INTO "BizEffect" ("eventKey") VALUES ('crash-after-commit')`)
+      await enqueueOutboxInTx(biz, { kind: "email.k", dedupeKey: "cac:1", payload: { orderId: "o-cac" } })
+      await biz.run("COMMIT")
+      biz.crash() // the process dies right after the commit: nobody delivered anything yet
+      const s = new Session()
+      const sent: string[] = []
+      const r = await drainOutbox(s, { "email.k": async (it) => (sent.push(it.dedupeKey), {}) })
+      check("crash after the business commit, before delivery → the effect is still delivered (once) by the next drain", r.sent === 1 && sent.join() === "cac:1" && (await bizCount(s, "crash-after-commit")) === 1)
+      s.close()
+    }
+
+    // ---- delivery error, then success on the retry ---------------------------------------------------------------
+    {
+      const s = new Session()
+      await enqueueOutboxInTx(s, { kind: "email.flaky", dedupeKey: "flaky:1", payload: {} })
+      let calls = 0
+      const flaky = { "email.flaky": async () => (++calls === 1 ? Promise.reject(Object.assign(new Error("x"), { name: "Timeout" })) : { providerMessageId: "pm_ok" }) }
+      const r1 = await drainOutbox(s, flaky)
+      await s.run(`UPDATE "Outbox" SET "nextAttemptAt" = now() WHERE "dedupeKey" = 'flaky:1'`)
+      const r2 = await drainOutbox(s, flaky)
+      const st = await s.run(`SELECT "status" || ',' || "attempts" || ',' || coalesce("lastErrorCode", '-') || ',' || "providerMessageId" FROM "Outbox" WHERE "dedupeKey" = 'flaky:1'`)
+      check("delivery error then success on the retry → sent, attempts 2, error cleared", r1.retried === 1 && r2.sent === 1 && st === "sent,2,-,pm_ok", st)
+      s.close()
+    }
+
+    // ---- per-aggregate ORDER: a later effect of the same order waits for the earlier one ------------------------
+    {
+      const s = new Session()
+      await enqueueOutboxInTx(s, { kind: "email.o", dedupeKey: "ord:shipped", payload: {}, aggregateKey: "order:A" })
+      await sleep(5)
+      await enqueueOutboxInTx(s, { kind: "email.o", dedupeKey: "ord:delivered", payload: {}, aggregateKey: "order:A" })
+      await enqueueOutboxInTx(s, { kind: "email.o", dedupeKey: "ord:other", payload: {}, aggregateKey: "order:B" })
+      const order: string[] = []
+      let failFirst = true
+      const sender = {
+        "email.o": async (it: { dedupeKey: string }) => {
+          if (it.dedupeKey === "ord:shipped" && failFirst) {
+            failFirst = false
+            throw Object.assign(new Error("x"), { name: "Timeout" })
+          }
+          order.push(it.dedupeKey)
+          return {}
+        },
+      }
+      const r1 = await drainOutbox(s, sender, { limit: 10 })
+      check("order: 'delivered' is NOT claimed while 'shipped' (earlier, same order) is undelivered; other orders flow", r1.claimed === 2 && order.join() === "ord:other", `claimed ${r1.claimed}: ${order.join()}`)
+      await s.run(`UPDATE "Outbox" SET "nextAttemptAt" = now() WHERE "dedupeKey" = 'ord:shipped'`)
+      await drainOutbox(s, sender, { limit: 10 })
+      await drainOutbox(s, sender, { limit: 10 })
+      check("order: once 'shipped' is sent, 'delivered' follows — never the reverse", order.join() === "ord:other,ord:shipped,ord:delivered", order.join())
+      // two concurrent workers cannot break the order either
+      await enqueueOutboxInTx(s, { kind: "email.o", dedupeKey: "ord2:1", payload: {}, aggregateKey: "order:C" })
+      await sleep(5)
+      await enqueueOutboxInTx(s, { kind: "email.o", dedupeKey: "ord2:2", payload: {}, aggregateKey: "order:C" })
+      const w1 = new Session()
+      const w2 = new Session()
+      const [g1, g2] = await Promise.all([w1.$queryRawUnsafe<Array<{ dedupeKey: string }>>(claimDueSql(10).sql, ...claimDueSql(10).params), w2.$queryRawUnsafe<Array<{ dedupeKey: string }>>(claimDueSql(10).sql, ...claimDueSql(10).params)])
+      const got = [...g1, ...g2].map((x) => x.dedupeKey).filter((k) => k.startsWith("ord2:"))
+      check("order under concurrency: two workers together claim ONLY the earliest row of the aggregate", got.join() === "ord2:1", got.join())
+      ;[s, w1, w2].forEach((x) => x.close())
+    }
+
+    // ---- staleness: an effect past its notAfter is expired, never sent ----------------------------------------
+    {
+      const s = new Session()
+      await enqueueOutboxInTx(s, { kind: "push.flash", dedupeKey: "flash:1", payload: {}, notAfter: new Date(Date.now() + 300) })
+      await enqueueOutboxInTx(s, { kind: "push.flash", dedupeKey: "flash:2", payload: {}, notAfter: new Date(Date.now() + 600_000) })
+      await sleep(400)
+      const sent: string[] = []
+      const r = await drainOutbox(s, { "push.flash": async (it) => (sent.push(it.dedupeKey), {}) })
+      const st = await s.run(`SELECT "status" || ',' || ("expiredAt" IS NOT NULL) || ',' || "lastErrorCode" FROM "Outbox" WHERE "dedupeKey" = 'flash:1'`)
+      check("stale: past notAfter → 'expired' (dated, reason kept), never sent; a fresh one is sent", r.expired === 1 && st === "expired,true,not_after_passed" && sent.join() === "flash:2", `${st} sent=${sent.join()}`)
+      s.close()
+    }
+
+    // ---- dead-letter → human replay → delivered; replay is bounded and audited -------------------------------
+    {
+      const s = new Session()
+      await enqueueOutboxInTx(s, { kind: "email.dlq", dedupeKey: "dlq:1", payload: {}, maxAttempts: 1 })
+      let up = false
+      const sender = { "email.dlq": async () => (up ? { providerMessageId: "pm_dlq" } : Promise.reject(Object.assign(new Error("x"), { name: "ProviderDown" }))) }
+      const r1 = await drainOutbox(s, sender)
+      const id = await s.run(`SELECT "id" FROM "Outbox" WHERE "dedupeKey" = 'dlq:1'`)
+      check("impossible to deliver → dead-letter after maxAttempts", r1.dead === 1)
+      check("a dead row is NOT replayed automatically by the next drain", (await drainOutbox(s, sender)).claimed === 0)
+      up = true
+      const ok = await replayDeadOutbox(s, { id, by: "ops:julien", extraAttempts: 2 })
+      const r2 = await drainOutbox(s, sender)
+      const st = await s.run(`SELECT "status" || ',' || "attempts" || ',' || "maxAttempts" || ',' || "replayCount" || ',' || "lastReplayBy" FROM "Outbox" WHERE "id" = '${id}'`)
+      check("human replay of a dead row → delivered; who/when/how many recorded; attempts history kept", ok && r2.sent === 1 && st === "sent,2,3,1,ops:julien", st)
+      check("replay refused for a row that is not dead (sent)", !(await replayDeadOutbox(s, { id, by: "ops:x" })))
+      await s.run(`UPDATE "Outbox" SET "status" = 'dead', "deadAt" = now(), "sentAt" = NULL, "replayCount" = 5 WHERE "id" = '${id}'`)
+      check("replay bounded: refused after 5 replays", !(await replayDeadOutbox(s, { id, by: "ops:x" })))
       s.close()
     }
 
