@@ -49,7 +49,7 @@ function record(input: TransitionInput, opts: { businessWhere: string; businessS
   const sql = `
 BEGIN;
 CREATE TEMP TABLE _t ON COMMIT DROP AS SELECT 1 AS ok WHERE ${apply ? "false" : "true"};
-WITH w AS (UPDATE "Order" SET ${opts.businessSet} WHERE "id" = ${lit(input.orderId)} AND ${opts.businessWhere} ${apply ? "" : "AND false"} RETURNING 1)
+WITH w AS (UPDATE "OrderStandIn" SET ${opts.businessSet} WHERE "id" = ${lit(input.orderId)} AND ${opts.businessWhere} ${apply ? "" : "AND false"} RETURNING 1)
 INSERT INTO _t SELECT 1 FROM w;
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM _t) THEN RAISE EXCEPTION 'business_write_refused'; END IF; END $$;
 CREATE TEMP TABLE _j ON COMMIT DROP AS WITH j AS (INSERT INTO "TransitionJournalStandIn" ("key","orderId","outcome") VALUES (${lit(key)}, ${lit(input.orderId)}, ${lit(input.outcome)}) ON CONFLICT ("key") DO NOTHING RETURNING 1) SELECT count(*) AS created FROM j;
@@ -69,10 +69,10 @@ const count = (t: string, where = "true") => Number(psql(`SELECT count(*) FROM "
 async function main() {
   psql(`CREATE DATABASE ${DB}`, "postgres")
   try {
-    psql(`CREATE TABLE "Order" ("id" text PRIMARY KEY, "status" text NOT NULL, "settlement" text NOT NULL, "refundedCents" int NOT NULL DEFAULT 0)`)
+    psql(`CREATE TABLE "OrderStandIn" ("id" text PRIMARY KEY, "status" text NOT NULL, "settlement" text NOT NULL, "refundedCents" int NOT NULL DEFAULT 0)`)
     psql(readFileSync("prisma/migrations/20261202090000_webhook_inbox_outbox/migration.sql", "utf8"))
     psql(`CREATE TABLE "TransitionJournalStandIn" ("key" text PRIMARY KEY, "orderId" text NOT NULL, "outcome" text NOT NULL)`)
-    psql(`INSERT INTO "Order" VALUES ('o1','paid','PAID',0), ('o2','refunded','REFUNDED',5000)`)
+    psql(`INSERT INTO "OrderStandIn" VALUES ('o1','paid','PAID',0), ('o2','refunded','REFUNDED',5000)`)
 
     const ship = (eventId: string): TransitionInput => ({
       orderId: "o1", event: "shipment_recorded", fromState: { status: "paid", settlement: "PAID" }, toState: { status: "shipped", settlement: "PAID" },
@@ -85,7 +85,7 @@ async function main() {
     check("same source event delivered again → journal unchanged, NO second outbox row (idempotent)", r1b.ok && count("TransitionJournalStandIn") === 1 && count("Outbox") === 1)
 
     // two LEGITIMATE partial refunds from two different Stripe events, same from→to states
-    psql(`UPDATE "Order" SET "status" = 'paid', "settlement" = 'PAID' WHERE "id" = 'o1'`)
+    psql(`UPDATE "OrderStandIn" SET "status" = 'paid', "settlement" = 'PAID' WHERE "id" = 'o1'`)
     const refund = (eventId: string): TransitionInput => ({
       orderId: "o1", event: "refund_partial", fromState: { status: "paid", settlement: "PAID" }, toState: { status: "paid", settlement: "PAID" },
       reason: "stripe_charge_refunded", source: { provider: "stripe", eventId }, outcome: "apply",
@@ -100,12 +100,12 @@ async function main() {
       reason: "autods_webhook", source: { provider: "autods", eventId: "evt_9" }, outcome: "refuse",
     }
     const rr = record(refuse, { businessWhere: "true", businessSet: `"status" = 'shipped'`, effects: ["email.order_shipped"] })
-    check("refusal → journaled (outcome refuse), order untouched, NO outbox effect", rr.ok && count("TransitionJournalStandIn", `"outcome" = 'refuse'`) === 1 && psql(`SELECT "status" FROM "Order" WHERE "id"='o2'`) === "refunded" && count("Outbox", `"dedupeKey" LIKE '${rr.key}%'`) === 0, rr.error)
+    check("refusal → journaled (outcome refuse), order untouched, NO outbox effect", rr.ok && count("TransitionJournalStandIn", `"outcome" = 'refuse'`) === 1 && psql(`SELECT "status" FROM "OrderStandIn" WHERE "id"='o2'`) === "refunded" && count("Outbox", `"dedupeKey" LIKE '${rr.key}%'`) === 0, rr.error)
 
     // failure after the journal write → everything rolled back
     const before = [count("TransitionJournalStandIn"), count("Outbox")]
     const rf = record(ship("evt_crash"), { businessWhere: `"status" = 'paid'`, businessSet: `"status" = 'shipped'`, effects: ["email.order_shipped"], failAfterJournal: true })
-    check("error after the journal write → business write, journal and outbox ALL rolled back", !rf.ok && count("TransitionJournalStandIn") === before[0] && count("Outbox") === before[1] && psql(`SELECT "status" FROM "Order" WHERE "id"='o1'`) === "paid")
+    check("error after the journal write → business write, journal and outbox ALL rolled back", !rf.ok && count("TransitionJournalStandIn") === before[0] && count("Outbox") === before[1] && psql(`SELECT "status" FROM "OrderStandIn" WHERE "id"='o1'`) === "paid")
 
     // business write refused by the machine condition → nothing journaled as applied, no effect
     const rx = record(ship("evt_2"), { businessWhere: `"status" = 'delivered'`, businessSet: `"status" = 'shipped'`, effects: ["email.order_shipped"] })
