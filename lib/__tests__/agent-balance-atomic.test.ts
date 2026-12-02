@@ -108,6 +108,30 @@ describe("agent withdraw — atomic debit", () => {
     expect(state.transfer).not.toHaveBeenCalled()
   })
 
+  it("transfer SUCCEEDED but recording its id failed (DB down) → debit kept, never reversed (the money left)", async () => {
+    state.transfer.mockResolvedValue({ id: "tr_ok" })
+    const { prisma } = await import("@/lib/prisma")
+    vi.mocked(prisma.agentLedgerEntry.update).mockImplementationOnce((async () => {
+      throw new Error("db down")
+    }) as never)
+    const r = await run("k7")
+    expect(r).toEqual({ ok: false, error: "stripe_transfer_uncertain" })
+    expect(state.balance).toBe(0)
+    expect(state.ledger.map((e) => e.type)).toEqual(["DEBIT"])
+    // the same key again: in progress, no second transfer
+    expect(await run("k7")).toEqual({ ok: false, error: "withdraw_in_progress" })
+    expect(state.transfer).toHaveBeenCalledTimes(1)
+  })
+
+  it("the Connect pre-check fails BEFORE any transfer → certain: the money is given back", async () => {
+    const { assertConnectTransfersActive } = await import("@/lib/stripe-connect-transfer")
+    vi.mocked(assertConnectTransfersActive).mockRejectedValueOnce(new Error("AFFILIATE_ONBOARDING_REQUIRED:acct_1"))
+    const r = await run("k8")
+    expect(r).toEqual({ ok: false, error: "stripe_transfer_failed" })
+    expect(state.transfer).not.toHaveBeenCalled()
+    expect(state.balance).toBe(10_000)
+  })
+
   it("classifies Stripe errors", () => {
     const mk = (C: typeof Stripe.errors.StripeError) => new C({ message: "x", type: "api_error" } as never)
     expect(isDefiniteTransferRejection(mk(Stripe.errors.StripeInvalidRequestError))).toBe(true)
