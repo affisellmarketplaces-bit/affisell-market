@@ -1,5 +1,11 @@
 {
   "version": 1,
   "$comment": "Pending migrations a Vercel PREVIEW (staging database only) may build without. Production and local runs ignore this file and stay strict. Each entry needs a reason and a test proving the code is fail-closed while the migration is missing. An undeclared pending migration blocks the Preview. See docs/DEPLOY-SCHEMA-CHANGES.md.",
-  "previewMayRunWithout": {}
+  "previewMayRunWithout": {
+    "20261202090000_webhook_inbox_outbox": {
+      "why": "three new isolated tables (no foreign key) that no runtime code reads or writes yet: a Preview without them behaves exactly like one with them",
+      "proofTest": "lib/__tests__/reliability-inbox-outbox.test.ts",
+      "proofTitle": "not wired: no runtime module imports lib/reliability"
+    }
+  }
 }
