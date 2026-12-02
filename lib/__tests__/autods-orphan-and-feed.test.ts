@@ -44,6 +44,10 @@ vi.mock("@/lib/prisma", () => {
   return {
     prisma: {
       order,
+      $queryRawUnsafe: vi.fn(async (_sql: string, key: string) => {
+        const c = st.claims.get(key)
+        return c ? [{ status: c.status }] : []
+      }),
       $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => {
         const snapClaims = new Map(st.claims)
         const snapOrder = st.order ? { ...st.order } : null
@@ -62,10 +66,8 @@ vi.mock("@/lib/prisma", () => {
 const { attachOrphanAutoDsEvent } = await import("@/lib/autods/attach-orphan-event.server")
 const { parseAutoDsWebhookBody } = await import("@/lib/autods/parse-webhook-payload")
 const { classifyAutoDsCreateStatus } = await import("@/lib/autods/create-order-outcome")
-const { autodsOrderFeedWhere } = await import("@/lib/woocommerce-compat/autods-order-feed")
+const { autodsOrderFeedDecision } = await import("@/lib/woocommerce-compat/autods-order-feed")
 const { wooCommerceListOrders, wooCommerceGetOrder } = await import("@/lib/woocommerce-compat/rest-handlers")
-const { whereOrderPurchasable, ordersBlockingSupplierPurchase } = await import("@/lib/orders/order-write-guard")
-const { matchesWhere } = await import("@/lib/orders/where-eval")
 
 beforeEach(() => {
   st.claims = new Map([["order:o1", { status: "uncertain", channel: "autods", supplierOrderId: null }]])
@@ -92,27 +94,34 @@ describe("D2 — orphan AutoDS event attached by OUR id", () => {
   })
 
   it("uncertain claim + UNCERTAIN order → claim placed with the AutoDS id, order gets it back (one transaction)", async () => {
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toBe(true)
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toEqual({ attached: true })
     expect(st.claims.get("order:o1")).toMatchObject({ status: "placed", supplierOrderId: "ADS-7" })
     expect(st.order).toMatchObject({ autodsOrderId: "ADS-7", autodsStatus: "PROCESSING" })
   })
 
   it("idempotent: a second delivery attaches nothing", async () => {
     await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toBe(false)
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({ attached: false, claimStatus: "placed" })
   })
 
   it("a REFUSED (rejected) purchase or another channel's claim is never re-attached", async () => {
     st.claims.set("order:o1", { status: "rejected", channel: "autods", supplierOrderId: null })
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toBe(false)
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toEqual({
+      attached: false,
+      reason: "claim_not_attachable",
+      claimStatus: "rejected", // R3: the caller alerts ops with this
+    })
     st.claims.set("order:o1", { status: "uncertain", channel: "cj", supplierOrderId: null })
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toBe(false)
+    expect((await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).attached).toBe(false)
     expect(st.order!.autodsOrderId).toBeNull()
   })
 
   it("order not attachable (already has an AutoDS id / FAILED) → the claim change is rolled back", async () => {
     st.order = { id: "o1", autodsOrderId: "OTHER", autodsStatus: "PROCESSING" }
-    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toBe(false)
+    expect(await attachOrphanAutoDsEvent({ orderId: "o1", autodsOrderId: "ADS-7" })).toMatchObject({
+      attached: false,
+      reason: "order_not_attachable",
+    })
     expect(st.claims.get("order:o1")!.status).toBe("uncertain")
   })
 
@@ -123,62 +132,39 @@ describe("D2 — orphan AutoDS event attached by OUR id", () => {
   })
 })
 
-describe("D4 — the WooCommerce order feed is a supplier-purchase path", () => {
-  const OPEN = {
-    AUTODS_WOOCOMMERCE_EXPOSE_ORDERS: "1",
-    SUPPLIER_PURCHASES_ENABLED: "true",
-    SUPPLIER_PURCHASE_CHANNELS: "autods",
-    SUPPLIER_PURCHASE_DAILY_LIMITS: "autods=5",
-  }
+describe("N1 + N2 — the WooCommerce order feed is disabled by design (direct API = the only AutoDS purchase path)", () => {
   const saved = { ...process.env }
   afterEach(() => {
     process.env = { ...saved }
   })
+  const EVERYTHING_OPEN = {
+    AUTODS_WOOCOMMERCE_EXPOSE_ORDERS: "1",
+    AUTODS_API_KEY: "k",
+    SUPPLIER_PURCHASES_ENABLED: "true",
+    SUPPLIER_PURCHASE_CHANNELS: "autods",
+    SUPPLIER_PURCHASE_DAILY_LIMITS: "autods=unlimited",
+  }
 
-  it("nothing exposed unless the flag AND the autods policy allow it", () => {
-    expect(autodsOrderFeedWhere({}, null)).toBeNull()
-    expect(autodsOrderFeedWhere({ AUTODS_WOOCOMMERCE_EXPOSE_ORDERS: "1" }, null)).toBeNull() // policy closed
-    expect(autodsOrderFeedWhere({ ...OPEN, SUPPLIER_PURCHASE_DAILY_LIMITS: "" }, null)).toBeNull()
-    expect(autodsOrderFeedWhere(OPEN, null)).not.toBeNull()
+  it("no environment opens it — not the legacy flag, not an open autods channel (no accidental activation)", () => {
+    for (const env of [{}, { AUTODS_WOOCOMMERCE_EXPOSE_ORDERS: "1" }, EVERYTHING_OPEN])
+      expect(autodsOrderFeedDecision(env)).toMatchObject({ exposed: false, reason: "disabled_by_design" })
+    expect(autodsOrderFeedDecision(EVERYTHING_OPEN).legacyFlagSet).toBe(true)
   })
 
-  it("only `processing` (or nothing / any) may be asked — ?status=refunded / cancelled / completed get nothing", () => {
-    for (const s of ["refunded", "cancelled", "completed", "on-hold", "failed", "disputed", "paid"])
-      expect(autodsOrderFeedWhere(OPEN, s), s).toBeNull()
-    for (const s of ["processing", "PROCESSING", "any", ""]) expect(autodsOrderFeedWhere(OPEN, s), s).not.toBeNull()
-  })
-
-  it("the filter is A's whereOrderPurchasable + paid + no AutoDS order + AutoDS product + physical", () => {
-    const w = autodsOrderFeedWhere(OPEN, "processing") as { AND: Array<Record<string, unknown>> }
-    expect(w.AND[0]).toEqual(whereOrderPurchasable())
-    expect(w.AND[1]).toEqual({ status: "paid", autodsOrderId: null })
-    expect(JSON.stringify(w.AND[3])).toContain('"importSource"')
-    // evaluated on order states (product clause aside): refunded / cancelled / disputed / unpaid / shipped never listed
-    const core = { AND: [w.AND[0], w.AND[1]] }
-    const S = ["paid", "Paid", "refunded", "cancelled", "disputed", "pending_payment", "shipped", "preparing"]
-    const P = ["PENDING", "PAID", "SETTLED", "PARTIALLY_REFUNDED", "REFUNDED", "REFUND_PENDING_CLAWBACK", "CANCELLED"]
-    for (const status of S)
-      for (const paymentSettlementStatus of P) {
-        const listed = matchesWhere({ status, paymentSettlementStatus, autodsOrderId: null }, core)
-        // oracle = A's machine (not a hand-made list): purchasable AND still "paid" (not yet in fulfilment)
-        const okState =
-          status === "paid" && ordersBlockingSupplierPurchase([{ id: "x", status, paymentSettlementStatus }]).length === 0
-        expect(listed, `${status}/${paymentSettlementStatus}`).toBe(okState)
-      }
-  })
-
-  it("the routes: closed policy → [] and 404 without touching the database; open → the guarded filter is used", async () => {
-    process.env = { ...saved, AUTODS_WOOCOMMERCE_EXPOSE_ORDERS: "1" }
-    expect(await (await wooCommerceListOrders(new URLSearchParams())).json()).toEqual([])
-    expect(await (await wooCommerceListOrders(new URLSearchParams("status=refunded"))).json()).toEqual([])
+  it("routes: every list / status / id answers empty or 404 and NEVER reads orders (no PENDING / UNCERTAIN / refunded order can leak)", async () => {
+    Object.assign(process.env, EVERYTHING_OPEN)
+    for (const q of ["", "status=processing", "status=any", "status=refunded", "status=pending&per_page=100"]) {
+      const r = await wooCommerceListOrders(new URLSearchParams(q))
+      expect(await r.json(), q).toEqual([])
+      expect(r.headers.get("X-WP-Total")).toBe("0")
+    }
     expect((await wooCommerceGetOrder("123456")).status).toBe(404)
     expect(st.findManyWhere).toHaveLength(0)
-    Object.assign(process.env, OPEN)
-    await wooCommerceListOrders(new URLSearchParams("status=refunded"))
-    expect(st.findManyWhere).toHaveLength(0)
-    await wooCommerceListOrders(new URLSearchParams("status=processing"))
-    await wooCommerceGetOrder("123456")
-    expect(st.findManyWhere.length).toBeGreaterThan(0)
-    for (const w of st.findManyWhere) expect((w as { AND: unknown[] }).AND[0]).toEqual(whereOrderPurchasable())
+  })
+
+  it("checkout no longer counts the feed as a purchase dependency (only the direct API does)", async () => {
+    const { readFileSync } = await import("node:fs")
+    const src = readFileSync("lib/checkout/deliverability.server.ts", "utf8")
+    expect(src).not.toMatch(/AUTODS_WOOCOMMERCE_EXPOSE_ORDERS/)
   })
 })

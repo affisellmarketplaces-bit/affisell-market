@@ -1,4 +1,4 @@
-import { autodsOrderFeedWhere } from "@/lib/woocommerce-compat/autods-order-feed"
+import { autodsOrderFeedDecision, reportLegacyFeedFlagOnce } from "@/lib/woocommerce-compat/autods-order-feed"
 import { applyAutoDsTrackingUpdate } from "@/lib/autods/apply-tracking-update"
 import { prisma } from "@/lib/prisma"
 
@@ -52,40 +52,13 @@ export function wooCommerceIndexRoute() {
   }
 }
 
-export async function wooCommerceListOrders(searchParams: URLSearchParams) {
-  // AutoDS buys what this feed lists: same lock as every supplier purchase (autods-order-feed.ts).
-  const where = autodsOrderFeedWhere(process.env, searchParams.get("status"))
-  if (!where) {
-    return Response.json([], {
-      headers: {
-        "X-WP-Total": "0",
-        "X-WP-TotalPages": "0",
-      },
-    })
-  }
-
-  const perPage = Math.min(100, Math.max(1, Number.parseInt(searchParams.get("per_page") ?? "10", 10)))
-  const page = Math.max(1, Number.parseInt(searchParams.get("page") ?? "1", 10))
-
-  const [total, rows] = await Promise.all([
-    prisma.order.count({ where }),
-    prisma.order.findMany({
-      where,
-      include: { product: { select: { name: true } } },
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * perPage,
-      take: perPage,
-    }),
-  ])
-
-  const orders = rows.map((order, index) => mapAffisellOrderToWooCommerce(order, index))
-
-  return Response.json(orders, {
-    headers: {
-      "X-WP-Total": String(total),
-      "X-WP-TotalPages": String(Math.max(1, Math.ceil(total / perPage))),
-    },
-  })
+/**
+ * Order feed: DISABLED BY DESIGN (autods-order-feed.ts). AutoDS buys only through the direct API, which takes a claim
+ * and the daily quota. The answer keeps WooCommerce's shape (an empty page) so a connected AutoDS store does not error.
+ */
+export async function wooCommerceListOrders(_searchParams: URLSearchParams) {
+  reportLegacyFeedFlagOnce(autodsOrderFeedDecision(process.env))
+  return Response.json([], { headers: { "X-WP-Total": "0", "X-WP-TotalPages": "0" } })
 }
 
 function mapAffisellOrderToWooCommerce(
@@ -233,27 +206,9 @@ export async function wooCommerceUpdateOrder(orderId: string, body: unknown): Pr
   return Response.json(mapAffisellOrderToWooCommerce(fresh, 0))
 }
 
+/** Single order: same rule as the list — nothing is exposed (404, WooCommerce's answer for an unknown id). */
 export async function wooCommerceGetOrder(orderId: string): Promise<Response> {
-  const numericId = Number.parseInt(orderId, 10)
-  if (!Number.isFinite(numericId)) {
-    return Response.json({ code: "rest_invalid_id", message: "Invalid ID." }, { status: 404 })
-  }
-
-  // Same exposure rule as the list: an order AutoDS may not buy is never returned (404).
-  const where = autodsOrderFeedWhere(process.env, null)
-  if (!where) {
-    return Response.json({ code: "woocommerce_rest_invalid_id", message: "Invalid order ID." }, { status: 404 })
-  }
-  const candidates = await prisma.order.findMany({
-    where,
-    include: { product: { select: { name: true } } },
-    take: 500,
-    orderBy: { createdAt: "desc" },
-  })
-  const order = candidates.find((row) => stableNumericId(row.id) === numericId)
-  if (!order) {
-    return Response.json({ code: "woocommerce_rest_invalid_id", message: "Invalid order ID." }, { status: 404 })
-  }
-
-  return Response.json(mapAffisellOrderToWooCommerce(order, 0))
+  reportLegacyFeedFlagOnce(autodsOrderFeedDecision(process.env))
+  void orderId
+  return Response.json({ code: "woocommerce_rest_invalid_id", message: "Invalid order ID." }, { status: 404 })
 }
