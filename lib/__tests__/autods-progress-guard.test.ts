@@ -25,6 +25,7 @@ vi.mock("@/lib/prisma", () => ({
         await tick()
         return snap
       }),
+      count: vi.fn(async ({ where }: { where: Record<string, unknown> }) => (matchesWhere(st.row, where) ? 1 : 0)),
       updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Row }) => {
         if (!matchesWhere(st.row, where)) return { count: 0 }
         Object.assign(st.row, data)
@@ -156,6 +157,7 @@ describe("progress guard in the STATEMENT (#73 progressGuard) — what the snaps
       st.notified = 0
       const out = await Promise.all(order.map((s) => autods(s)))
       expect(st.row.fulfillmentStatus, order.join(">")).toBe("DELIVERED")
+      expect(st.row.autodsStatus, `${order.join(">")}: stale writes nothing (#73 6fb84b51d)`).toBe("DELIVERED")
       expect(st.row.status).toBe("shipped")
       expect(st.notified).toBeLessThanOrEqual(1)
       if (order[0] === "DELIVERED") expect(out[1]!.skipped).toBe("stale_status")
@@ -165,6 +167,7 @@ describe("progress guard in the STATEMENT (#73 progressGuard) — what the snaps
   it("SHIPPED and a late FAILED at the same time → stays SHIPPED, never back to MANUAL_REQUIRED", async () => {
     const out = await Promise.all([autods("SHIPPED"), autods("FAILED", null)])
     expect(st.row.fulfillmentStatus).toBe("SHIPPED")
+    expect(st.row.autodsStatus).toBe("SHIPPED") // not FAILED: a stale event writes nothing
     expect(out[1]!.skipped).toBe("stale_status")
   })
 
