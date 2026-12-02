@@ -6,6 +6,13 @@ import {
   orderEligibleForAutoDs,
 } from "@/lib/autods/build-create-order-payload"
 import type { AutoDsCreateOrderPayload, AutoDsSubmitResult } from "@/lib/autods/types"
+import {
+  AUTODS_REFUSED_STATUS,
+  AUTODS_UNCERTAIN_STATUS,
+  classifyAutoDsCreateStatus,
+} from "@/lib/autods/create-order-outcome"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
+import { whereOrderAccepts } from "@/lib/orders/order-write-guard"
 import { prisma } from "@/lib/prisma"
 import { guardRefusalCode, guardSupplierPurchase } from "@/lib/supplier-purchase/guard.server"
 
@@ -98,40 +105,51 @@ export async function submitPaidOrderToAutoDS(orderId: string): Promise<AutoDsSu
           return { kind: "rejected", error: e instanceof Error ? e.message : "payload_build_failed", value: null }
         }
 
+        // An unknown outcome is written UNCERTAIN — never FAILED (ops would re-buy by hand) — and keeps no AutoDS id:
+        // a signed AutoDS webhook carrying our `sell_site_order_id` attaches it later (apply-tracking-update.ts).
+        const markUncertain = () =>
+          prisma.order.update({ where: { id: orderId }, data: { autodsStatus: AUTODS_UNCERTAIN_STATUS } })
         let res: { status: number; body: unknown }
         try {
           res = await postAutoDsOrder(config.createOrderUrl, config.apiKey, payload)
         } catch (e) {
-          await prisma.order.update({ where: { id: orderId }, data: { autodsStatus: "FAILED" } })
-          console.error("[autods]", { orderId, result: "create_failed", error: e instanceof Error ? e.message : String(e) })
+          await markUncertain()
+          console.error("[autods]", { orderId, result: "create_uncertain", error: e instanceof Error ? e.message : String(e) })
           return { kind: "uncertain", error: e instanceof Error ? e.message : "autods_network_error", value: null }
         }
         const { status, body } = res
-        if (status >= 500) {
-          await prisma.order.update({ where: { id: orderId }, data: { autodsStatus: "FAILED" } })
+        const outcome = classifyAutoDsCreateStatus(status)
+        if (outcome === "uncertain") {
+          await markUncertain()
+          console.error("[autods]", { orderId, result: "create_uncertain", status })
           return { kind: "uncertain", error: `autods_http_${status}`, value: null }
         }
-        if (status >= 400) {
+        if (outcome === "rejected") {
           const detail =
             body && typeof body === "object" && "error" in body
               ? JSON.stringify((body as { error: unknown }).error)
               : `autods_http_${status}`
-          await prisma.order.update({ where: { id: orderId }, data: { autodsStatus: "FAILED" } })
+          await prisma.order.update({ where: { id: orderId }, data: { autodsStatus: AUTODS_REFUSED_STATUS } })
           console.error("[autods]", { orderId, result: "create_rejected", status, detail })
           return { kind: "rejected", error: status === 429 ? "autods_http_429" : detail, value: null }
         }
         const autodsOrderId = extractAutoDsOrderId(body) ?? orderId
         const remoteStatus = mapAutoDsRemoteStatus(body)
-        await prisma.order.update({
-          where: { id: orderId },
-          data: { autodsOrderId, autodsStatus: remoteStatus, fulfilledAt: new Date(), fulfillmentStatus: "ORDERED" },
+        // Supplier facts are always kept (they are what reconciliation and a recall need) …
+        await prisma.order.update({ where: { id: orderId }, data: { autodsOrderId, autodsStatus: remoteStatus } })
+        // … but the fulfilment facts are written only if the order still accepts shipment facts (#72 machine clause): a
+        // refund landing during the call must not put "ORDERED" on a refunded order. The purchase itself is reported
+        // (report:supplier-purchase-claims → placed_on_closed_order) and ops are told to cancel it at AutoDS.
+        const accepted = await prisma.order.updateMany({
+          where: whereOrderAccepts("shipment_facts", orderId),
+          data: { fulfilledAt: new Date(), fulfillmentStatus: "ORDERED" },
         })
-        console.log("[autods]", {
-          orderId,
-          autodsOrderId,
-          autodsStatus: remoteStatus,
-          result: status === 200 ? "existing_order" : "created",
-        })
+        if (accepted.count === 0) {
+          console.warn("[autods]", { orderId, autodsOrderId, result: "placed_on_closed_order" })
+          void opsWebhookAlert(
+            `[autods] order ${orderId} was closed while AutoDS placed ${autodsOrderId}: cancel it at AutoDS before it ships`,
+          ).catch(() => undefined)
+        }
         return { kind: "placed", supplierOrderId: autodsOrderId, value: { autodsOrderId, remoteStatus, existing: status === 200 } }
       },
     )

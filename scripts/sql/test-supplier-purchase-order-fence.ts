@@ -23,6 +23,7 @@ import {
   ORDER_FENCE_SQL,
   type ClosedOrderPurchaseRow,
 } from "../../lib/supplier-purchase/order-fence"
+import { ATTACH_SUPPLIER_ORDER_SQL } from "../../lib/supplier-purchase/reconcile"
 import { PsqlSession } from "./lib/psql-session"
 
 const host = process.env.PGHOST ?? ""
@@ -256,6 +257,19 @@ async function main() {
     check("report: paid claim on a refunded order → paid_on_closed_order", kinds["o_held"] === "paid_on_closed_order")
     check("report: claims on paid / preparing orders are NOT reported", !("o_rb" in kinds) && !("o_prep" in kinds) && !("o_dup" in kinds))
     check("report: the CONTROL claim (refunded, in flight) is reported", kinds["o_ctrl"] === "in_flight_on_closed_order")
+
+    // 13 orphan supplier event (A's review D2): attach an UNCERTAIN claim to the supplier's id — idempotent, narrow
+    order("o_orph", "paid", "PAID")
+    await storeA.tryClaimAll(["order:o_orph"], "autods", "t", "t13")
+    await storeA.settleAll(["order:o_orph"], "t13", "uncertain", null, "autods_http_408")
+    const att = (key: string, ch: string, id: string) => A.$executeRawUnsafe(ATTACH_SUPPLIER_ORDER_SQL, key, ch, id)
+    check("orphan event: another channel never attaches", (await att("order:o_orph", "cj", "ADS-X")) === 0)
+    check("orphan event: uncertain claim → placed with the supplier id", (await att("order:o_orph", "autods", "ADS-X")) === 1 && db(`SELECT "status" || '/' || "supplierOrderId" FROM "SupplierPurchaseClaim" WHERE "id" = 'order:o_orph'`) === "placed/ADS-X")
+    check("orphan event: a second delivery changes nothing", (await att("order:o_orph", "autods", "ADS-Y")) === 0 && db(`SELECT "supplierOrderId" FROM "SupplierPurchaseClaim" WHERE "id" = 'order:o_orph'`) === "ADS-X")
+    order("o_rej", "paid", "PAID")
+    await storeA.tryClaimAll(["order:o_rej"], "autods", "t", "t14")
+    await storeA.settleAll(["order:o_rej"], "t14", "rejected", null, "autods_http_400")
+    check("orphan event: a REFUSED purchase is never attached (stays re-claimable only through a new claim)", (await att("order:o_rej", "autods", "ADS-Z")) === 0 && claimRow("order:o_rej") === "rejected/-")
   } finally {
     await A.close().catch(() => undefined)
     await B.close().catch(() => undefined)

@@ -8,6 +8,7 @@ import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { runAfterResponse } from "@/lib/after-response"
 import { autodsProgressGuard, autodsProgressRank, currentProgressRank } from "@/lib/autods/progress-guard"
+import { attachOrphanAutoDsEvent } from "@/lib/autods/attach-orphan-event.server"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -16,6 +17,8 @@ export type AutoDsTrackingPayload = {
   trackingNumber?: string | null
   trackingUrl?: string | null
   carrier?: string | null
+  /** Our order id echoed by AutoDS — used ONLY to attach an orphan event when the caller verified the signature. */
+  sellSiteOrderId?: string | null
 }
 
 export type ApplyAutoDsTrackingResult = {
@@ -36,13 +39,15 @@ export async function applyAutoDsTrackingUpdate(args: {
   source: AutoDsLogSource
   response?: unknown
   event: string
+  /** True only for a webhook whose AutoDS signature was VERIFIED: allows attaching an orphan event by our order id. */
+  allowAttachBySellSiteOrderId?: boolean
 }): Promise<ApplyAutoDsTrackingResult> {
   const autodsOrderId = args.payload.autodsOrderId.trim()
   if (!autodsOrderId) {
     return { ok: false, skipped: "missing_autods_order_id" }
   }
 
-  const order = await prisma.order.findUnique({
+  const findOrder = () => prisma.order.findUnique({
     where: { autodsOrderId },
     select: {
       id: true,
@@ -58,6 +63,12 @@ export async function applyAutoDsTrackingUpdate(args: {
     },
   })
 
+  let order = await findOrder()
+  // Orphan event (purchase `uncertain`: we never got the AutoDS id): attach it by OUR id, signed webhooks only.
+  const sellSite = args.payload.sellSiteOrderId?.trim()
+  if (!order && sellSite && args.allowAttachBySellSiteOrderId) {
+    if (await attachOrphanAutoDsEvent({ orderId: sellSite, autodsOrderId })) order = await findOrder()
+  }
   if (!order) {
     console.log("[autods]", {
       autodsOrderId,

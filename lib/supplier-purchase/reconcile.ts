@@ -72,5 +72,14 @@ WHERE "id" = $1 AND "status" IN ('claimed', 'uncertain') AND "paidCents" IS NULL
 WHERE "id" = $1 AND "status" IN ('claimed', 'uncertain') AND "paidCents" IS NOT NULL`,
 }
 
+/**
+ * The supplier PROVED the order exists (e.g. a signed AutoDS webhook echoing our id): an `uncertain` claim — or one
+ * still `claimed` because the answer is in flight — becomes `placed` with the supplier's id. Idempotent (a second
+ * delivery matches no row); never touches a `rejected` / `placed` claim; never re-opens anything for purchase.
+ */
+export const ATTACH_SUPPLIER_ORDER_SQL = `UPDATE "SupplierPurchaseClaim"
+SET "status" = 'placed', "supplierOrderId" = $3, "error" = 'attached_by_supplier_event: ' || coalesce("error", ''), "updatedAt" = now()
+WHERE "id" = $1 AND "channel" = $2 AND "status" IN ('uncertain', 'claimed')`
+
 export const ANOMALY_SQL = `SELECT "id", "channel", "path", "status", "supplierOrderId", "paidCents", "paymentRef", "error", "updatedAt"
 FROM "SupplierPurchaseClaim" WHERE "status" IN ('claimed', 'uncertain') ORDER BY "updatedAt"`

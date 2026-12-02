@@ -45,6 +45,8 @@ export async function POST(req: NextRequest) {
     source: "webhook",
     event: parsed.event,
     response: json,
+    // An orphan event may be attached by OUR order id only when AutoDS's signature was actually verified.
+    allowAttachBySellSiteOrderId: sigCheck === "valid",
   })
 
   console.log("[autods-webhook]", {

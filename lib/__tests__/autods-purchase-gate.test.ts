@@ -21,19 +21,28 @@ type OrderRow = {
   shippingAddress: unknown
   product: Record<string, unknown>
 }
-const st = vi.hoisted(() => ({ order: null as OrderRow | null, posts: 0, answer: { status: 201, body: { id: "ADS-1" } } as { status: number; body: unknown } | "throw" }))
+const st = vi.hoisted(() => ({
+  order: null as OrderRow | null,
+  posts: 0,
+  answer: { status: 201, body: { id: "ADS-1" } } as { status: number; body: unknown } | "throw",
+  answers: [] as Array<{ status: number; body: unknown }>,
+  onPost: null as null | (() => void),
+  onUpdate: null as null | (() => void),
+}))
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     order: {
       findUnique: vi.fn(async () => st.order),
-      updateMany: vi.fn(async ({ where }: { where: { autodsOrderId: null; status: string } }) => {
-        if (!st.order || st.order.autodsOrderId || st.order.status !== where.status) return { count: 0 }
-        st.order.autodsStatus = "PENDING"
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Partial<OrderRow> }) => {
+        const { matchesWhere } = await import("@/lib/orders/where-eval")
+        if (!st.order || !matchesWhere(st.order as unknown as Record<string, unknown>, where)) return { count: 0 }
+        Object.assign(st.order, data)
         return { count: 1 }
       }),
       update: vi.fn(async ({ data }: { data: Partial<OrderRow> }) => {
         Object.assign(st.order!, data)
+        st.onUpdate?.()
         return st.order
       }),
     },
@@ -85,14 +94,18 @@ beforeEach(() => {
   st.order = paidOrder()
   st.posts = 0
   st.answer = { status: 201, body: { id: "ADS-1" } }
+  st.answers = []
+  st.onPost = null
+  st.onUpdate = null
   orders = new Map([["o1", { status: "paid", paymentSettlementStatus: "PAID" }]])
   setSupplierPurchaseClaimStoreForTests(memoryClaimStore({}, orders))
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
       st.posts += 1
+      st.onPost?.()
       if (st.answer === "throw") throw new Error("socket hang up")
-      const a = st.answer
+      const a = st.answers.shift() ?? st.answer
       return { status: a.status, json: async () => a.body } as unknown as Response
     }),
   )
@@ -147,3 +160,69 @@ describe("AutoDS auto-order goes through the supplier-purchase lock", () => {
     expect(st.posts).toBe(0)
   })
 })
+
+describe("A's cross-review of #76 — D1 ambiguous answers, D2 UNCERTAIN, D3 refund during the call", () => {
+  it.each([408, 409, 425, 499, 302, 418])("HTTP %i is UNCERTAIN: autodsStatus UNCERTAIN (not FAILED), never sent again", async (code) => {
+    Object.assign(process.env, OPEN)
+    st.answers = [{ status: code, body: {} }]
+    const r = await submitPaidOrderToAutoDS("o1")
+    expect(r).toMatchObject({ ok: false, error: `uncertain:autods_http_${code}`, retryable: false })
+    expect(st.order!.autodsStatus).toBe("UNCERTAIN")
+    expect(st.order!.autodsOrderId).toBeNull()
+    st.order!.autodsStatus = null // even if someone clears the row, the CLAIM stays uncertain
+    expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: false, error: expect.stringContaining("in_flight_or_uncertain") })
+    expect(st.posts).toBe(1)
+  })
+
+  it("408 then 201 (A's probe P1): ONE send only — it used to send twice", async () => {
+    Object.assign(process.env, OPEN)
+    st.answers = [{ status: 408, body: {} }, { status: 201, body: { id: "ADS-9" } }]
+    await submitPaidOrderToAutoDS("o1")
+    const second = await submitPaidOrderToAutoDS("o1")
+    expect(second.ok).toBe(false)
+    expect(st.posts).toBe(1)
+  })
+
+  it.each([400, 401, 403, 404, 422])("HTTP %i is a definitive refusal: FAILED, may be claimed again", async (code) => {
+    Object.assign(process.env, OPEN)
+    st.answers = [{ status: code, body: {} }, { status: 201, body: { id: "ADS-4" } }]
+    expect((await submitPaidOrderToAutoDS("o1")).ok).toBe(false)
+    expect(st.order!.autodsStatus).toBe("FAILED")
+    st.order!.autodsStatus = null
+    expect(await submitPaidOrderToAutoDS("o1")).toMatchObject({ ok: true, autodsOrderId: "ADS-4" })
+    expect(st.posts).toBe(2)
+  })
+
+  it("a network error / 5xx is UNCERTAIN, not FAILED (A's probe P2)", async () => {
+    Object.assign(process.env, OPEN)
+    st.answer = "throw"
+    await submitPaidOrderToAutoDS("o1")
+    expect(st.order!.autodsStatus).toBe("UNCERTAIN")
+    st.order = paidOrder()
+    st.answer = { status: 503, body: {} }
+    orders.set("o2", { status: "paid", paymentSettlementStatus: "PAID" })
+    st.order.id = "o2"
+    await submitPaidOrderToAutoDS("o2")
+    expect(st.order.autodsStatus).toBe("UNCERTAIN")
+  })
+
+  it("refund lands DURING the AutoDS call (A's probe P3): supplier facts kept, no ORDERED / fulfilledAt on the refunded order", async () => {
+    Object.assign(process.env, OPEN)
+    st.onPost = () => {
+      st.order!.status = "refunded"
+      st.order!.paymentSettlementStatus = "REFUNDED"
+    }
+    const r = await submitPaidOrderToAutoDS("o1")
+    expect(r).toMatchObject({ ok: true, autodsOrderId: "ADS-1" }) // AutoDS did place it: the fact is kept for the recall
+    expect(st.order!.autodsOrderId).toBe("ADS-1")
+    expect((st.order as unknown as { fulfillmentStatus?: string }).fulfillmentStatus).toBeUndefined()
+    expect((st.order as unknown as { fulfilledAt?: Date }).fulfilledAt).toBeUndefined()
+  })
+
+  it("no refund: the fulfilment facts are written as before", async () => {
+    Object.assign(process.env, OPEN)
+    await submitPaidOrderToAutoDS("o1")
+    expect((st.order as unknown as { fulfillmentStatus?: string }).fulfillmentStatus).toBe("ORDERED")
+  })
+})
+
