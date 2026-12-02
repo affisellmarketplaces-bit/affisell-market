@@ -37,11 +37,13 @@ const memo = new Map<string, { at: number; value: ListingPurchasability }>()
 export async function readListingPurchasability(
   listingId: string,
   fetchImpl: typeof fetch = fetch,
-  now = Date.now()
+  now = Date.now(),
+  /** `fresh`: skip the memo (after a refused payment — the page may have been open for a while). */
+  options: { fresh?: boolean } = {}
 ): Promise<ListingPurchasability> {
   const id = listingId.trim()
   if (!id || id.length > 64) return "unknown"
-  const hit = memo.get(id)
+  const hit = options.fresh ? undefined : memo.get(id)
   if (hit && now - hit.at < TTL_MS) return hit.value
   const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null
   const timer = ctrl ? setTimeout(() => ctrl.abort(), TIMEOUT_MS) : null

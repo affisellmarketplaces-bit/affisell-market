@@ -6793,10 +6793,10 @@
     "footerLegal": "Affisell is a technical intermediary and host. You remain the seller and are responsible for your accounting, social and tax obligations. Figures may change; supplier terms (CGA) prevail."
   },
   "buyerOrderDetail": {
-    "situationPreparingLongTitle": "Your order hasn't shipped yet",
-    "situationPreparingLongBody": "It was paid {days} days ago and has no tracking number yet. We are checking with the seller — you don't need to do anything.",
+    "situationPreparingLongTitle": "No tracking number yet",
+    "situationPreparingLongBody": "Paid {days} days ago; no tracking number has been shared yet. That does not mean it hasn't shipped: some parcels travel without tracking. Any question? Support can check for you.",
     "situationSupplierCheckTitle": "We're checking your order with the supplier",
-    "situationSupplierCheckBody": "Your payment has been received. The shipment needs a check on our side before it leaves; you don't need to do anything and nothing else will be charged. We'll email you as soon as it's sorted.",
+    "situationSupplierCheckBody": "Your payment has been received. Before it ships, your order needs a check on our side. You don't need to do anything. Any question? Support can help.",
     "situationRefundTitle": "Refund in progress",
     "situationRefundBody": "The refund has been sent to your bank. It usually appears within 5 to 10 business days, depending on your bank.",
     "situationContactSupport": "Contact support",
@@ -8843,6 +8843,8 @@
   },
   "checkoutErrors": {
     "temporarilyUnavailable": "One item can't be delivered right now. You have not been charged. Remove it to order the rest.",
-    "retryLater": "Payment is temporarily unavailable. You have not been charged — please try again in a moment."
+    "retryLater": "Payment is temporarily unavailable. You have not been charged — please try again in a moment.",
+    "productTemporarilyUnavailable": "This product can't be delivered right now. You have not been charged.",
+    "productOutOfStock": "This product has just sold out. You have not been charged."
   }
 }

@@ -96,6 +96,7 @@ export function BuyerSwipeCommerce({
 }: Props) {
   const t = useTranslations("pulse.commerce")
   const tPulse = useTranslations("pulse")
+  const tErrors = useTranslations("checkoutErrors")
   const pathname = usePathname()
   const { push: navigate, replace, prefetch, mounted } = useSafeAppRouter()
   const searchParams = useSearchParams()
@@ -363,7 +364,8 @@ export function BuyerSwipeCommerce({
           title: item.title,
           price: item.priceCents / 100,
           imageUrl: item.mediaUrl,
-        }
+        },
+        { feedback: "caller" }
       )
     },
     [categoryId, subcategoryId, buyNowWithIdentity]
@@ -419,6 +421,11 @@ export function BuyerSwipeCommerce({
             abortSwipe()
             return
           }
+          if (typeof outcome === "object" && outcome.kind === "temporarily_unavailable") {
+            showToast(tErrors("productTemporarilyUnavailable"), { force: true })
+            abortSwipe()
+            return
+          }
           // "stripe" | "cart" — page usually navigates; still advance for consistency
         } else {
           setSkippedPool((pool) => (pool.some((p) => p.id === item.id) ? pool : [...pool, item]))
@@ -432,7 +439,7 @@ export function BuyerSwipeCommerce({
       advanceDeck(item.id)
       setBusy(false)
     },
-    [abortSwipe, addToCart, advanceDeck, buyNow, saveDrop, showToast, t]
+    [abortSwipe, addToCart, advanceDeck, buyNow, saveDrop, showToast, t, tErrors]
   )
 
   const handleUndo = useCallback(() => {

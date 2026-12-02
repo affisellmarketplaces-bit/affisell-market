@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslations } from "next-intl"
 import { useCallback, useRef, useState } from "react"
 
 import {
@@ -8,6 +9,7 @@ import {
 } from "@/components/cart/cart-checkout-identity-sheet"
 import { useCheckoutHandoff } from "@/hooks/use-checkout-handoff"
 import { fetchBuyerSessionSnapshot } from "@/lib/buyer-session-client"
+import { buyNowFeedbackKey } from "@/lib/commerce/buy-now-feedback"
 import {
   buyNowWithoutLogin,
   type BuyNowOutcome,
@@ -25,6 +27,18 @@ export function useBuyNowWithIdentity() {
   const [checkoutPayload, setCheckoutPayload] = useState<CheckoutIdentityPayload | null>(null)
   const pendingRef = useRef<PendingBuyNow | null>(null)
   const { overlay: checkoutHandoff, beginHandoff, endHandoff } = useCheckoutHandoff()
+  const tErrors = useTranslations("checkoutErrors")
+
+  /** Never leave a failed one-tap buy silent (see lib/commerce/buy-now-feedback.ts). */
+  const announce = useCallback(
+    async (outcome: BuyNowOutcome) => {
+      const key = buyNowFeedbackKey(outcome)
+      if (!key) return
+      const { toast } = await import("sonner")
+      toast.error(tErrors(key))
+    },
+    [tErrors]
+  )
 
   const runBuyNow = useCallback(
     async (body: FastCheckoutBody, meta: BuyNowWithoutLoginMeta) => {
@@ -41,7 +55,13 @@ export function useBuyNowWithIdentity() {
   const buyNow = useCallback(
     async (
       body: FastCheckoutBody,
-      meta: BuyNowWithoutLoginMeta
+      meta: BuyNowWithoutLoginMeta,
+      /**
+       * `caller`: the caller shows its own feedback (product page: stock-out modal; swipe: its toasts). Default `hook`:
+       * this hook tells the shopper why the buy did not go through. After the identity sheet the hook always does —
+       * no caller is awaiting that outcome.
+       */
+      options: { feedback?: "hook" | "caller" } = {}
     ): Promise<BuyNowOutcome | "needs_identity"> => {
       const session = await fetchBuyerSessionSnapshot()
       if (!session.isCustomerBuyer) {
@@ -50,9 +70,11 @@ export function useBuyNowWithIdentity() {
         setIdentityOpen(true)
         return "needs_identity"
       }
-      return runBuyNow(body, meta)
+      const outcome = await runBuyNow(body, meta)
+      if (options.feedback !== "caller") void announce(outcome)
+      return outcome
     },
-    [runBuyNow]
+    [announce, runBuyNow]
   )
 
   const onIdentified = useCallback(async () => {
@@ -66,7 +88,8 @@ export function useBuyNowWithIdentity() {
       listingId: pending.meta.productId,
       result: typeof outcome === "string" ? outcome : outcome.kind,
     })
-  }, [runBuyNow])
+    void announce(outcome)
+  }, [announce, runBuyNow])
 
   const closeIdentity = useCallback(() => {
     setIdentityOpen(false)

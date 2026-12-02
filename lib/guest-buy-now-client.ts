@@ -2,6 +2,7 @@
 
 import { addToBuyerCart, type AddToBuyerCartInput } from "@/lib/cart-add-client"
 import { clientNavigateOrAssign } from "@/lib/client-navigate.client"
+import { readListingPurchasability } from "@/lib/commerce/listing-purchasability"
 import {
   fastCheckoutRedirected,
   startFastCheckout,
@@ -30,6 +31,11 @@ export type BuyNowOutcome =
   | "cart"
   | "error"
   | { kind: "out_of_stock"; payload: BuyNowOutOfStockPayload }
+  /**
+   * The server refused to charge because this product cannot be delivered right now (supplier channel closed, #35/#76).
+   * Retrying or going through the cart cannot help — the product is NOT added to the cart.
+   */
+  | { kind: "temporarily_unavailable" }
 
 /**
  * Stripe checkout once the buyer is identified (CUSTOMER session).
@@ -66,6 +72,16 @@ export async function buyNowWithoutLogin(
         coupon: result.coupon,
       },
     }
+  }
+
+  // A refused payment is not always a reason to fall back to the cart: if the product cannot be delivered right now,
+  // putting it in the cart only moves the same refusal one screen further. The code is read when the client still
+  // carries it; otherwise the advisory endpoint is asked again (fresh) — "unknown" keeps the previous behaviour.
+  if (!result.ok && result.status === "error") {
+    const refusedAsUnavailable =
+      result.message === "PRODUCT_TEMPORARILY_UNAVAILABLE" ||
+      (await readListingPurchasability(listingId, fetch, Date.now(), { fresh: true })) === "temporarily_unavailable"
+    if (refusedAsUnavailable) return { kind: "temporarily_unavailable" }
   }
 
   const cart = await fallbackToCart()

@@ -1,5 +1,7 @@
 # Continuité de l'expérience commerciale quand un canal fournisseur est fermé (AutoDS)
 
+> **Mise à jour du 02/12 (après-midi)** : les décisions du fondateur sont appliquées. La finalisation (achat rapide sans clic silencieux, branchement de la découverte, textes de commande sans promesse), les contrats C1, C2, C3, A1 et A2, la checklist Preview et la matrice de validation sont dans **`COMMERCE-CONTRACTS-2026-12.md`**. Les sections 4 et 5 ci-dessous sont remplacées par ce document.
+
 Session C, 02/12/2026. Branche `design/session-c-commerce-continuity` (base `main`). Rien n'est fusionné, déployé ni migré. Les branches de A, B et D ne sont pas modifiées.
 
 **Contexte**, d'après les revues de #76 dans le projet :

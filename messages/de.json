@@ -6793,10 +6793,10 @@
     "footerLegal": "Affisell ist ein technischer Vermittler und Hosting-Anbieter. Du bleibst der Verkäufer und bist für deine buchhalterischen, sozialversicherungsrechtlichen und steuerlichen Pflichten verantwortlich. Zahlen können sich ändern; die Lieferantenbedingungen (CGA) sind maßgeblich."
   },
   "buyerOrderDetail": {
-    "situationPreparingLongTitle": "Ihre Bestellung wurde noch nicht versandt",
-    "situationPreparingLongBody": "Sie wurde vor {days} Tagen bezahlt und hat noch keine Sendungsnummer. Wir klären das mit dem Verkäufer – Sie müssen nichts tun.",
+    "situationPreparingLongTitle": "Noch keine Sendungsnummer",
+    "situationPreparingLongBody": "Vor {days} Tagen bezahlt; es wurde noch keine Sendungsnummer übermittelt. Das heißt nicht, dass sie nicht versandt wurde: Manche Sendungen reisen ohne Sendungsverfolgung. Fragen? Der Support prüft es für Sie.",
     "situationSupplierCheckTitle": "Wir prüfen Ihre Bestellung mit dem Lieferanten",
-    "situationSupplierCheckBody": "Ihre Zahlung ist eingegangen. Der Versand erfordert vorher eine Prüfung durch uns; Sie müssen nichts tun und es wird nichts weiter abgebucht. Wir schreiben Ihnen, sobald alles geklärt ist.",
+    "situationSupplierCheckBody": "Ihre Zahlung ist eingegangen. Vor dem Versand muss Ihre Bestellung von uns geprüft werden. Sie müssen nichts tun. Fragen? Der Support hilft Ihnen.",
     "situationRefundTitle": "Erstattung in Bearbeitung",
     "situationRefundBody": "Die Erstattung wurde an Ihre Bank gesendet. Sie erscheint je nach Bank in der Regel innerhalb von 5 bis 10 Werktagen.",
     "situationContactSupport": "Support kontaktieren",
@@ -8843,6 +8843,8 @@
   },
   "checkoutErrors": {
     "temporarilyUnavailable": "Ein Artikel kann derzeit nicht geliefert werden. Es wurde nichts abgebucht. Entfernen Sie ihn, um den Rest zu bestellen.",
-    "retryLater": "Die Zahlung ist vorübergehend nicht verfügbar. Es wurde nichts abgebucht – bitte versuchen Sie es gleich noch einmal."
+    "retryLater": "Die Zahlung ist vorübergehend nicht verfügbar. Es wurde nichts abgebucht – bitte versuchen Sie es gleich noch einmal.",
+    "productTemporarilyUnavailable": "Dieses Produkt kann derzeit nicht geliefert werden. Ihnen wurde nichts berechnet.",
+    "productOutOfStock": "Dieses Produkt ist gerade ausverkauft. Ihnen wurde nichts berechnet."
   }
 }

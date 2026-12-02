@@ -6793,10 +6793,10 @@
     "footerLegal": "Affisell 是技术中介与托管方。你仍是卖家，需自行负责会计、社保与税务义务。相关数字可能变动；以供应商条款（CGA）为准。"
   },
   "buyerOrderDetail": {
-    "situationPreparingLongTitle": "您的订单尚未发货",
-    "situationPreparingLongBody": "该订单已于 {days} 天前付款，目前还没有物流单号。我们正在与卖家核实，您无需进行任何操作。",
+    "situationPreparingLongTitle": "暂无物流单号",
+    "situationPreparingLongBody": "已于 {days} 天前付款，尚未提供物流单号。这并不代表订单尚未发出：部分包裹在运输途中没有跟踪信息。如有疑问，客服可以为您核实。",
     "situationSupplierCheckTitle": "我们正在与供应商核实您的订单",
-    "situationSupplierCheckBody": "我们已收到您的付款。发货前需要我们进行一次核实；您无需进行任何操作，也不会再被扣款。处理完毕后我们会立即发邮件通知您。",
+    "situationSupplierCheckBody": "我们已收到您的付款。发货前，您的订单需要我们进行核实。您无需任何操作。如有疑问，客服可以为您解答。",
     "situationRefundTitle": "退款处理中",
     "situationRefundBody": "退款已发送至您的银行，通常会在 5 到 10 个工作日内到账，具体取决于您的银行。",
     "situationContactSupport": "联系客服",
@@ -8843,6 +8843,8 @@
   },
   "checkoutErrors": {
     "temporarilyUnavailable": "有一件商品暂时无法配送。您尚未被扣款。移除该商品即可购买其余商品。",
-    "retryLater": "支付暂时不可用。您尚未被扣款，请稍后再试。"
+    "retryLater": "支付暂时不可用。您尚未被扣款，请稍后再试。",
+    "productTemporarilyUnavailable": "该商品目前无法配送。您未被扣款。",
+    "productOutOfStock": "该商品刚刚售罄。您未被扣款。"
   }
 }

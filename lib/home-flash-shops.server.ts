@@ -12,6 +12,7 @@ import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-produc
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
 import { isPresentableStoreName } from "@/lib/store-name-quality"
 import { parseStorefrontTheme } from "@/lib/storefront-theme-shared"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 /* ───────────────────────────── Flash sales (live Pulse-battle winners) ───────────────────────────── */
 
@@ -59,7 +60,7 @@ export async function loadFlashDealsStrict(): Promise<FlashDeal[]> {
 
   const listings = await withPrismaReconnect(() =>
     prisma.affiliateProduct.findMany({
-      where: { ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } }, productId: { in: winners } },
+      where: withDiscoveryExclusion({ ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } }, productId: { in: winners } }),
       select: {
         id: true,
         affiliateId: true,
@@ -174,7 +175,7 @@ async function loadShops(limit: number): Promise<HomeShop[]> {
   const listed = await withPrismaReconnect(() =>
     prisma.affiliateProduct.groupBy({
       by: ["affiliateId"],
-      where: { ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } },
+      where: withDiscoveryExclusion({ ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } }),
       _count: { _all: true },
     })
   )

@@ -6793,10 +6793,10 @@
     "footerLegal": "Affisell agit comme intermédiaire technique et hébergeur. Vous restez vendeur des produits et responsable de vos obligations comptables, sociales et fiscales. Les montants ci-dessus peuvent évoluer ; les CGA font foi."
   },
   "buyerOrderDetail": {
-    "situationPreparingLongTitle": "Votre commande n'est pas encore partie",
-    "situationPreparingLongBody": "Elle a été payée il y a {days} jours et n'a pas encore de numéro de suivi. Nous vérifions avec le vendeur ; vous n'avez rien à faire.",
+    "situationPreparingLongTitle": "Pas encore de numéro de suivi",
+    "situationPreparingLongBody": "Commande payée il y a {days} jours ; aucun numéro de suivi n'a encore été communiqué. Cela ne veut pas dire qu'elle n'est pas partie : certains envois voyagent sans suivi. Une question ? Le support peut vérifier pour vous.",
     "situationSupplierCheckTitle": "Nous vérifions votre commande avec le fournisseur",
-    "situationSupplierCheckBody": "Votre paiement est bien reçu. L'envoi demande une vérification de notre part avant de partir ; vous n'avez rien à faire et rien d'autre ne vous sera débité. Nous vous écrivons dès que c'est réglé.",
+    "situationSupplierCheckBody": "Votre paiement est bien reçu. Avant l'envoi, votre commande demande une vérification de notre part. Vous n'avez rien à faire. Une question ? Le support peut vous répondre.",
     "situationRefundTitle": "Remboursement en cours",
     "situationRefundBody": "Le remboursement a été envoyé à votre banque. Il apparaît en général sous 5 à 10 jours ouvrés selon votre banque.",
     "situationContactSupport": "Contacter le support",
@@ -8843,6 +8843,8 @@
   },
   "checkoutErrors": {
     "temporarilyUnavailable": "Un article ne peut pas être livré pour le moment. Vous n'avez pas été débité. Retirez-le pour commander le reste.",
-    "retryLater": "Le paiement est momentanément indisponible. Vous n'avez pas été débité : réessayez dans un instant."
+    "retryLater": "Le paiement est momentanément indisponible. Vous n'avez pas été débité : réessayez dans un instant.",
+    "productTemporarilyUnavailable": "Ce produit ne peut pas être livré pour le moment. Vous n'avez pas été débité.",
+    "productOutOfStock": "Ce produit vient d'être épuisé. Vous n'avez pas été débité."
   }
 }

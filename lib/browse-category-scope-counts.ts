@@ -2,11 +2,12 @@ import { Prisma } from "@prisma/client"
 
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
-const listedListingWhere: Prisma.AffiliateProductWhereInput = {
+const listedListingWhere: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
   ...buyerListedAffiliateProductWhere,
   affiliate: { store: { isNot: null } },
-}
+})
 
 /**
  * Subtree id sets for one or more roots via recursive CTE —

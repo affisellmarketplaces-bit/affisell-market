@@ -8,6 +8,7 @@ import {
 import { expandMarketplaceSearchTerms } from "@/lib/marketplace-search"
 import { primaryProductImage } from "@/lib/product-images"
 import { publicPartnerSellerLabel } from "@/lib/public-seller-display"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 function buildProductFieldOr(terms: string[]): Prisma.ProductWhereInput["OR"] {
   const or: Prisma.ProductWhereInput["OR"] = []
@@ -55,14 +56,14 @@ async function findSimilarAffiliateListings(
   }
 
   const similarRows = await db.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: {
         ...buyerMarketplaceProductWhere,
         id: { notIn: mainIds },
         OR: productOr,
       },
-    },
+    }),
     take: 12,
     orderBy: [{ product: { stock: "desc" } }, { id: "asc" }],
     select: {
@@ -141,19 +142,19 @@ export async function searchCatalogForAgent(
     )
   }
 
-  const listingWhere: Prisma.AffiliateProductWhereInput = {
+  const listingWhere: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
     ...buyerListedAffiliateProductWhere,
     product: {
       ...buyerMarketplaceProductWhere,
       OR: nameOrDescriptionMatch,
     },
-  }
+  })
 
-  const listingWhereAffiliateText: Prisma.AffiliateProductWhereInput = {
+  const listingWhereAffiliateText: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
     ...buyerListedAffiliateProductWhere,
     product: buyerMarketplaceProductWhere,
     OR: affiliateTextOr,
-  }
+  })
 
   const [fromListingsProduct, fromListingsAffiliateText] = await Promise.all([
     db.affiliateProduct.findMany({
@@ -238,7 +239,7 @@ export async function searchCatalogForAgent(
   }
 
   const sample = await db.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     select: { product: { select: { categories: true } } },
     take: 120,
   })

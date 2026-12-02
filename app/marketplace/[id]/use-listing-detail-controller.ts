@@ -599,19 +599,32 @@ export function useListingDetailController(props: ListingDetailProps) {
           price: displayFlashPriceEur ?? listingPriceEur,
           selectedColor: selectedColor ?? undefined,
           selectedSize: cartSelectedSize ?? undefined,
-        }
+        },
+        { feedback: "caller" }
       )
       if (typeof outcome === "object" && outcome.kind === "out_of_stock") {
         setGhostOos(outcome.payload)
         return
       }
+      if (typeof outcome === "object" && outcome.kind === "temporarily_unavailable") {
+        // The payment was refused before any charge: the page now says so and every buy button turns off.
+        setPurchasability("temporarily_unavailable")
+        const { toast } = await import("sonner")
+        toast.error(productT.temporarilyUnavailable ?? messages.Product.outOfStock, {
+          description: messages.checkoutErrors?.productTemporarilyUnavailable,
+        })
+        return
+      }
       if (outcome === "error") {
         const { toast } = await import("sonner")
+        // The slot / seats hint only makes sense for a bookable listing; any other product got a booking message.
+        const bookable = bookingCheckoutLive
         toast.error(messages.checkout.checkoutError, {
-          description:
-            locale === "fr"
+          description: bookable
+            ? locale === "fr"
               ? "Choisissez un créneau (et vos places si besoin), puis réessayez."
-              : "Pick a time slot (and seats if needed), then try again.",
+              : "Pick a time slot (and seats if needed), then try again."
+            : messages.checkoutErrors?.retryLater,
         })
       }
     } finally {
@@ -632,6 +645,10 @@ export function useListingDetailController(props: ListingDetailProps) {
     locale,
     maxApplicableReward,
     messages.checkout.checkoutError,
+    messages.checkoutErrors,
+    messages.Product.outOfStock,
+    bookingCheckoutLive,
+    productT.temporarilyUnavailable,
     name,
     productT.booking.selectSeatsRequired,
     productT.booking.selectSlotRequired,

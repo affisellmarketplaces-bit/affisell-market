@@ -10,6 +10,7 @@ import {
 import { listingGalleryUrls } from "@/lib/affiliate-listing-display"
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 60
@@ -48,10 +49,10 @@ export default async function LegionStorefrontPage({ params, searchParams }: Pag
   const affiliateListings = await prisma.affiliateProduct.findMany({
     // Same visibility rule as the reseller brand stores (/shops, /boutique): a deactivated, draft or internal-test
     // product must not show on a vitrine, nor a listing from a non-reseller account.
-    where: {
+    where: withDiscoveryExclusion({
       affiliateId: profile.userId,
       ...buyerListedAffiliateProductWhere,
-    },
+    }),
     take: 24,
     orderBy: [{ isFeatured: "desc" }, { position: "asc" }, { updatedAt: "desc" }],
     select: {
@@ -81,7 +82,7 @@ export default async function LegionStorefrontPage({ params, searchParams }: Pag
 
   if (products.length === 0) {
     const featured = await prisma.affiliateProduct.findMany({
-      where: { ...buyerListedAffiliateProductWhere, isFeatured: true },
+      where: withDiscoveryExclusion({ ...buyerListedAffiliateProductWhere, isFeatured: true }),
       take: 12,
       orderBy: { updatedAt: "desc" },
       select: {

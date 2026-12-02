@@ -4,7 +4,7 @@
  *
  * Inputs are facts the buyer API already returns (status, dates, tracking, refund on a return), plus ONE optional field
  * proposed to the backend sessions (A: state machine, B: supplier purchases): `attention`, a buyer-safe projection of
- * the internal supplier-purchase state. Without it (today) the situation still detects "paid, nothing shipped for a
+ * the internal supplier-purchase state. Without it (today) the situation still detects "paid, no tracking number for a
  * while" from dates alone; with it, the message becomes exact ("we are checking with the supplier").
  *
  * Copy rules: say what is happening, what the shopper has to do (usually nothing), and what was or was not charged —
@@ -29,11 +29,18 @@ export type BuyerOrderFacts = {
 
 export type BuyerOrderSituation =
   | { kind: "none" }
-  | { kind: "preparing_long"; days: number } // paid, nothing shipped for a while (dates only)
+  /**
+   * Paid, no tracking number for a while (dates only). It NEVER means "not shipped" (founder decision 2026-12-02):
+   * some parcels travel without tracking — the copy says exactly that.
+   */
+  | { kind: "preparing_long"; days: number }
   | { kind: "supplier_check"; days: number } // exact: we are checking with the supplier (needs `attention`)
   | { kind: "refund_in_progress" }
 
-/** Display threshold (not a business rule): after this many days without tracking, the order page explains. */
+/**
+ * Display threshold only (founder decision 2026-12-02): after this many days without tracking, the order page
+ * explains. Not a business rule — no refund, escalation or status is derived from it.
+ */
 export const PREPARING_LONG_AFTER_DAYS = 4
 
 export function buyerOrderSituation(f: BuyerOrderFacts, now: Date = new Date()): BuyerOrderSituation {

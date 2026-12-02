@@ -6793,10 +6793,10 @@
     "footerLegal": "Affisell è un intermediario tecnico e host. Rimani il venditore e sei responsabile dei tuoi obblighi contabili, previdenziali e fiscali. Le cifre possono cambiare; prevalgono i termini fornitore (CGA)."
   },
   "buyerOrderDetail": {
-    "situationPreparingLongTitle": "Il tuo ordine non è ancora partito",
-    "situationPreparingLongBody": "È stato pagato {days} giorni fa e non ha ancora un numero di tracciamento. Stiamo verificando con il venditore: non devi fare nulla.",
+    "situationPreparingLongTitle": "Ancora nessun numero di tracciamento",
+    "situationPreparingLongBody": "Pagato {days} giorni fa; non è ancora stato comunicato alcun numero di tracciamento. Non significa che non sia partito: alcune spedizioni viaggiano senza tracciamento. Domande? L'assistenza può verificare per te.",
     "situationSupplierCheckTitle": "Stiamo verificando il tuo ordine con il fornitore",
-    "situationSupplierCheckBody": "Il pagamento è stato ricevuto. La spedizione richiede una verifica da parte nostra prima di partire; non devi fare nulla e non ti verrà addebitato altro. Ti scriveremo appena sarà risolto.",
+    "situationSupplierCheckBody": "Abbiamo ricevuto il tuo pagamento. Prima della spedizione, il tuo ordine richiede una verifica da parte nostra. Non devi fare nulla. Domande? L'assistenza può aiutarti.",
     "situationRefundTitle": "Rimborso in corso",
     "situationRefundBody": "Il rimborso è stato inviato alla tua banca. Di solito compare entro 5-10 giorni lavorativi, a seconda della banca.",
     "situationContactSupport": "Contatta l'assistenza",
@@ -8843,6 +8843,8 @@
   },
   "checkoutErrors": {
     "temporarilyUnavailable": "Un articolo non può essere consegnato al momento. Non ti è stato addebitato nulla. Rimuovilo per ordinare il resto.",
-    "retryLater": "Il pagamento non è momentaneamente disponibile. Non ti è stato addebitato nulla: riprova tra poco."
+    "retryLater": "Il pagamento non è momentaneamente disponibile. Non ti è stato addebitato nulla: riprova tra poco.",
+    "productTemporarilyUnavailable": "Questo prodotto non può essere consegnato al momento. Non ti è stato addebitato nulla.",
+    "productOutOfStock": "Questo prodotto è appena andato esaurito. Non ti è stato addebitato nulla."
   }
 }
