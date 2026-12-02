@@ -22,6 +22,9 @@ import {
   assertSupplierMayRegisterTracking,
   trackingLockWriteFields,
 } from "@/lib/order-tracking-lock.shared"
+import { writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
+import { PREPARABLE_STATUS_SPELLINGS, whereOrderAccepts } from "@/lib/orders/order-write-guard"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -92,15 +95,19 @@ export async function PATCH(
       )
     }
 
+    // State machine step 4: ONE conditional statement. The read above is only for the error message; the write itself
+    // requires the order to be still paid, still open and still the supplier's — a refund / cancellation / dispute that
+    // lands while the supplier clicks wins, and nobody is told "being packed" for an order nobody pays for.
     const updated = await prisma.$transaction(async (tx) => {
-      const order = await tx.order.update({
-        where: { id: orderId },
+      const claimed = await tx.order.updateMany({
+        where: { AND: [whereOrderAccepts("preparing_status", orderId), { supplierId: session.user.id, status: "paid" }] },
         data: {
           status: "preparing",
           supplierPreparingAt: new Date(),
         },
-        include: supplierOrderInclude,
       })
+      if (claimed.count !== 1) return null
+      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: supplierOrderInclude })
 
       const productName = existing.product?.name ?? "Your order"
 
@@ -126,6 +133,14 @@ export async function PATCH(
 
       return order
     })
+
+    if (!updated) {
+      console.warn("[supplier-order]", { orderId, action: "mark_preparing", result: "refused_order_changed" })
+      return Response.json(
+        { error: "This order changed (refunded, cancelled or disputed) and can no longer move to preparing.", code: "order_not_preparable" },
+        { status: 409 }
+      )
+    }
 
     return Response.json({ order: toSupplierFulfillmentOrderPublic(mapMarketplaceOrder(updated)) })
   }
@@ -161,19 +176,35 @@ export async function PATCH(
   }
   const normalizedTracking = trackingCheck.normalized
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const order = await tx.order.update({
-      where: { id: orderId },
-      data: {
-        status: "shipped",
+  // State machine step 4: the write goes through the guarded shipment writer. The checks above ran on a snapshot taken
+  // BEFORE a network call (tracking validation); a refund / cancellation / dispute landing meanwhile is decided in the
+  // statement itself: the order is not re-opened, no buyer notification, no payout trigger, ops are alerted.
+  const shippedAt = new Date()
+  const result = await prisma.$transaction(async (tx) => {
+    const outcome = await writeOrderShipment(tx, {
+      orderId,
+      snapshot: {
+        status: existing.status,
+        paymentSettlementStatus: existing.paymentSettlementStatus,
+        shippedAt: existing.shippedAt,
+        trackingNumber: existing.trackingNumber,
+      },
+      isShipEvent: true,
+      facts: {
         trackingCarrier: carrier,
         trackingNumber: normalizedTracking,
-        shippedAt: new Date(),
         fulfillmentStatus: "SHIPPED",
         ...trackingLockWriteFields(trackingCheck.verifiedBy),
       },
-      include: supplierOrderInclude,
+      tracking: { trackingNumber: normalizedTracking, trackingCarrier: carrier },
+      // This route ships an order still awaiting shipment, and only once: a concurrent click / another writer that
+      // already shipped it makes this statement `stale` (nothing written, no second notification).
+      progressGuard: { supplierId: session.user.id, status: { in: PREPARABLE_STATUS_SPELLINGS } },
+      now: shippedAt,
     })
+    if (outcome.kind !== "shipped") return { outcome, order: null }
+
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: supplierOrderInclude })
 
     await tx.notification.updateMany({
       where: { userId: session.user.id, orderId, type: "NEW_ORDER", read: false },
@@ -204,8 +235,25 @@ export async function PATCH(
       tx
     )
 
-    return order
+    return { outcome, order }
   })
+
+  if (!result.order) {
+    const { outcome } = result
+    console.warn("[supplier-order]", { orderId, action: "mark_shipped", result: outcome.kind, ...("reason" in outcome ? { reason: outcome.reason } : {}) })
+    if (outcome.kind === "refused") {
+      // The supplier says the parcel left for an order that is closed / never paid: goods may be gone.
+      void opsWebhookAlert(
+        `[supplier-order] supplier marked order ${orderId} shipped (${carrier} ${normalizedTracking}) but it is ${outcome.reason}: goods may have left — recall or recover. Tracking ${outcome.trackingKept ? "kept" : "not stored (order already had one)"}.`,
+      ).catch(() => {})
+      return Response.json(
+        { error: "This order was refunded or cancelled meanwhile: it can no longer be shipped. Do not send the parcel; support has been alerted.", code: "order_not_shippable" },
+        { status: 409 }
+      )
+    }
+    return Response.json({ error: "Order is not awaiting shipment", code: "order_not_shippable" }, { status: 409 })
+  }
+  const updated = result.order
 
   void notifyMarketplaceOrderShipped(updated.id, {
     trackingNumber: normalizedTracking,

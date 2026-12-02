@@ -5,6 +5,7 @@ import type Stripe from "stripe"
 
 import { hasOpenDisputeHold } from "@/lib/orders/dispute-hold.server"
 import { isOrderClosedForPayout, isOrderPayoutHeldForDispute } from "@/lib/orders/payment-state"
+import { whereOrderPayable, SETTLEMENT_MAY_SETTLE } from "@/lib/orders/order-write-guard"
 import { prisma } from "@/lib/prisma"
 import { recordStripePayoutSettlement } from "@/lib/payout-settlement"
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
@@ -268,12 +269,15 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
     }
 
     // Claim BEFORE any Stripe call; process-transfers skips a PROCESSING order (lib/transfers/process-transfers.ts).
+    // State machine step 4: the claim also carries the MONEY condition (`whereOrderPayable`), so a refund /
+    // cancellation / dispute recorded between the checks above and this statement wins — no transfer is attempted.
     const claim = await prisma.order.updateMany({
-      where: { id: orderId, payoutStatus: "PENDING" },
+      where: { AND: [whereOrderPayable(orderId), { payoutStatus: "PENDING" }] },
       data: { payoutStatus: "PROCESSING" },
     })
     if (claim.count === 0) {
-      return { success: false, reason: "payout_already_processed" }
+      const now = await prisma.order.findUnique({ where: { id: orderId }, select: { payoutStatus: true } })
+      return { success: false, reason: now?.payoutStatus === "PENDING" ? "order_not_payable" : "payout_already_processed" }
     }
     claimed = true
     // A standard run may have recorded a transfer between the first read and the claim.
@@ -352,7 +356,10 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
     const attempts = await prisma.transferAttempt.findMany({ where: { orderId } })
     const splitStatus = computeSplitStatusFromAttempts(attempts)
     const payoutTransferIds: Prisma.InputJsonValue = transferIds
-    await prisma.order.update({
+    // The money DID move: the payout facts are always recorded. The settlement becomes SETTLED only where the statement
+    // still allows it (G3): a refund recorded while the transfers ran is never overwritten — the clawback pipeline owns
+    // that order, and ops are told the transfers left on a refunded charge.
+    await prisma.order.updateMany({
       where: { id: orderId },
       data: {
         payoutStatus: "PAID",
@@ -360,10 +367,27 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
         supplierPayoutAt: paidAt,
         affiliatePayoutAt: paidAt,
         splitStatus,
-        paymentSettlementStatus: splitStatus === "SUCCESS" ? "SETTLED" : undefined,
       },
     })
     claimed = false
+    if (splitStatus === "SUCCESS") {
+      const settled = await prisma.order.updateMany({
+        where: { AND: [{ id: orderId }, SETTLEMENT_MAY_SETTLE] },
+        data: { paymentSettlementStatus: "SETTLED" },
+      })
+      if (settled.count === 0) {
+        console.error("[stripe-lightning]", { orderId, result: "paid_on_refunded_order_settlement_kept" })
+        try {
+          const { opsWebhookAlert } = await import("@/lib/ops-webhook")
+          await opsWebhookAlert(
+            `⚠️ Lightning payout left for order ${orderId} but a refund was recorded meanwhile: settlement kept (not SETTLED). ` +
+              `Check the clawback of transfer_group=${orderId}.`,
+          )
+        } catch {
+          /* the log line above is the fallback */
+        }
+      }
+    }
 
     console.log("[stripe-lightning]", {
       orderId,

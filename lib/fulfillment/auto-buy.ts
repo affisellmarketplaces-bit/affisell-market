@@ -21,6 +21,9 @@ import { resolveSupplierSkuForOrder } from "@/lib/fulfillment/resolve-supplier-s
 import { initiateMarketplaceRefundPipeline } from "@/lib/marketplace-refund-pipeline"
 import { notifyOrderCancelled } from "@/lib/emails/notify-order-cancelled"
 import { prisma } from "@/lib/prisma"
+import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
+import { recordSupplierOrderPlaced, supplierOrderOnClosedOrderAlert } from "@/lib/orders/supplier-order-record.server"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
 export const MAX_ATTEMPTS = 3
 const RETRY_DELAY_MS = 10 * 60 * 1000
 export const MAX_DAILY_ORDERS = 1000
@@ -446,7 +449,8 @@ export async function processAutoBuyFulfillmentLog(fulfillmentLogId: string): Pr
     return
   }
 
-  await prisma.$transaction(async (tx) => {
+  const boughtAt = new Date()
+  const recorded = await prisma.$transaction(async (tx) => {
     await tx.fulfillmentLog.update({
       where: { id: log.id },
       data: {
@@ -457,20 +461,27 @@ export async function processAutoBuyFulfillmentLog(fulfillmentLogId: string): Pr
       },
     })
     const aeWholesaleSnapshot = Math.max(0, resolvedSku.aePriceCents * log.order.quantity)
-    await tx.order.update({
-      where: { id: log.orderId },
-      data: {
-        supplierOrderId: aeOrderId,
-        status: "fulfilling",
-        fulfilledAt: new Date(),
+    // Step 4: a refund / cancellation that landed during the purchase wins — the order is not re-opened as
+    // "fulfilling", the AliExpress id is kept as a fact and a person is alerted (below).
+    return recordSupplierOrderPlaced(tx, {
+      orderId: log.orderId,
+      supplierOrderId: aeOrderId,
+      facts: {
+        fulfilledAt: boughtAt,
         fulfillmentStatus: "ORDERED",
-        supplierPreparingAt: new Date(),
+        supplierPreparingAt: boughtAt,
         aeWholesaleCents: log.order.aeWholesaleCents ?? aeWholesaleSnapshot,
       },
     })
   })
 
   if (virtualCardId) await freezeAutoBuyVirtualCard(virtualCardId)
+
+  if (recorded.kind === "order_closed") {
+    logAutoBuy("bought_for_closed_order", { orderId: log.orderId, aeOrderId, reason: recorded.reason })
+    await opsWebhookAlert(supplierOrderOnClosedOrderAlert("auto-buy", log.orderId, aeOrderId, recorded.reason)).catch(() => {})
+    return
+  }
 
   logAutoBuy("bought", { orderId: log.orderId, aeOrderId, fulfillmentLogId: log.id })
   const { triggerOrderTransferRelease } = await import("@/lib/trigger-order-transfer-release")
@@ -504,14 +515,14 @@ async function completeAutoBuyDryRun(input: AutoBuyDryRunInput): Promise<{ succe
         errorMsg: "DRY_RUN - payment skipped",
       },
     })
-    await tx.order.update({
-      where: { id: input.orderId },
-      data: {
-        supplierOrderId: dryRunOrderId,
-        status: "fulfilling",
-        fulfilledAt: new Date(),
+    const at = new Date()
+    await recordSupplierOrderPlaced(tx, {
+      orderId: input.orderId,
+      supplierOrderId: dryRunOrderId,
+      facts: {
+        fulfilledAt: at,
         fulfillmentStatus: "ORDERED",
-        supplierPreparingAt: new Date(),
+        supplierPreparingAt: at,
         ...(input.aeWholesaleCents != null && input.aeWholesaleCents > 0
           ? { aeWholesaleCents: input.aeWholesaleCents }
           : {}),
@@ -602,27 +613,45 @@ export async function syncAutoBuyTracking(limit = 100): Promise<
         continue
       }
 
-      await prisma.$transaction(async (tx) => {
+      // Step 4: through the guarded shipment writer — never "shipped" on a refunded / cancelled / never-paid order,
+      // never a delivered order moved back, first shipment claimed once (the payout release fires on that only).
+      const snapshot = await prisma.order.findUnique({ where: { id: log.orderId }, select: SHIPMENT_SNAPSHOT_SELECT })
+      if (!snapshot) {
+        results.push({ fulfillmentLogId: log.id, updated: false, error: "order_not_found" })
+        continue
+      }
+      const carrier = tracking.carrier ?? "AliExpress"
+      // The log's tracking and the order's shipment are written together: a failed order write is retried next run.
+      const outcome = await prisma.$transaction(async (tx) => {
         await tx.fulfillmentLog.update({
           where: { id: log.id },
           data: { aeTracking: tracking.number },
         })
-        await tx.order.update({
-          where: { id: log.orderId },
-          data: {
-            trackingNumber: tracking.number,
-            trackingCarrier: tracking.carrier ?? "AliExpress",
-            shippedAt: new Date(),
-            status: "shipped",
-            fulfillmentStatus: "SHIPPED",
-          },
+        return writeOrderShipment(tx, {
+          orderId: log.orderId,
+          snapshot,
+          isShipEvent: true,
+          facts: { trackingNumber: tracking.number, trackingCarrier: carrier, fulfillmentStatus: "SHIPPED" },
+          tracking: { trackingNumber: tracking.number, trackingCarrier: carrier },
+          progressGuard: { fulfillmentStatus: { notIn: ["DELIVERED"] } },
         })
       })
 
-      results.push({ fulfillmentLogId: log.id, updated: true })
-      logAutoBuy("tracking_synced", { orderId: log.orderId, tracking: tracking.number })
-      const { triggerOrderTransferRelease } = await import("@/lib/trigger-order-transfer-release")
-      triggerOrderTransferRelease(log.orderId)
+      if (outcome.kind === "refused") {
+        logAutoBuy("tracking_on_closed_order", { orderId: log.orderId, reason: outcome.reason })
+        await opsWebhookAlert(
+          `[auto-buy] AliExpress shipped order ${log.orderId} (${carrier} ${tracking.number}) but it is ${outcome.reason}: goods have left — recall or recover.`,
+        ).catch(() => {})
+        results.push({ fulfillmentLogId: log.id, updated: false, error: outcome.reason })
+        continue
+      }
+      const updated = outcome.kind === "shipped" || outcome.kind === "facts_recorded"
+      results.push({ fulfillmentLogId: log.id, updated })
+      logAutoBuy("tracking_synced", { orderId: log.orderId, tracking: tracking.number, outcome: outcome.kind })
+      if (outcome.kind === "shipped" && outcome.first) {
+        const { triggerOrderTransferRelease } = await import("@/lib/trigger-order-transfer-release")
+        triggerOrderTransferRelease(log.orderId)
+      }
     } catch (e) {
       results.push({
         fulfillmentLogId: log.id,

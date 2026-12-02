@@ -1,9 +1,11 @@
 /**
- * STEP 4 PREPARATION — LOCAL PostgreSQL scenarios for the order-status writers NOT migrated yet (session A).
+ * STEP 4 — LOCAL PostgreSQL scenarios for the order-status writers NOT migrated yet (session A).
  *
  * Each scenario runs the SAME interleaving twice on a scratch table:
  *   CURRENT  — the write exactly as the writer does it today (file:line in the label, at base 69f71eb2f; `UPDATE … WHERE id = …`);
- *   GUARDED  — the conditional write step 4 will use, generated from the REAL `whereOrderAccepts` objects.
+ *   GUARDED  — the statement the migrated writer now sends, generated from the REAL where objects it uses
+ *              (`whereOrderAccepts`, `whereOrderMayRecordSupplierOrder`, `whereOrderPayable`, `SETTLEMENT_MAY_SETTLE`,
+ *              the writer claims / progress guards passed to `writeOrderShipment`).
  * Two psql sessions overlap: B commits a money event (refund / cancellation) while A's write waits on the row lock
  * (confirmed in pg_stat_activity), or the money event is already there (no race needed). The table of results is the
  * step-4 risk evidence: a CURRENT row that re-opens / regresses an order is a defect the migration must close.
@@ -14,7 +16,14 @@
  */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
 
-import { whereOrderAccepts } from "../../lib/orders/order-write-guard"
+import {
+  PREPARABLE_STATUS_SPELLINGS,
+  SETTLEMENT_MAY_SETTLE,
+  SHIPPABLE_STATUS_SPELLINGS,
+  whereOrderAccepts,
+  whereOrderMayRecordSupplierOrder,
+  whereOrderPayable,
+} from "../../lib/orders/order-write-guard"
 
 const TABLE = `s4_race_${process.pid}`
 
@@ -29,6 +38,7 @@ function toSql(where: Record<string, unknown>): string {
   for (const [k, c] of Object.entries(where)) {
     if (k === "AND") parts.push(...(c as Record<string, unknown>[]).map((w) => `(${toSql(w) || "TRUE"})`))
     else if (k === "NOT") parts.push(`NOT (${toSql(c as Record<string, unknown>)})`)
+    else if (k === "OR") parts.push(`(${(c as Record<string, unknown>[]).map((w) => `(${toSql(w) || "TRUE"})`).join(" OR ")})`)
     else if (c === null) parts.push(`${col(k)} IS NULL`)
     else if (typeof c === "string") parts.push(`${col(k)}::text = ${lit(c)}`)
     else {
@@ -85,14 +95,17 @@ async function untilBlocked() {
   throw new Error("the write never blocked on the row lock")
 }
 
-type Row = { status: string; settlement: string; payoutStatus?: string }
+type Row = { status: string; settlement: string; payoutStatus?: string; shippedAt?: string; fulfillmentStatus?: string }
 const row = (id: string) =>
-  q(`SELECT status || '/' || "paymentSettlementStatus" || '/' || "payoutStatus" || '/' || COALESCE(to_char("shippedAt",'HH24:MI'),'∅') FROM ${TABLE} WHERE id = '${id}'`)
+  q(`SELECT status || '/' || "paymentSettlementStatus" || '/' || "payoutStatus" || '/' || COALESCE(to_char("shippedAt",'YYYY'),'∅') || '/' || "fulfillmentStatus" FROM ${TABLE} WHERE id = '${id}'`)
 const seed = (id: string, r: Row) =>
-  q(`INSERT INTO ${TABLE} (id, status, "paymentSettlementStatus", "payoutStatus") VALUES ('${id}', '${r.status}', '${r.settlement}', '${r.payoutStatus ?? "PENDING"}')`)
-const guard = (kind: Parameters<typeof whereOrderAccepts>[0], id: string) => toSql(whereOrderAccepts(kind, id) as Record<string, unknown>)
-/** Money condition step 4 adds to a payout claim (the machine's isClosed, as for shipment facts). */
-const notClosed = (id: string) => guard("shipment_facts", id)
+  q(
+    `INSERT INTO ${TABLE} (id, status, "paymentSettlementStatus", "payoutStatus", "shippedAt", "fulfillmentStatus") VALUES ('${id}', '${r.status}', '${r.settlement}', '${r.payoutStatus ?? "PENDING"}', ${r.shippedAt ? `'${r.shippedAt}'` : "NULL"}, '${r.fulfillmentStatus ?? "UNFULFILLED"}')`,
+  )
+const W = (where: object) => toSql(where as Record<string, unknown>)
+/** The ONE statement writeOrderShipment sends for a first shipment: machine clause AND claim AND writer progress guard. */
+const firstShipment = (id: string, progressGuard: Record<string, unknown>) =>
+  W({ AND: [whereOrderAccepts("shipped_status", id), { shippedAt: null }, {}, progressGuard] } as Record<string, unknown>)
 
 type Scenario = {
   id: string
@@ -102,6 +115,8 @@ type Scenario = {
   race: string | null
   current: (id: string) => string
   guarded: (id: string) => string
+  /** POSITIVE CONTROL: on this healthy order the guarded statement MUST write (an always-false clause would pass otherwise). */
+  healthy: Row
   /** true if the CURRENT write leaves the order in a state the machine forbids (the defect to close) */
   defect: (final: string) => boolean
 }
@@ -109,75 +124,110 @@ type Scenario = {
 const SCENARIOS: Scenario[] = [
   {
     id: "s1",
+    healthy: { status: "paid", settlement: "PAID" },
     writer: "app/api/supplier/orders/[orderId]/route.ts:168 — supplier 'ship' (read status, validate tracking over the network, then UPDATE)",
     start: { status: "paid", settlement: "PAID" },
     race: `UPDATE ${"{T}"} SET status = 'refunded' WHERE id = '{id}'`,
     current: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${guard("shipped_status", id)} RETURNING 'written'`,
+    // writeOrderShipment as called by the route: progressGuard = { supplierId, status ∈ paid/preparing }
+    guarded: (id) =>
+      `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${firstShipment(id, { supplierId: "sup_1", status: { in: PREPARABLE_STATUS_SPELLINGS } })} RETURNING 'written'`,
     defect: (f) => f.startsWith("shipped/"),
   },
   {
     id: "s2",
+    healthy: { status: "paid", settlement: "PAID" },
     writer: "app/api/supplier/orders/[orderId]/route.ts:99 — supplier 'mark_preparing' (checks status only, never the settlement)",
     start: { status: "paid", settlement: "REFUNDED" },
     race: null,
     current: (id) => `UPDATE ${TABLE} SET status = 'preparing' WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'preparing' WHERE ${guard("preparing_status", id)} RETURNING 'written'`,
+    guarded: (id) =>
+      `UPDATE ${TABLE} SET status = 'preparing' WHERE ${W({ AND: [whereOrderAccepts("preparing_status", id), { supplierId: "sup_1", status: "paid" }] })} RETURNING 'written'`,
     defect: (f) => f.startsWith("preparing/"),
   },
   {
     id: "s3",
+    healthy: { status: "paid", settlement: "PAID" },
     writer: "lib/aliexpress-fulfill-order.ts:99 — replay branch (autoBuyLog.aeOrderId): writes 'fulfilling' with NO money check, before the purchase lock",
     start: { status: "refunded", settlement: "REFUNDED" },
     race: null,
     current: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE ${guard("preparing_status", id)} RETURNING 'written'`,
+    guarded: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE ${W(whereOrderMayRecordSupplierOrder(id))} RETURNING 'written'`,
     defect: (f) => f.startsWith("fulfilling/"),
   },
   {
     id: "s4",
+    healthy: { status: "preparing", settlement: "PAID" },
     writer: "lib/aliexpress-fulfill-order.ts:175 / lib/fulfillment/auto-buy.ts:449 — after the AliExpress call: 'fulfilling' over a cancellation that landed during the call",
     start: { status: "paid", settlement: "PAID" },
     race: `UPDATE ${"{T}"} SET status = 'refunded' WHERE id = '{id}'`,
     current: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE ${guard("preparing_status", id)} RETURNING 'written'`,
+    guarded: (id) => `UPDATE ${TABLE} SET status = 'fulfilling' WHERE ${W(whereOrderMayRecordSupplierOrder(id))} RETURNING 'written'`,
     defect: (f) => f.startsWith("fulfilling/"),
   },
   {
     id: "s5",
+    healthy: { status: "fulfilling", settlement: "PAID" },
     writer: "lib/fulfillment/auto-buy.ts:601 — AliExpress tracking poll: 'shipped' on an order refunded after it was bought",
     start: { status: "refunded", settlement: "REFUND_PENDING_CLAWBACK" },
     race: null,
     current: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${guard("shipped_status", id)} RETURNING 'written'`,
+    guarded: (id) =>
+      `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${firstShipment(id, { fulfillmentStatus: { notIn: ["DELIVERED"] } })} RETURNING 'written'`,
     defect: (f) => f.startsWith("shipped/"),
   },
   {
     id: "s6",
+    healthy: { status: "shipped", settlement: "PAID" },
     writer: "lib/stripe-lightning.ts:272 — payout claim PENDING→PROCESSING after a refund landed (claim has no money condition; Lightning is LOCKED today)",
     start: { status: "shipped", settlement: "PAID" },
     race: `UPDATE ${"{T}"} SET "paymentSettlementStatus" = 'REFUNDED', status = 'refunded' WHERE id = '{id}'`,
     current: (id) => `UPDATE ${TABLE} SET "payoutStatus" = 'PROCESSING' WHERE id = '${id}' AND "payoutStatus" = 'PENDING' RETURNING 'claimed'`,
-    guarded: (id) => `UPDATE ${TABLE} SET "payoutStatus" = 'PROCESSING' WHERE ${notClosed(id)} AND "payoutStatus" = 'PENDING' RETURNING 'claimed'`,
+    guarded: (id) => `UPDATE ${TABLE} SET "payoutStatus" = 'PROCESSING' WHERE ${W({ AND: [whereOrderPayable(id), { payoutStatus: "PENDING" }] })} RETURNING 'claimed'`,
     defect: (f) => f.includes("/PROCESSING/"),
   },
   {
     id: "s7",
+    healthy: { status: "delivered", settlement: "PAID", payoutStatus: "PROCESSING" },
     writer: "lib/stripe-lightning.ts:363 — 'SETTLED' written over a refund settlement (G3) after the Lightning transfer",
     start: { status: "refunded", settlement: "REFUNDED", payoutStatus: "PROCESSING" },
     race: null,
     current: (id) => `UPDATE ${TABLE} SET "payoutStatus" = 'PAID', "paymentSettlementStatus" = 'SETTLED' WHERE id = '${id}' RETURNING 'written'`,
     // step 4: payout facts always recorded (money DID move); the settlement only where the machine allows it
-    guarded: (id) => `UPDATE ${TABLE} SET "paymentSettlementStatus" = 'SETTLED' WHERE ${notClosed(id)} RETURNING 'written'`,
+    guarded: (id) => `UPDATE ${TABLE} SET "paymentSettlementStatus" = 'SETTLED' WHERE ${W({ AND: [{ id }, SETTLEMENT_MAY_SETTLE] })} RETURNING 'written'`,
     defect: (f) => f.includes("/SETTLED/"),
   },
   {
     id: "s8",
+    healthy: { status: "preparing", settlement: "PAID" },
     writer: "app/api/orders/[id]/mark-shipped/route.ts:119 — manual ship after its isOrderClosedForPayout READ (cancellation lands in between)",
     start: { status: "paid", settlement: "PAID" },
     race: `UPDATE ${"{T}"} SET status = 'cancelled', "paymentSettlementStatus" = 'CANCELLED' WHERE id = '{id}'`,
     current: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE id = '${id}' RETURNING 'written'`,
-    guarded: (id) => `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${guard("shipped_status", id)} RETURNING 'written'`,
+    guarded: (id) =>
+      `UPDATE ${TABLE} SET status = 'shipped', "shippedAt" = now() WHERE ${firstShipment(id, { supplierId: "sup_1", status: { in: SHIPPABLE_STATUS_SPELLINGS } })} RETURNING 'written'`,
+    defect: (f) => f.startsWith("shipped/"),
+  },
+  {
+    id: "s9",
+    healthy: { status: "fulfilling", settlement: "PARTIALLY_REFUNDED" },
+    writer: "lib/aliexpress-fulfill-order.ts replay on an order ALREADY SHIPPED — 'fulfilling' moved it backwards",
+    start: { status: "shipped", settlement: "PAID", shippedAt: "2026-11-01", fulfillmentStatus: "SHIPPED" },
+    race: null,
+    current: (id) => `UPDATE ${TABLE} SET status = 'fulfilling', "fulfillmentStatus" = 'ORDERED' WHERE id = '${id}' RETURNING 'written'`,
+    guarded: (id) => `UPDATE ${TABLE} SET status = 'fulfilling', "fulfillmentStatus" = 'ORDERED' WHERE ${W(whereOrderMayRecordSupplierOrder(id))} RETURNING 'written'`,
+    defect: (f) => f.startsWith("fulfilling/"),
+  },
+  {
+    id: "s10",
+    healthy: { status: "shipped", settlement: "PAID", shippedAt: "2026-11-01", fulfillmentStatus: "SHIPPED" },
+    writer: "app/api/orders/[id]/mark-shipped — another writer marks it DELIVERED while the supplier's ship waits (progress guard)",
+    start: { status: "shipped", settlement: "PAID", shippedAt: "2026-11-01", fulfillmentStatus: "SHIPPED" },
+    race: `UPDATE ${"{T}"} SET status = 'delivered', "fulfillmentStatus" = 'DELIVERED' WHERE id = '{id}'`,
+    current: (id) => `UPDATE ${TABLE} SET status = 'shipped', "fulfillmentStatus" = 'SHIPPED' WHERE id = '${id}' RETURNING 'written'`,
+    // a re-ship (tracking correction): writeOrderShipment's second statement, same progress guard
+    guarded: (id) =>
+      `UPDATE ${TABLE} SET status = 'shipped', "fulfillmentStatus" = 'SHIPPED' WHERE ${W({ AND: [whereOrderAccepts("shipped_status", id), {}, {}, { supplierId: "sup_1", status: { in: SHIPPABLE_STATUS_SPELLINGS } }] } as Record<string, unknown>)} RETURNING 'written'`,
     defect: (f) => f.startsWith("shipped/"),
   },
 ]
@@ -214,7 +264,7 @@ async function main() {
   const hasEnum = q(`SELECT count(*) FROM pg_type WHERE typname = 'OrderPaymentSettlementStatus'`) === "1"
   q(`DROP TABLE IF EXISTS ${TABLE}`)
   q(
-    `CREATE TABLE ${TABLE} (id text PRIMARY KEY, status text NOT NULL, "paymentSettlementStatus" ${hasEnum ? `"OrderPaymentSettlementStatus"` : "text"} NOT NULL, "payoutStatus" text NOT NULL, "shippedAt" timestamptz)`,
+    `CREATE TABLE ${TABLE} (id text PRIMARY KEY, status text NOT NULL, "paymentSettlementStatus" ${hasEnum ? `"OrderPaymentSettlementStatus"` : "text"} NOT NULL, "payoutStatus" text NOT NULL, "shippedAt" timestamptz, "supplierId" text NOT NULL DEFAULT 'sup_1', "fulfillmentStatus" text NOT NULL DEFAULT 'UNFULFILLED')`,
   )
   console.log(`scratch table ${TABLE} (settlement: ${hasEnum ? "real enum" : "text"}), isolation ${q("SHOW transaction_isolation")}\n`)
   let failures = 0
@@ -226,17 +276,22 @@ async function main() {
       const curDefect = s.defect(cur.final)
       const grdDefect = s.defect(grd.final)
       // Expected evidence: the CURRENT write shows the defect, the GUARDED one does not.
-      const ok = curDefect && !grdDefect
+      const hid = `${s.id}_healthy`
+      seed(hid, s.healthy)
+      const healthyOut = q(s.guarded(hid))
+      const writesWhenHealthy = /written|claimed/.test(healthyOut)
+      const ok = curDefect && !grdDefect && writesWhenHealthy
       if (!ok) failures++
       console.log(`${ok ? "PASS" : "FAIL"}  ${s.id}  ${s.writer}`)
       console.log(`      start ${s.start.status}/${s.start.settlement}${s.race ? " + concurrent money event" : ""}`)
       console.log(`      CURRENT → ${cur.final}  ${curDefect ? "← DEFECT" : ""}`)
-      console.log(`      GUARDED → ${grd.final}  (${grd.out || "0 rows"})\n`)
+      console.log(`      GUARDED → ${grd.final}  (${grd.out || "0 rows"})`)
+      console.log(`      CONTROL healthy ${s.healthy.status}/${s.healthy.settlement} → guarded ${writesWhenHealthy ? "writes" : "DOES NOT WRITE"} (${row(hid)})\n`)
     }
   } finally {
     q(`DROP TABLE IF EXISTS ${TABLE}`)
   }
-  console.log(`${SCENARIOS.length - failures}/${SCENARIOS.length} scenarios: current write defective AND guarded write safe`)
+  console.log(`${SCENARIOS.length - failures}/${SCENARIOS.length} scenarios: current write defective AND guarded write safe AND guarded write still applies to a healthy order`)
   process.exit(failures === 0 ? 0 : 1)
 }
 

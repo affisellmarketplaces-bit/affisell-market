@@ -5,6 +5,9 @@ import { summarizeAddressForLog, type AffisellShippingAddressInput } from "@/lib
 import { parseShipping } from "@/lib/fulfillment/shipping-address"
 import { resolveSupplierSkuForOrder } from "@/lib/fulfillment/resolve-supplier-sku"
 import { prisma } from "@/lib/prisma"
+import { ordersBlockingSupplierPurchase } from "@/lib/orders/order-write-guard"
+import { recordSupplierOrderPlaced, supplierOrderOnClosedOrderAlert } from "@/lib/orders/supplier-order-record.server"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
 
 export type FulfillAffisellOrderResult =
   | {
@@ -92,23 +95,34 @@ export async function fulfillAffisellOrderWithAliExpress(
   }
 
   if (order.autoBuyLog?.aeOrderId) {
-    await prisma.order.update({
-      where: { id: orderId },
-      data: {
-        supplierOrderId: order.autoBuyLog.aeOrderId,
-        status: "fulfilling",
-        fulfillmentStatus: "ORDERED",
-        supplierPreparingAt: order.supplierPreparingAt ?? new Date(),
-      },
+    // Replay of a purchase made by auto-buy. Step 4: the order moves to "fulfilling" only if it may still be bought and
+    // is not further along — a refunded order is never re-opened, a shipped one never moved back.
+    const aeOrderId = order.autoBuyLog.aeOrderId
+    const outcome = await recordSupplierOrderPlaced(prisma, {
+      orderId,
+      supplierOrderId: aeOrderId,
+      facts: { fulfillmentStatus: "ORDERED", supplierPreparingAt: order.supplierPreparingAt ?? new Date() },
     })
+    if (outcome.kind === "order_closed") {
+      console.warn("[aliexpress-fulfill]", { result: "replay_on_closed_order", orderId, reason: outcome.reason })
+      await opsWebhookAlert(supplierOrderOnClosedOrderAlert("aliexpress-fulfill", orderId, aeOrderId, outcome.reason)).catch(() => {})
+      return { ok: false, error: "order_closed", orderId }
+    }
     return {
       ok: true,
       orderId,
-      aliexpressOrderId: order.autoBuyLog.aeOrderId,
+      aliexpressOrderId: aeOrderId,
       trackingPreview: null,
       status: "fulfilling",
       alreadyFulfilled: true,
     }
+  }
+
+  // Money first (step 4): never even ask AliExpress for an order that is closed / never paid / disputed. The purchase
+  // guard re-checks it under its order fence; this only fails fast and gives callers a precise, non-retryable error.
+  const blocked = ordersBlockingSupplierPurchase([order])[0]
+  if (blocked) {
+    return { ok: false, error: blocked.reason, orderId }
   }
 
   if (order.status !== "paid" && order.status !== "fulfilling" && order.status !== "preparing") {
@@ -156,7 +170,7 @@ export async function fulfillAffisellOrderWithAliExpress(
 
   if (!placed.ok) {
     console.log("[aliexpress-fulfill]", { result: "failed", orderId, error: placed.error })
-    await prisma.order.update({
+    await prisma.order.updateMany({
       where: { id: orderId },
       data: {
         fulfillmentErrors: {
@@ -169,16 +183,14 @@ export async function fulfillAffisellOrderWithAliExpress(
     return { ok: false, error: placed.error, orderId }
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.order.update({
-      where: { id: orderId },
-      data: {
-        supplierOrderId: placed.aliexpressOrderId,
-        status: "fulfilling",
-        fulfillmentStatus: "ORDERED",
-        supplierPreparingAt: new Date(),
-        fulfilledAt: new Date(),
-      },
+  const now = new Date()
+  const outcome = await prisma.$transaction(async (tx) => {
+    // The purchase happened at AliExpress; a refund / cancellation may have landed during the call. Step 4: decided in
+    // the statement — "fulfilling" only while the order may still be bought, otherwise the id is kept as a fact.
+    const recorded = await recordSupplierOrderPlaced(tx, {
+      orderId,
+      supplierOrderId: placed.aliexpressOrderId,
+      facts: { fulfillmentStatus: "ORDERED", supplierPreparingAt: now, fulfilledAt: now },
     })
 
     await tx.fulfillmentLog.upsert({
@@ -198,7 +210,16 @@ export async function fulfillAffisellOrderWithAliExpress(
         errorMsg: null,
       },
     })
+    return recorded
   })
+
+  if (outcome.kind === "order_closed") {
+    console.error("[aliexpress-fulfill]", { result: "bought_for_closed_order", orderId, reason: outcome.reason })
+    await opsWebhookAlert(
+      supplierOrderOnClosedOrderAlert("aliexpress-fulfill", orderId, placed.aliexpressOrderId, outcome.reason),
+    ).catch(() => {})
+    return { ok: false, error: "order_closed", orderId }
+  }
 
   console.log("[aliexpress-fulfill]", {
     result: "ok",
