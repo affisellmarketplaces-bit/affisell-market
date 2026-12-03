@@ -1,5 +1,7 @@
 import { loadEnv, defineConfig } from "@medusajs/framework/utils"
 
+import { medusaStripeModeVerdict } from "./src/lib/stripe-mode-guard"
+
 loadEnv(process.env.NODE_ENV ?? "development", process.cwd())
 
 const stripeApiKey = process.env.STRIPE_API_KEY?.trim()
@@ -11,7 +13,18 @@ const modules: any[] = [
   },
 ]
 
-if (stripeApiKey) {
+// Test / Live barrier (src/lib/stripe-mode-guard.ts): an unreadable key, a live key without
+// AFFISELL_STRIPE_MODE=live, or a key contradicting the declared mode → the payment module is NOT loaded.
+const stripeMode = stripeApiKey ? medusaStripeModeVerdict(stripeApiKey, process.env.AFFISELL_STRIPE_MODE) : null
+if (stripeMode && !stripeMode.ok) {
+  console.error(
+    `[medusa-config] Stripe key refused (${stripeMode.reason}, key mode ${stripeMode.keyMode}) — payment-stripe module NOT loaded`
+  )
+} else if (stripeMode && !stripeMode.declared) {
+  console.warn("[medusa-config] AFFISELL_STRIPE_MODE undeclared — test key tolerated; set it explicitly")
+}
+
+if (stripeApiKey && stripeMode?.ok) {
   modules.push({
     resolve: "@medusajs/medusa/payment",
     options: {
