@@ -18,6 +18,7 @@ import {
 } from "@/lib/payout-reversal-safety"
 import { supersedePendingTransferAttempt } from "@/lib/payout-settlement"
 import { reverseConnectTransfersForRefund } from "@/lib/stripe-transfer-reversal"
+import { adoptUnrecordedTransfersBeforeClose } from "@/lib/transfers/closed-leg.server"
 import { getStripeClient } from "@/lib/stripe"
 import { prisma } from "@/lib/prisma"
 
@@ -183,9 +184,22 @@ export async function handleStripeChargeRefundedWithCommission(
     if (isFullRefund) {
       // Nothing is owed on a fully refunded order: cancel the transfers that have not left yet, now, instead of
       // relying on the release-time check alone (those that already left are clawed back just below).
+      // PROPOSAL for session A (03/12): a leg whose transfer may already have left is asked to Stripe first — adopted
+      // (then reversed + clawed back below) or kept PENDING for a person; only the others are superseded.
+      const { closable, adopted } = await adoptUnrecordedTransfersBeforeClose(order.id, "refund_webhook")
+      if (adopted.length > 0 && lastStripeRefundId) {
+        await reverseConnectTransfersForRefund({
+          orderId: order.id,
+          stripeRefundId: lastStripeRefundId,
+          refundAmountCents: totalCents,
+          orderTotalCents: totalCents,
+          isFullRefund: true,
+          refundKey: `${lastStripeRefundId}:adopted`,
+        })
+      }
       await prisma.$transaction(async (tx) => {
-        await supersedePendingTransferAttempt(tx, order.id, "SUPPLIER", "ORDER_REFUNDED")
-        await supersedePendingTransferAttempt(tx, order.id, "AFFILIATE", "ORDER_REFUNDED")
+        if (closable.has("SUPPLIER")) await supersedePendingTransferAttempt(tx, order.id, "SUPPLIER", "ORDER_REFUNDED")
+        if (closable.has("AFFILIATE")) await supersedePendingTransferAttempt(tx, order.id, "AFFILIATE", "ORDER_REFUNDED")
       })
       const safety = lastStripeRefundId
         ? await evaluateClawbackSafety(order.id, {
