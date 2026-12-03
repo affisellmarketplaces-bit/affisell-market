@@ -1,0 +1,160 @@
+/**
+ * Resilience oracle — payouts with the PRODUCTION release rules (evaluateTransferReleaseForRole is NOT mocked here),
+ * two concurrent schedulers, Stripe faults, a refund landing between runs, and a transfer that already exists at
+ * Stripe without a ledger row. Judged by lib/testing/resilience-oracle/invariants.ts; eligibility is asked to the
+ * production function at the end (the oracle encodes no rule of its own).
+ * Opt-in like process-transfers-two-schedulers-db.test.ts (CI real engine, or REAL_JOB_* sandbox variables).
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+
+import { dbTestsRequested, pointAtTestDatabase } from "@/lib/testing/db-test-guard"
+import { payoutInvariants, type LegView } from "@/lib/testing/resilience-oracle/invariants"
+import { oracleReport } from "@/lib/testing/resilience-oracle/report"
+
+const ADAPTER_MODE = Boolean(process.env.REAL_JOB_PRISMA_CLIENT)
+const RUN = ADAPTER_MODE || dbTestsRequested()
+if (RUN && !ADAPTER_MODE) pointAtTestDatabase()
+
+vi.mock("server-only", () => ({}))
+vi.mock("@sentry/nextjs", () => ({ captureMessage: vi.fn(), captureException: vi.fn() }))
+vi.mock("@/lib/ops-webhook", () => ({ opsWebhookAlert: vi.fn(async () => {}) }))
+vi.mock("@/lib/transfers/split-slack-alert", () => ({ alertSplitTransferFailed: vi.fn(async () => {}) }))
+vi.mock("@/lib/legion/pay-referral-override", () => ({ payLegionOverrideForOrder: async () => ({ paid: false }) }))
+vi.mock("@/lib/stripe-marketplace-commission-split", () => ({ assertTransfersActive: async () => {} }))
+vi.mock("@/lib/prisma", async (importOriginal) => {
+  const { adapterPrismaFromEnv } = await import("@/lib/testing/resilience-oracle/prisma-adapter")
+  const p = adapterPrismaFromEnv()
+  return p ? { prisma: p, default: p, fulfillmentPrisma: p } : importOriginal()
+})
+const S = vi.hoisted(() => ({ state: null as unknown }))
+vi.mock("@/lib/stripe", async () => {
+  const { fakeStripeClient, newFakeStripeState } = await import("@/lib/testing/resilience-oracle/fake-stripe")
+  S.state = newFakeStripeState(11, 0.45)
+  return { getStripeClient: () => fakeStripeClient(S.state as never) }
+})
+
+const stamp = `rr${Date.now().toString(36)}`
+const DAY = 86_400_000
+
+describe.skipIf(!RUN)("resilience oracle — payouts under the production release rules", { timeout: 300_000 }, () => {
+  let prisma: (typeof import("@/lib/prisma"))["prisma"]
+  let job: (typeof import("@/lib/transfers/process-transfers"))["runProcessTransfersJob"]
+  let rule: (typeof import("@/lib/order-transfer-gating"))["evaluateTransferReleaseForRole"]
+  let fake: import("@/lib/testing/resilience-oracle/fake-stripe").FakeStripeState
+  const ids = { supplier: "", affiliate: "", product: "", listing: "" }
+
+  beforeAll(async () => {
+    ;({ prisma } = await import("@/lib/prisma"))
+    ;({ runProcessTransfersJob: job } = await import("@/lib/transfers/process-transfers"))
+    ;({ evaluateTransferReleaseForRole: rule } = await import("@/lib/order-transfer-gating"))
+    await import("@/lib/stripe")
+    fake = S.state as typeof fake
+    const sup = await prisma.user.create({ data: { email: `${stamp}-s@affisell.test`, role: "SUPPLIER", name: "s", stripeAccountId: "acct_rr_s", referralCode: `${stamp}s` } as never })
+    const aff = await prisma.user.create({ data: { email: `${stamp}-a@affisell.test`, role: "AFFILIATE", name: "a", stripeAccountId: "acct_rr_a", referralCode: `${stamp}a` } as never })
+    const product = await prisma.product.create({ data: { supplierId: sup.id, name: "p", description: "d", basePriceCents: 10_000, commissionRate: 10 } })
+    const listing = await prisma.affiliateProduct.create({ data: { affiliateId: aff.id, productId: product.id, sellingPriceCents: 13_000 } as never })
+    Object.assign(ids, { supplier: sup.id, affiliate: aff.id, product: product.id, listing: listing.id })
+  }, 120_000)
+  afterAll(async () => {
+    vi.useRealTimers()
+    if (prisma) await prisma.$disconnect()
+  })
+
+  type Kind = "unshipped" | "shipped" | "delivered_eligible" | "delivered_not_yet" | "refunded_mid" | "preexisting_transfer"
+  async function seed(kind: Kind, i: number, now: number) {
+    const shipped = kind !== "unshipped"
+    const delivered = kind === "delivered_eligible" || kind === "delivered_not_yet" || kind === "refunded_mid" || kind === "preexisting_transfer"
+    const o = await prisma.order.create({
+      data: {
+        productId: ids.product, affiliateProductId: ids.listing, supplierId: ids.supplier, affiliateId: ids.affiliate,
+        customerEmail: `b-${stamp}-${kind}-${i}@affisell.test`, shippingAddress: { country: "FR" },
+        stripeSessionId: `cs_${stamp}_${kind}_${i}`, stripePaymentIntentId: `pi_${stamp}_${kind}_${i}`, stripeChargeId: `ch_${stamp}_${kind}_${i}`,
+        status: delivered ? "delivered" : shipped ? "shipped" : "paid",
+        shippedAt: shipped ? new Date(now - 20 * DAY) : null,
+        trackingNumber: shipped ? `TRK${i}${kind.length}` : null,
+        deliveredAt: delivered ? new Date(now - (kind === "delivered_not_yet" ? 0 : 15 * DAY)) : null,
+        deliveryConfirmedAt: delivered && kind !== "delivered_not_yet" ? new Date(now - 14 * DAY) : null,
+        payoutEligibleAt: delivered ? new Date(kind === "delivered_not_yet" ? now + 30 * DAY : now - 7 * DAY) : null,
+        payoutStatus: "PENDING", basePriceCents: 10_000, supplierPriceCents: 10_000, sellingPriceCents: 13_000,
+        subtotalCents: 13_000, totalCents: 13_000, taxCents: 0, commissionCents: 1000, marginCents: 3000,
+        affiliateMarginCents: 3000, affiliatePayoutCents: 1000, supplierPayoutCents: 7500,
+      } as never,
+    })
+    await prisma.transferAttempt.createMany({
+      data: [
+        { orderId: o.id, role: "SUPPLIER", destination: "acct_rr_s", amountCents: 7500, status: "PENDING" },
+        { orderId: o.id, role: "AFFILIATE", destination: "acct_rr_a", amountCents: 1000, status: "PENDING" },
+      ] as never,
+    })
+    if (kind === "preexisting_transfer") {
+      // money already left in an earlier run that crashed before recording it, more than 24 h ago
+      fake.transfers.push({ id: `tr_pre_${i}`, orderId: o.id, role: "SUPPLIER", amount: 7500, destination: "acct_rr_s", transferGroup: o.id, createdAt: now - 3 * DAY })
+    }
+    return { id: o.id, kind, charge: `ch_${stamp}_${kind}_${i}` }
+  }
+
+  it("each leg is paid iff the production rule allows it, once, to the right account, never after a refund", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const t0 = Date.now()
+    const kinds: Kind[] = ["unshipped", "shipped", "delivered_eligible", "delivered_not_yet", "refunded_mid", "preexisting_transfer"]
+    const orders: Array<{ id: string; kind: Kind; charge: string }> = []
+    for (const k of kinds) for (let i = 0; i < 6; i++) orders.push(await seed(k, i, t0))
+    const closedAt = new Map<string, number>()
+    for (let r = 0; r < 8; r++) {
+      vi.setSystemTime(t0 + r * 6 * 60_000 + (r >= 4 ? 25 * 3600_000 : 0))
+      if (r === 1) {
+        // the buyer is refunded in full between two runs (webhook + Stripe agree)
+        for (const o of orders.filter((x) => x.kind === "refunded_mid")) {
+          await prisma.order.update({ where: { id: o.id }, data: { status: "refunded", paymentSettlementStatus: "REFUNDED" } as never })
+          fake.refundsByCharge.set(o.charge, [{ id: `re_${o.id}`, amount: 13_000, status: "succeeded", orderId: o.id }])
+          closedAt.set(o.id, Date.now())
+        }
+      }
+      await Promise.all([job({ metric: "github" } as never), job({ metric: "vercel" } as never)])
+    }
+    const rows = await prisma.order.findMany({
+      where: { id: { in: orders.map((o) => o.id) } },
+      include: { transferAttempts: true },
+    } as never) as unknown as Array<Record<string, unknown> & { id: string; transferAttempts: Array<Record<string, unknown>> }>
+    const legs: LegView[] = rows.flatMap((o) =>
+      o.transferAttempts.map((a) => ({
+        orderId: o.id,
+        role: String(a.role),
+        status: String(a.status),
+        amountCents: Number(a.amountCents),
+        destination: String(a.destination),
+        stripeTransferId: (a.stripeTransferId as string | null) ?? null,
+        closedAt: closedAt.get(o.id) ?? null,
+        eligible: closedAt.has(o.id)
+          ? undefined
+          : rule(a.role as "SUPPLIER" | "AFFILIATE", {
+              status: String(o.status), usesAffisellAutoBuy: Boolean(o.usesAffisellAutoBuy), shippedAt: o.shippedAt as Date | null,
+              trackingNumber: o.trackingNumber as string | null, deliveredAt: o.deliveredAt as Date | null,
+              deliveryConfirmedAt: o.deliveryConfirmedAt as Date | null, deliveryConfirmedBy: o.deliveryConfirmedBy as string | null,
+              payoutEligibleAt: o.payoutEligibleAt as Date | null, fulfillmentStatus: o.fulfillmentStatus as never,
+            }).eligible,
+      })),
+    )
+    const inv = payoutInvariants(legs, fake.transfers)
+    const report = oracleReport("payouts-real-rules-two-schedulers", 11, inv, { ...fake.counters, legs: legs.length })
+    const byKind = Object.fromEntries(
+      kinds.map((k) => {
+        const ids = new Set(orders.filter((o) => o.kind === k).map((o) => o.id))
+        const ls = legs.filter((l) => ids.has(l.orderId))
+        return [k, { paid: ls.filter((l) => fake.transfers.some((t) => t.orderId === l.orderId && t.role === l.role)).length, eligible: ls.filter((l) => l.eligible).length, legs: ls.length }]
+      }),
+    )
+    console.log("[oracle real rules]", JSON.stringify({ verdict: report.verdict, invariants: inv.map((i) => `${i.id}=${i.count}`), byKind, counters: fake.counters }))
+    for (const i of inv) expect(i, i.examples.join("; ")).toMatchObject({ count: 0 })
+    // the pre-existing (unrecorded) supplier transfers were ADOPTED, not created again
+    const pre = orders.filter((o) => o.kind === "preexisting_transfer")
+    for (const o of pre) {
+      const sup = legs.find((l) => l.orderId === o.id && l.role === "SUPPLIER")!
+      expect(sup.stripeTransferId).toMatch(/^tr_pre_/)
+    }
+    // the scenario really exercised both sides of the rule
+    expect(byKind.unshipped.paid).toBe(0)
+    expect(byKind.delivered_eligible.paid).toBeGreaterThan(0)
+    vi.useRealTimers()
+  })
+})
