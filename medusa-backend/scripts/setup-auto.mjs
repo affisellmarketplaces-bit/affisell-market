@@ -15,8 +15,13 @@ const envPath = resolve(root, ".env")
 const envGeneratedPath = resolve(root, ".env.generated")
 const logPath = resolve(root, ".setup-auto.log")
 
-const ADMIN_EMAIL = "admin@affisell.com"
-const ADMIN_PASSWORD = "Affisell2026!"
+// The admin password is never written in the repository: pass MEDUSA_ADMIN_PASSWORD (SEC-03, 03/12/2026).
+const ADMIN_EMAIL = process.env.MEDUSA_ADMIN_EMAIL?.trim() || "admin@affisell.com"
+const ADMIN_PASSWORD = process.env.MEDUSA_ADMIN_PASSWORD ?? ""
+if (ADMIN_PASSWORD.length < 12) {
+  console.error("MEDUSA_ADMIN_PASSWORD is required (12+ characters); it is never stored in the repository.")
+  process.exit(2)
+}
 const API_KEY_TITLE = "affisell-storefront"
 const PRODUCT_HANDLE = "leggings-demo"
 const DEFAULT_GARMENT_URL =
