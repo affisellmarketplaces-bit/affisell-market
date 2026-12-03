@@ -88,3 +88,6 @@ medusa-backend/.medusa-dev.lock
 
 # Mobile-audit sign-in sessions (equivalent to a logged-in browser) — never commit
 .audit-sessions/
+
+# W5 (session B): Medusa dependencies are installed by `npm ci` (package-lock.json); never tracked.
+medusa-backend/node_modules/
