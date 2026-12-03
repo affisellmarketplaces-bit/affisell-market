@@ -81,6 +81,9 @@ export async function POST(req: Request, ctx: RouteCtx) {
       result.error === "order_not_found"
         ? 404
         : result.error === "not_paid" ||
+            result.error === "order_closed" ||
+            result.error === "order_unpaid" ||
+            result.error === "dispute_open" ||
             result.error === "no_supplier_link" ||
             result.error === "fulfillment_in_progress"
           ? 409

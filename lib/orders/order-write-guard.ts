@@ -27,6 +27,10 @@ export const COMPLETED_STATUS_SPELLINGS = spellings("completed")
 /** Statuses that, with a PENDING settlement, mean "never paid" (same set as `isUnpaid`, plus the empty status). */
 export const UNPAID_STATUS_SPELLINGS = ["", ...spellings("pending", "pending_payment", "awaiting_payment", "payment_failed")]
 export const PREPARABLE_STATUS_SPELLINGS = spellings("paid", "preparing")
+/** Statuses on which "the supplier order is placed" may write status "fulfilling" (never backwards from shipped…). */
+export const SUPPLIER_ORDERABLE_STATUS_SPELLINGS = spellings("paid", "preparing", "fulfilling")
+/** Statuses a supplier may (re-)declare a shipment on by hand: awaiting shipment, or shipped (tracking correction). */
+export const SHIPPABLE_STATUS_SPELLINGS = spellings("paid", "preparing", "shipped")
 
 /** The machine's `isClosed`, as a condition that must hold at write time. */
 function notClosed(): Prisma.OrderWhereInput {
@@ -96,4 +100,33 @@ export function ordersBlockingSupplierPurchase(
  */
 export function whereOrderPurchasable(): Prisma.OrderWhereInput {
   return { AND: [notClosed(), notUnpaid(), { status: { notIn: DISPUTED_STATUS_SPELLINGS } }] }
+}
+
+/**
+ * DATABASE form of "may money still leave Affisell for this order?" (step 4: Lightning claim). Same rule as the
+ * payout readers (`isOrderClosedForPayout` + never-paid + dispute status): refused on a closed order (refunded /
+ * cancelled, by status OR settlement), on a never-paid order and on a disputed one. The dispute HOLD in the ledger is
+ * checked separately by the payout paths (it is not an `Order` column). Put in the CLAIM statement, so a refund that
+ * lands between the payout's read and its claim wins — no transfer is even attempted.
+ */
+export function whereOrderPayable(orderId: string): Prisma.OrderWhereInput {
+  return { id: orderId, AND: [notClosed(), notUnpaid(), { status: { notIn: DISPUTED_STATUS_SPELLINGS } }] }
+}
+
+/**
+ * The settlement may become SETTLED after transfers succeed only if it is not a refund / cancellation state — the
+ * statement form of `settlementAfterTransfersSucceeded` (G3: the settlement never goes back from a refund). Evaluated
+ * at write time, so a refund recorded while the transfers ran is never overwritten.
+ */
+export const SETTLEMENT_MAY_SETTLE: Prisma.OrderWhereInput = {
+  paymentSettlementStatus: { notIn: [...CLOSED_SETTLEMENTS, "PARTIALLY_REFUNDED"] },
+}
+
+/**
+ * Step 4: "the supplier order is placed" may move the order to "fulfilling" only while it may still be bought
+ * (`whereOrderPurchasable`: not closed, not never-paid, not disputed) AND it is not already further along (paid /
+ * preparing / fulfilling only — a late replay must never move a shipped order back to "fulfilling").
+ */
+export function whereOrderMayRecordSupplierOrder(orderId: string): Prisma.OrderWhereInput {
+  return { AND: [{ id: orderId }, whereOrderPurchasable(), { status: { in: SUPPLIER_ORDERABLE_STATUS_SPELLINGS } }] }
 }

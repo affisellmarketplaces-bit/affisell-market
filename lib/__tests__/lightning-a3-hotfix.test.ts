@@ -1,3 +1,4 @@
+import { matchesWhere } from "@/lib/orders/where-eval"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
@@ -18,6 +19,9 @@ const stripeCalls = vi.hoisted(() => ({
   /** What Stripe holds for the order's group: transfers this fake really created, plus any seeded legacy ones. */
   listed: [] as Array<Record<string, unknown>>,
   listError: null as Error | null,
+  /** Step 4: runs inside the fake Stripe calls, to land a refund at a precise point of the payout. */
+  onList: null as null | (() => void),
+  onCreate: null as null | ((n: number) => void),
 }))
 const alerts = vi.hoisted(() => ({ list: [] as string[] }))
 
@@ -37,6 +41,7 @@ vi.mock("@/lib/stripe", () => ({
     transfers: {
       create: async (params: Record<string, unknown>, opts: { idempotencyKey: string }) => {
         stripeCalls.create.push({ params, key: opts.idempotencyKey })
+        stripeCalls.onCreate?.(stripeCalls.create.length)
         const next = stripeCalls.plan.shift() ?? "ok"
         if (next instanceof Error) throw next
         const id = `tr_${stripeCalls.create.length}`
@@ -44,6 +49,7 @@ vi.mock("@/lib/stripe", () => ({
         return { id }
       },
       list: async () => {
+        stripeCalls.onList?.()
         if (stripeCalls.listError) throw stripeCalls.listError
         return { data: stripeCalls.listed, has_more: false }
       },
@@ -54,8 +60,9 @@ vi.mock("@/lib/prisma", () => {
   const prisma = {
     order: {
       findUnique: async () => db.order,
-      updateMany: async ({ where, data }: { where: { payoutStatus?: string }; data: Record<string, unknown> }) => {
-        if (!db.order || (where.payoutStatus && db.order.payoutStatus !== where.payoutStatus)) return { count: 0 }
+      // The REAL where clause is evaluated (step 4: the claim also carries the money condition).
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        if (!db.order || !matchesWhere(db.order, where)) return { count: 0 }
         Object.assign(db.order, data)
         return { count: 1 }
       },
@@ -93,6 +100,7 @@ beforeEach(() => {
   process.env.LIGHTNING_PAYOUTS_MODE = "enabled"
   db.order = {
     id: "o1", supplierId: "sup", affiliateId: "aff", productId: "p", payoutStatus: "PENDING",
+    status: "shipped", paymentSettlementStatus: "PAID",
     supplierPayoutCents: 1500, affiliatePayoutCents: 200, stripePaymentIntentId: "pi_1", stripeChargeId: "ch_1",
     currency: "EUR", stripeTransferId: null, payoutTransferIds: null, product: { name: "x" },
   }
@@ -106,6 +114,8 @@ beforeEach(() => {
   stripeCalls.plan = []
   stripeCalls.listed = []
   stripeCalls.listError = null
+  stripeCalls.onList = null
+  stripeCalls.onCreate = null
   alerts.list = []
 })
 
@@ -154,6 +164,43 @@ describe("Lightning A3 hotfix", () => {
     db.order!.payoutStatus = "PENDING"
     await triggerLightningPayout("o1")
     expect(stripeCalls.create).toHaveLength(2)
+  })
+
+  it("step 4: normal path writes SETTLED (the conditional settlement statement still applies)", async () => {
+    expect(await triggerLightningPayout("o1")).toEqual({ success: true })
+    expect(db.order!.paymentSettlementStatus).toBe("SETTLED")
+  })
+
+  it("step 4: a refund recorded between the checks and the claim wins — no transfer is attempted", async () => {
+    // The OLD claim (`payoutStatus: PENDING` only) took the order and paid both legs out of a refunded charge.
+    stripeCalls.onList = () => {
+      db.order!.status = "refunded"
+      db.order!.paymentSettlementStatus = "REFUNDED"
+    }
+    const r = await triggerLightningPayout("o1")
+    expect(r).toEqual({ success: false, reason: "order_not_payable" })
+    expect(stripeCalls.create).toHaveLength(0)
+    expect(db.order!.payoutStatus).toBe("PENDING")
+  })
+
+  it.each([
+    ["cancelled status", { status: "cancelled" }],
+    ["clawback pending", { paymentSettlementStatus: "REFUND_PENDING_CLAWBACK" }],
+    ["dispute opened", { status: "disputed" }],
+  ])("step 4: %s landing before the claim → nothing paid", async (_l, patch) => {
+    stripeCalls.onList = () => Object.assign(db.order!, patch)
+    expect(await triggerLightningPayout("o1")).toMatchObject({ success: false, reason: "order_not_payable" })
+    expect(stripeCalls.create).toHaveLength(0)
+  })
+
+  it("step 4: a refund recorded WHILE the transfers ran → payout recorded, settlement NOT overwritten with SETTLED, ops alerted", async () => {
+    stripeCalls.onCreate = (n) => {
+      if (n === 1) db.order!.paymentSettlementStatus = "REFUNDED"
+    }
+    expect(await triggerLightningPayout("o1")).toEqual({ success: true })
+    expect(db.order!.payoutStatus).toBe("PAID") // the money DID move: the fact is recorded
+    expect(db.order!.paymentSettlementStatus).toBe("REFUNDED") // G3: never back from a refund
+    expect(alerts.list.some((a) => a.includes("refund was recorded meanwhile"))).toBe(true)
   })
 
   it("supplier paid, reseller REFUSED by Stripe → supplier recorded at once, order handed back, never re-paid", async () => {

@@ -5,6 +5,9 @@ import { auth } from "@/auth"
 import { isOrderClosedForPayout } from "@/lib/orders/payment-state"
 import { appClaimStore } from "@/lib/supplier-purchase/guard.server"
 import { gateHumanFulfilment, humanGateRefusal } from "@/lib/supplier-purchase/human-purchase-gate"
+import { writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
+import { SHIPPABLE_STATUS_SPELLINGS } from "@/lib/orders/order-write-guard"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { prisma } from "@/lib/prisma"
 import { triggerLightningPayout } from "@/lib/stripe-lightning"
 import {
@@ -12,6 +15,7 @@ import {
   isTrustedCarrierLabelForCountry,
 } from "@/lib/trusted-carriers-shared"
 import { validateShipTrackingForShip } from "@/lib/ship-tracking-validate"
+import { registerAfterShipTracking } from "@/lib/aftership-tracking"
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import {
   assertSupplierMayRegisterTracking,
@@ -67,6 +71,7 @@ export async function POST(req: Request, { params }: RouteParams) {
       shippingAddress: true,
       trackingNumber: true,
       trackingLockedAt: true,
+      shippedAt: true,
       supplier: { select: { id: true } },
     },
   })
@@ -118,23 +123,55 @@ export async function POST(req: Request, { params }: RouteParams) {
     trackingCarrier,
     trackingNumber,
     orderId,
-    register: true,
+    // Step 4: registration with the carrier happens only AFTER the guarded write shipped the order (below) — never
+    // for an order refunded / cancelled while the supplier was validating.
+    register: false,
   })
   if (!trackingCheck.ok) {
     return NextResponse.json({ error: trackingCheck.message, code: trackingCheck.code, params: trackingCheck.params }, { status: 400 })
   }
 
-  await prisma.order.update({
-    where: { id: orderId },
-    data: {
-      status: "shipped",
-      shippedAt: new Date(),
+  // State machine step 4: the status check above ran BEFORE a network call (tracking validation). The write is decided
+  // again in the statement (guarded shipment writer): a refund / cancellation / dispute landing meanwhile wins — the
+  // order is not re-opened, no tracking event, no Lightning payout, ops are alerted (goods may have left).
+  const outcome = await writeOrderShipment(prisma, {
+    orderId,
+    snapshot: {
+      status: order.status,
+      paymentSettlementStatus: order.paymentSettlementStatus,
+      shippedAt: order.shippedAt,
+      trackingNumber: order.trackingNumber,
+    },
+    isShipEvent: true,
+    facts: {
       trackingNumber: trackingCheck.normalized,
       trackingCarrier,
       fulfillmentStatus: "SHIPPED",
       ...trackingLockWriteFields(trackingCheck.verifiedBy),
     },
+    tracking: { trackingNumber: trackingCheck.normalized, trackingCarrier },
+    // Same rule as the read above, now in the statement: still this supplier's order, still awaiting shipment (or
+    // shipped: a tracking correction before the lock). Anything else (delivered, returned…) = stale, nothing written.
+    progressGuard: { supplierId: order.supplierId, status: { in: SHIPPABLE_STATUS_SPELLINGS } },
   })
+
+  if (outcome.kind === "refused" || outcome.kind === "stale") {
+    console.warn("[mark-shipped]", { orderId, result: outcome.kind, ...("reason" in outcome ? { reason: outcome.reason } : {}) })
+    if (outcome.kind === "refused") {
+      void opsWebhookAlert(
+        `[mark-shipped] supplier marked order ${orderId} shipped (${trackingCarrier} ${trackingCheck.normalized}) but it is ${outcome.reason}: goods may have left — recall or recover.`,
+      ).catch(() => {})
+    }
+    return NextResponse.json(
+      { error: "Order is not awaiting shipment", code: "order_not_shippable" },
+      { status: 409 }
+    )
+  }
+
+  if (trackingCheck.verifiedBy === "aftership") {
+    // Registration with the carrier only once the guarded write accepted the shipment (step 4).
+    void registerAfterShipTracking({ trackingNumber: trackingCheck.normalized, carrier: trackingCarrier, orderId })
+  }
 
   await recordOrderTrackingEvent({
     orderId,

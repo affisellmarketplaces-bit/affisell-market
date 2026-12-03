@@ -132,6 +132,8 @@ vi.mock("@/lib/prisma", () => {
         return { ...order, stripeRefunds: refunds }
       },
       update: async () => ({}),
+      // Step 4b: applyOrderSettlement writes with conditional updateMany statements.
+      updateMany: async () => ({ count: 1 }),
       findMany: async () => [],
     },
     // Dispute ledger (ProcessedWebhook rows `dispute:…`): `count` is what `hasOpenDisputeHold` reads.
