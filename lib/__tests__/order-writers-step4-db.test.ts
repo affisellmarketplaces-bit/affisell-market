@@ -263,9 +263,39 @@ describe.skipIf(!RUN_DB)("step 4 writers — real PostgreSQL, two connections", 
   })
 
   it("s10. manual re-ship vs DELIVERED committed while it waits → stale: nothing written, delivered kept", async () => {
-    const id = await newOrder({ status: "shipped", shippedAt: new Date("2026-11-01T00:00:00Z"), fulfillmentStatus: "SHIPPED", trackingNumber: "OLD" })
+    // The supplier re-sends the SAME tracking number: on a shipped order this is the only re-ship the tracking lock
+    // (`assertSupplierMayRegisterTracking`) lets through, so the request really reaches the guarded statement and waits
+    // on the row. With a different number the route answers `tracking_locked` BEFORE any write (s10b): the writer never
+    // waits and the progress guard is never exercised — which is what this scenario used to do by mistake.
+    const shippedAt = new Date("2026-11-01T00:00:00Z")
+    const id = await newOrder({ status: "shipped", shippedAt, fulfillmentStatus: "SHIPPED" })
+    const tracking = `MAN${id.slice(-6)}`
+    await prisma.order.update({ where: { id }, data: { trackingNumber: tracking } })
     const res = await race(id, (tx) => tx.order.update({ where: { id }, data: { status: "delivered", fulfillmentStatus: "DELIVERED" } }), () => manualShipReq(id))
     expect(res.status).toBe(409)
-    expect(await read(id)).toMatchObject({ status: "delivered", fulfillmentStatus: "DELIVERED", trackingNumber: "OLD" })
+    // the 409 must come from the guarded statement (progress guard), not from an earlier gate
+    expect((await res.json()).code).toBe("order_not_shippable")
+    expect(await read(id)).toMatchObject({ status: "delivered", fulfillmentStatus: "DELIVERED", trackingNumber: tracking, shippedAt })
+    expect(fx.payouts).toEqual([])
+    expect(fx.releases).toEqual([])
+    expect(fx.mails).toEqual([])
+    expect(fx.alerts).toEqual([]) // stale, not refused: no "goods may have left" alert
+    // control: the same re-ship on an order that is still shipped goes through the same statement and is written
+    const ok = await newOrder({ status: "shipped", shippedAt, fulfillmentStatus: "SHIPPED" })
+    await prisma.order.update({ where: { id: ok }, data: { trackingNumber: `MAN${ok.slice(-6)}` } })
+    expect((await manualShipReq(ok)).status).toBe(200)
+    expect(await read(ok)).toMatchObject({ status: "shipped", fulfillmentStatus: "SHIPPED", trackingNumber: `MAN${ok.slice(-6)}` })
+  })
+
+  it("s10b. manual re-ship with a DIFFERENT tracking number on a shipped order → tracking_locked, nothing written", async () => {
+    // What the former s10 actually exercised: kept as its own scenario so that protection stays covered.
+    const shippedAt = new Date("2026-11-01T00:00:00Z")
+    const id = await newOrder({ status: "shipped", shippedAt, fulfillmentStatus: "SHIPPED", trackingNumber: "OLD" })
+    const res = await manualShipReq(id)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe("tracking_locked")
+    expect(await read(id)).toMatchObject({ status: "shipped", fulfillmentStatus: "SHIPPED", trackingNumber: "OLD", shippedAt })
+    expect(fx.payouts).toEqual([])
+    expect(fx.releases).toEqual([])
   })
 })
