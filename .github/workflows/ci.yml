@@ -82,7 +82,7 @@ jobs:
       - name: Lightning A3 tests (real database, Stripe faked)
         env:
           RUN_DB_TESTS: "1"
-        run: npx vitest run --no-file-parallelism lib/__tests__/lightning-a3-db.test.ts lib/__tests__/money-e2e-db.test.ts
+        run: npx vitest run --no-file-parallelism lib/__tests__/lightning-a3-db.test.ts lib/__tests__/money-e2e-db.test.ts lib/__tests__/process-transfers-two-schedulers-db.test.ts
 
       # State machine step 3: guarded shipment writes with TWO overlapping connections (refund / dispute / cancel vs
       # shipment, duplicate webhooks through the real route, first-shipment claim, killed session, rollback, replay).
