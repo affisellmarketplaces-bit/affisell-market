@@ -1,6 +1,7 @@
 name: Scheduled crons
 
-# Vercel Hobby crons are once/day — run ops jobs via GitHub Actions.
+# Second scheduler for ops jobs (the money-critical ones are ALSO on Vercel Cron, see vercel.json and
+# lib/__tests__/payout-scheduler-redundancy.test.ts). Responses are printed: the run log is an audit trail.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -59,6 +60,8 @@ jobs:
             "/api/cron/sync-autods" \
             "/api/cron/sync-store-vercel-domains" \
             "/api/cron/retry-pending-clawback" \
+            "/api/cron/reconcile-refunds" \
+            "/api/cron/payout-preflight" \
             "/api/cron/abandoned-cart"
           do
             echo "→ GET ${path}"
