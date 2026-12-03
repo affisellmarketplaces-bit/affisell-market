@@ -36,6 +36,12 @@ vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma),
     transferAttempt: {
+      // PENDING attempts never sent to Stripe (closed-leg check: closable without asking Stripe)
+      findMany: async ({ where }: { where: { orderId: string } }) =>
+        ["SUPPLIER", "AFFILIATE"].map((role) => ({
+          id: `${where.orderId}_${role}`, orderId: where.orderId, role, destination: `acct_${role}`,
+          attempts: 0, lastAttemptAt: null, errorCode: null, stripeTransferId: null,
+        })),
       updateMany: async (args: { where: { orderId: string; role: string; status: string }; data: { errorCode: string } }) => {
         superseded.push({ orderId: args.where.orderId, role: args.where.role, errorCode: args.data.errorCode })
         return { count: 1 }
