@@ -37,7 +37,13 @@ describe("Stripe Test / Live separation — pure rules", () => {
     expect(checkStripeMode("live", "test")).toMatchObject({ ok: false, reason: "key_mode_mismatch" })
     expect(checkStripeMode("unknown", "test")).toMatchObject({ ok: false, reason: "key_mode_unknown" })
     expect(checkStripeMode("test", "test")).toEqual({ ok: true, mode: "test", declared: true })
-    expect(checkStripeMode("live", null)).toEqual({ ok: true, mode: "live", declared: false })
+    expect(checkStripeMode("live", "live")).toEqual({ ok: true, mode: "live", declared: true })
+  })
+
+  it("ambiguity never moves money: an unreadable key is refused even undeclared; LIVE requires an explicit declaration", () => {
+    expect(checkStripeMode("unknown", null)).toMatchObject({ ok: false, reason: "key_mode_unknown" })
+    expect(checkStripeMode("live", null)).toMatchObject({ ok: false, reason: "live_requires_declaration" })
+    expect(checkStripeMode("test", null)).toEqual({ ok: true, mode: "test", declared: false })
   })
 
   it("an event is processed only by a key of the same mode; a missing livemode is refused (fail closed)", () => {
@@ -81,6 +87,13 @@ describe("getStripeClient — the single client of every money path fails closed
   it("refuses a live key in an environment declared test", async () => {
     process.env.STRIPE_SECRET_KEY = "sk_live_abc"
     process.env.AFFISELL_STRIPE_MODE = "test"
+    const { getStripeClient } = await import("@/lib/stripe")
+    expect(() => getStripeClient()).toThrow(StripeModeMismatchError)
+  })
+
+  it("refuses a LIVE key when the environment declared nothing (real money needs AFFISELL_STRIPE_MODE=live)", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_live_abc"
+    delete process.env.AFFISELL_STRIPE_MODE
     const { getStripeClient } = await import("@/lib/stripe")
     expect(() => getStripeClient()).toThrow(StripeModeMismatchError)
   })
@@ -144,7 +157,15 @@ describe("Stripe webhook — mode of each event", () => {
 
   it("a TEST event reaching a LIVE-key environment is refused the same way", async () => {
     process.env.STRIPE_SECRET_KEY = "sk_live_abc"
+    process.env.AFFISELL_STRIPE_MODE = "live"
     proc.livemode = false
+    expect((await call()).status).toBe(503)
+    expect(proc.calls).toBe(0)
+  })
+
+  it("a LIVE key with no declaration: the webhook processes nothing and answers 503 (Stripe retries)", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_live_abc"
+    proc.livemode = true
     expect((await call()).status).toBe(503)
     expect(proc.calls).toBe(0)
   })
@@ -154,5 +175,17 @@ describe("Stripe webhook — mode of each event", () => {
     proc.livemode = false
     expect((await call()).status).toBe(200)
     expect(proc.calls).toBe(1)
+  })
+})
+
+describe("invariant — no money path can bypass the Test / Live barrier", () => {
+  it("only lib/stripe.ts constructs a Stripe client in app/ and lib/ (everything else goes through getStripeClient)", async () => {
+    const { execSync } = await import("node:child_process")
+    const hits = execSync("git grep -lE 'new Stripe\\(' -- 'app/**/*.ts' 'app/**/*.tsx' 'lib/**/*.ts' ':!lib/__tests__/**' || true", {
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter(Boolean)
+    expect(hits).toEqual(["lib/stripe.ts"])
   })
 })

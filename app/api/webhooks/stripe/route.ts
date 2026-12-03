@@ -4,7 +4,7 @@ import type Stripe from "stripe"
 
 import { prisma } from "@/lib/prisma"
 import { processStripeWebhookEvent } from "@/lib/stripe-webhook-processor"
-import { eventModeMatchesKey, stripeKeyModeOf } from "@/lib/stripe-mode"
+import { eventModeMatchesKey, StripeModeMismatchError, stripeKeyModeOf } from "@/lib/stripe-mode"
 import { isDuplicateWebhookRecord } from "@/lib/stripe-webhook-replay"
 import { enqueueProcessTransfersJob } from "@/lib/transfers/enqueue-job"
 import {
@@ -27,7 +27,18 @@ export const revalidate = 0
 
 export async function POST(req: NextRequest) {
   const started = Date.now()
-  const stripe = getStripeClient()
+  let stripe: ReturnType<typeof getStripeClient>
+  try {
+    stripe = getStripeClient()
+  } catch (err) {
+    // Test / Live barrier (lib/stripe-mode.ts): an ambiguous or contradictory configuration processes nothing. 503 so
+    // Stripe keeps the event and retries once the environment is fixed.
+    if (err instanceof StripeModeMismatchError) {
+      console.error("[stripe-webhook]", { result: "stripe_mode_refused", reason: err.message })
+      return NextResponse.json({ error: "Stripe mode configuration refused" }, { status: 503 })
+    }
+    throw err
+  }
   const signature = req.headers.get("stripe-signature")
   if (!signature) {
     return NextResponse.json({ error: "Missing stripe-signature header" }, { status: 400 })

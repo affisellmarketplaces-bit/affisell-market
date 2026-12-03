@@ -8,8 +8,9 @@
  * Stripe client through `getStripeClient()`, which compares the key's own mode with the declaration and FAILS CLOSED
  * on a mismatch. The webhook additionally refuses an event whose `livemode` differs from the key's mode.
  *
- * Rollout: while `AFFISELL_STRIPE_MODE` is unset the comparison only logs (`[stripe-mode] undeclared`) — setting it is
- * a one-line Vercel change, then a mismatch blocks. A key whose mode cannot be read is refused once a mode is declared.
+ * Rules (checkStripeMode): an unreadable key is always refused; a LIVE key requires AFFISELL_STRIPE_MODE=live; a TEST
+ * key without declaration only logs (`[stripe-mode] undeclared`) — the transitional state while production runs on
+ * Stripe Test; any declared mode must match the key.
  */
 
 export type StripeMode = "test" | "live"
@@ -37,13 +38,26 @@ export function declaredStripeMode(raw: string | undefined): StripeMode | null {
 
 export type StripeModeVerdict =
   | { ok: true; mode: StripeMode; declared: boolean }
-  | { ok: false; reason: "key_mode_unknown" | "key_mode_mismatch"; keyMode: StripeMode | "unknown"; declared: StripeMode }
-  | { ok: true; mode: "unknown"; declared: false }
+  | {
+      ok: false
+      reason: "key_mode_unknown" | "key_mode_mismatch" | "live_requires_declaration"
+      keyMode: StripeMode | "unknown"
+      declared: StripeMode | null
+    }
 
-/** Pure decision: may this key be used in an environment that declared `declared` (or nothing)? */
+/**
+ * Pure decision: may this key be used in an environment that declared `declared` (or nothing)?
+ * - a key whose mode cannot be read is ALWAYS refused (ambiguity never moves money);
+ * - a LIVE key is refused unless the environment declared `live` (real money needs an explicit declaration);
+ * - a TEST key without declaration is tolerated (warning) — the transitional state of 03/12/2026, production on Stripe Test;
+ * - a declared mode must match the key.
+ */
 export function checkStripeMode(keyMode: StripeMode | "unknown", declared: StripeMode | null): StripeModeVerdict {
-  if (declared === null) return keyMode === "unknown" ? { ok: true, mode: "unknown", declared: false } : { ok: true, mode: keyMode, declared: false }
   if (keyMode === "unknown") return { ok: false, reason: "key_mode_unknown", keyMode, declared }
+  if (declared === null) {
+    if (keyMode === "live") return { ok: false, reason: "live_requires_declaration", keyMode, declared }
+    return { ok: true, mode: keyMode, declared: false }
+  }
   if (keyMode !== declared) return { ok: false, reason: "key_mode_mismatch", keyMode, declared }
   return { ok: true, mode: keyMode, declared: true }
 }
@@ -56,8 +70,10 @@ export function assertStripeKeyMode(key: string, env: Record<string, string | un
   if (!verdict.ok) {
     throw new StripeModeMismatchError(
       verdict.reason === "key_mode_unknown"
-        ? `Stripe key mode cannot be read but AFFISELL_STRIPE_MODE=${verdict.declared}: refused.`
-        : `Stripe ${verdict.keyMode} key in an environment declared AFFISELL_STRIPE_MODE=${verdict.declared}: refused.`,
+        ? "Stripe key mode cannot be read (not an sk_/rk_ test or live key): refused."
+        : verdict.reason === "live_requires_declaration"
+          ? "Stripe LIVE key without AFFISELL_STRIPE_MODE=live: refused (real money needs an explicit declaration)."
+          : `Stripe ${verdict.keyMode} key in an environment declared AFFISELL_STRIPE_MODE=${verdict.declared}: refused.`,
     )
   }
   if (!verdict.declared && !warnedUndeclared) {
