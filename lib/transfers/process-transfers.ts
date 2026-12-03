@@ -26,6 +26,7 @@ import {
   recordStripePayoutSettlement,
   supersedePendingTransferAttempt,
 } from "@/lib/payout-settlement"
+import { adoptUnrecordedTransfersBeforeClose, mayHaveBeenSent } from "@/lib/transfers/closed-leg.server"
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
 import { alertSplitTransferFailed } from "@/lib/transfers/split-slack-alert"
 import { logStripeWebhookError, logStripeWebhookInfo } from "@/lib/stripe-webhook-observability"
@@ -164,6 +165,38 @@ async function notifyTerminalFailure(args: {
   })
 }
 
+/**
+ * Closed order (refund / cancellation): before superseding, adopt a transfer Stripe already made for this leg (response
+ * lost earlier) so the refund path can take it back; keep in-doubt legs PENDING for a person. PROPOSAL for session A —
+ * lib/transfers/closed-leg.server.ts.
+ */
+async function settleClosedLeg(attempt: {
+  orderId: string
+  role: TransferRole
+  attempts: number
+  lastAttemptAt: Date | null
+  errorCode: string | null
+  stripeTransferId: string | null
+}): Promise<"skipped" | "held"> {
+  const orderId = attempt.orderId
+  const supersede = () =>
+    prisma.$transaction(async (tx) => {
+      await supersedePendingTransferAttempt(tx, orderId, attempt.role, "ORDER_CLOSED")
+    })
+  // Never sent: nothing can have left — closed exactly as before, without asking Stripe.
+  if (!mayHaveBeenSent(attempt)) {
+    await supersede()
+    return "skipped"
+  }
+  const { closable, adopted } = await adoptUnrecordedTransfersBeforeClose(orderId, "transfer_job")
+  if (closable.has(attempt.role)) await supersede()
+  if (adopted.length > 0) {
+    await clawBackRefundsDuringTransfer(orderId, attempt.role, new Set())
+    await applyOrderSettlement(orderId)
+  }
+  return closable.has(attempt.role) || adopted.includes(attempt.role) ? "skipped" : "held"
+}
+
 /** Never throws: a failure here is alerted and left to the reconciliation, the transfer itself already happened. */
 async function clawBackRefundsDuringTransfer(orderId: string, role: string, seenRefundIds: ReadonlySet<string>) {
   try {
@@ -266,10 +299,7 @@ async function processOneAttempt(
       status: attempt.order.status,
       settlementStatus: attempt.order.paymentSettlementStatus,
     })
-    await prisma.$transaction(async (tx) => {
-      await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
-    })
-    return "skipped"
+    return settleClosedLeg(attempt)
   }
 
   // A dispute (chargeback) is open on the charge: the buyer's bank already pulled the money from the platform balance, so
@@ -441,10 +471,7 @@ async function processOneAttempt(
     }
     if (isOrderClosedForPayout(fresh)) {
       console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "order_closed_at_release" })
-      await prisma.$transaction(async (tx) => {
-        await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
-      })
-      return "skipped"
+      return settleClosedLeg(attempt)
     }
     // A dispute opened since the attempt was loaded (D7): held, attempt kept PENDING.
     if (isOrderPayoutHeldForDispute(fresh, await hasOpenDisputeHold(attempt.orderId))) {
