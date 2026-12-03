@@ -14,8 +14,9 @@ import { findExistingTransfers, type ExistingTransfer } from "@/lib/transfers/pa
  *   1. never sent (no attempt, no lease, no error, no transfer id) → closable as before;
  *   2. possibly sent → ask Stripe (read-only list of the order's transfer group; same leg match as the release path:
  *      destination + role, `findExistingTransfers`);
- *   3. exactly one matching, not reversed → ADOPT it: SUCCESS + ledger PAYOUT of what really moved (amount from
- *      Stripe), so the normal refund path reverses and claws it back — never a second transfer;
+ *   3. exactly one matching, not fully reversed, in EUR → ADOPT it: SUCCESS + ledger PAYOUT of what really moved
+ *      (amount from Stripe; an amount already partly reversed is carried into `reversedAmountCents`), so the normal
+ *      refund path reverses the rest and claws it back — never a second transfer; another currency → in doubt;
  *   4. none, list complete → closable as before;
  *   5. several, fully reversed, list incomplete, or the search failed → stays PENDING with a trace (held for a person),
  *      NOT closable.
@@ -24,7 +25,7 @@ import { findExistingTransfers, type ExistingTransfer } from "@/lib/transfers/pa
  */
 export type ClosedLegVerdict =
   | { kind: "close" }
-  | { kind: "adopt"; transfer: ExistingTransfer }
+  | { kind: "adopt"; transfer: ExistingTransfer & { amountReversed: number } }
   | { kind: "in_doubt"; code: string; detail: string }
 
 type AttemptForClose = {
@@ -49,7 +50,15 @@ export async function closedLegVerdict(attempt: AttemptForClose): Promise<Closed
     const found = findExistingTransfers(page.data, { role: attempt.role, destination: attempt.destination })
     if (found.length > 1) return { kind: "in_doubt", code: "CLOSE_TRANSFERS_SEVERAL", detail: found.map((t) => t.id).join(",") }
     if (found.length === 1 && found[0]!.reversed) return { kind: "in_doubt", code: "CLOSE_TRANSFER_REVERSED", detail: found[0]!.id }
-    if (found.length === 1) return { kind: "adopt", transfer: found[0]! }
+    if (found.length === 1) {
+      // Technical safety checks (not money rules): payouts are created in EUR only; a transfer in another currency is
+      // not one of ours to adopt silently. What was already reversed is carried over, so recovery reverses the rest only.
+      const raw = page.data.find((t) => t.id === found[0]!.id) as { currency?: string; amount_reversed?: number } | undefined
+      if ((raw?.currency ?? "eur").toLowerCase() !== "eur") {
+        return { kind: "in_doubt", code: "CLOSE_TRANSFER_CURRENCY_MISMATCH", detail: `${found[0]!.id} ${raw?.currency}` }
+      }
+      return { kind: "adopt", transfer: { ...found[0]!, amountReversed: Math.max(0, Math.min(raw?.amount_reversed ?? 0, found[0]!.amount)) } }
+    }
     if ((page as { has_more?: boolean }).has_more) return { kind: "in_doubt", code: "CLOSE_TRANSFERS_UNLISTED", detail: "more than 100 transfers in the group" }
     return { kind: "close" }
   } catch (err) {
@@ -96,7 +105,14 @@ export async function adoptUnrecordedTransfersBeforeClose(
       const done = await prisma.$transaction(async (tx) => {
         const r = await tx.transferAttempt.updateMany({
           where: { id: a.id, status: "PENDING" },
-          data: { status: "SUCCESS", stripeTransferId: v.transfer.id, errorCode: "CLOSE_TRANSFER_ADOPTED", errorMessage: null, lastAttemptAt: paidAt },
+          data: {
+            status: "SUCCESS",
+            stripeTransferId: v.transfer.id,
+            reversedAmountCents: v.transfer.amountReversed,
+            errorCode: "CLOSE_TRANSFER_ADOPTED",
+            errorMessage: null,
+            lastAttemptAt: paidAt,
+          },
         })
         if (r.count !== 1) return false
         await recordStripePayoutSettlement(tx, {
