@@ -181,7 +181,7 @@ describe("Stripe webhook — mode of each event", () => {
 describe("invariant — no money path can bypass the Test / Live barrier", () => {
   it("only lib/stripe.ts constructs a Stripe client in app/ and lib/ (everything else goes through getStripeClient)", async () => {
     const { execSync } = await import("node:child_process")
-    const hits = execSync("git grep -lE 'new Stripe\\(' -- 'app/**/*.ts' 'app/**/*.tsx' 'lib/**/*.ts' ':!lib/__tests__/**' || true", {
+    const hits = execSync("git grep -lE 'new Stripe\\(' -- app lib ':!lib/__tests__' || true", {
       encoding: "utf8",
     })
       .split("\n")
