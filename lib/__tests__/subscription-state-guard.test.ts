@@ -222,7 +222,10 @@ describe("per-subscription serialisation", () => {
     const { readFileSync } = await import("node:fs")
     const src = readFileSync("lib/stripe-webhook-processor.ts", "utf8")
     const at = src.indexOf('case "customer.subscription.deleted": {')
-    const block = src.slice(at, at + 900)
+    // The whole case block, up to the next case label (a fixed length broke on an added comment).
+    const end = src.indexOf("    case ", at + 40)
+    const block = src.slice(at, end > at ? end : at + 2000)
+    expect(at).toBeGreaterThan(0)
     expect(block.indexOf("await lockSubscription(tx,")).toBeGreaterThan(0)
     expect(block.indexOf("await lockSubscription(tx,")).toBeLessThan(block.indexOf("await applySubscriptionEventFromCurrentState("))
   })
