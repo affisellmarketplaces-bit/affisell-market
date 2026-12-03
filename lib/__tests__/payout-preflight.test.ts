@@ -25,6 +25,7 @@ const clean = (): PreflightInput => ({
   disputes: { seen: 0, decisions: [] },
   freshness: { latestChargeAt: "2026-11-27T10:00:00.000Z", latestWebhookAt: "2026-11-27T10:00:05.000Z" },
   heldTransfers: [],
+  payoutQueue: { eligibleWaiting: 0, centsWaiting: 0, oldestEligibleSince: null },
 })
 const statusOf = (r: ReturnType<typeof evaluatePayoutPreflight>, id: string) =>
   r.checks.find((c) => c.id === id)?.status
@@ -47,6 +48,7 @@ describe("evaluatePayoutPreflight — verdicts", () => {
       "disputes",
       "freshness",
       "heldTransfers",
+      "payoutQueue",
     ] as const) {
       const r = evaluatePayoutPreflight({ ...clean(), [k]: null, errors: { [k]: "boom" } })
       expect(r.verdict, k).toBe("BLOCKED")
@@ -524,5 +526,56 @@ describe("the future gate (not wired)", () => {
     const partial = pass.checks.filter((c) => c.id !== "stripe_refunds_recorded")
     expect(finalizePreflight(partial, now).verdict).toBe("BLOCKED")
     expect(finalizePreflight([...pass.checks, pass.checks[0]!], now).verdict).toBe("BLOCKED")
+  })
+})
+
+describe("payout_freshness — eligible payouts that do not leave (2026-12-02 incident)", () => {
+  const now = new Date("2026-12-02T20:00:00.000Z")
+  const q = (eligibleWaiting: number, hoursAgo: number | null) => ({
+    eligibleWaiting,
+    centsWaiting: eligibleWaiting * 1000,
+    oldestEligibleSince: hoursAgo === null ? null : new Date(now.getTime() - hoursAgo * 3_600_000).toISOString(),
+  })
+  const at = (pq: ReturnType<typeof q> | null) =>
+    evaluatePayoutPreflight({ ...clean(), payoutQueue: pq, errors: pq ? undefined : { payoutQueue: "boom" } }, now)
+  const freshness = (pq: ReturnType<typeof q> | null) => at(pq).checks.find((c) => c.id === "payout_freshness")!
+
+  it("nothing waiting, or waiting < 24 h → PASS", () => {
+    expect(freshness(q(0, null)).status).toBe("PASS")
+    expect(freshness(q(3, 23)).status).toBe("PASS")
+  })
+  it("eligible payouts waiting > 24 h → WARNING (never BLOCKED: running payouts is the cure, not the risk)", () => {
+    const c = freshness(q(7, 30))
+    expect(c.status).toBe("WARNING")
+    expect(c.summary).toContain("7 likely-eligible")
+    expect(c.summary).not.toContain("CRITICAL")
+    expect(at(q(7, 30)).verdict).toBe("WARNING")
+  })
+  it("> 72 h is named CRITICAL (beneficiaries unpaid) for the ops alert", () => {
+    expect(freshness(q(2, 100)).summary).toContain("CRITICAL")
+  })
+  it("unknown (query failed / older input) → BLOCKED, never PASS", () => {
+    expect(freshness(null).status).toBe("BLOCKED")
+    const { payoutQueue: _omit, ...legacy } = clean()
+    expect(evaluatePayoutPreflight(legacy as PreflightInput).verdict).toBe("BLOCKED")
+  })
+  it("the gatherer excludes held legs and refunded / cancelled orders", async () => {
+    let sql = ""
+    let codes: string[] = []
+    const db: RawQueryable = {
+      async $queryRawUnsafe<T>(s: string, ...v: unknown[]): Promise<T> {
+        if (s.includes('"since"')) {
+          sql = s
+          codes = v[0] as string[]
+          return [{ n: 4, cents: 12345, since: new Date("2026-11-28T10:00:00Z") }] as T
+        }
+        return fakeDb({ orders: [] }).$queryRawUnsafe<T>(s, ...v)
+      },
+    }
+    const input = await gatherPayoutPreflight({ stripe: null, db, keyMode: "test", sinceDays: 30 })
+    expect(input.payoutQueue).toEqual({ eligibleWaiting: 4, centsWaiting: 12345, oldestEligibleSince: "2026-11-28T10:00:00.000Z" })
+    expect([...codes].sort()).toEqual([...HELD_TRANSFER_CODES].sort())
+    expect(sql).toContain("NOT IN ('REFUNDED', 'REFUND_PENDING_CLAWBACK', 'CANCELLED')")
+    expect(sql).toContain(`"attempts" < 3`)
   })
 })

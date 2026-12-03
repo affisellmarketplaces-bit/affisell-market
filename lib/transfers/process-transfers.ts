@@ -40,6 +40,8 @@ export const TRANSFER_LEASE_MS = 5 * 60 * 1000
 
 export type ProcessTransfersResult = {
   processed: number
+  /** Pending attempts examined this run (held ones included) — `held === scanned` run after run = nothing eligible. */
+  scanned?: number
   success: number
   failed: number
   held: number
@@ -719,35 +721,62 @@ async function processOneAttempt(
   }
 }
 
+/** At most this many attempts that reach Stripe per run (as before: 50). */
+export const TRANSFER_JOB_MAX_ACTED = 50
+/** Rows read per page, and the most rows one run may examine (held ones included). */
+export const TRANSFER_JOB_PAGE = 50
+export const TRANSFER_JOB_SCAN_CAP = 1000
+/** Leaves margin under the route's maxDuration. */
+export const TRANSFER_JOB_TIME_BUDGET_MS = 200_000
+
 export async function runProcessTransfersJob(options?: {
   metric?: string
   orderId?: string
+  /** Tests only: the per-attempt processor (defaults to the real one). */
+  processOne?: (attemptId: string) => Promise<"success" | "failed" | "skipped" | "held">
 }): Promise<ProcessTransfersResult> {
+  const processOne = options?.processOne ?? processOneAttempt
   const started = Date.now()
   const metric = options?.metric ?? "transfer_job_run"
 
-  const pending = await prisma.transferAttempt.findMany({
-    where: {
-      status: "PENDING",
-      attempts: { lt: MAX_ATTEMPTS },
-      ...(options?.orderId ? { orderId: options.orderId } : {}),
-    },
-    orderBy: { createdAt: "asc" },
-    take: 50,
-    select: { id: true },
-  })
-
+  // Head-of-line fix (session B, 02/12): the job used to look at the 50 OLDEST pending attempts only. A held attempt
+  // (not yet eligible: not delivered, return window open, dispute…) stays PENDING without consuming an attempt, so once
+  // 50 old attempts were held, no newer attempt — however eligible — was EVER reached by the cron (production runs
+  // since 28/11: `processed 0, held 50` every time). The job now pages through the queue (stable keyset order) until
+  // it has ACTED on `TRANSFER_JOB_MAX_ACTED` attempts (Stripe calls bounded as before), or scanned
+  // `TRANSFER_JOB_SCAN_CAP` rows, or used its time budget. Order, gates and per-attempt logic are unchanged.
   let success = 0
   let failed = 0
   let held = 0
-
-  for (const row of pending) {
-    const outcome = await processOneAttempt(row.id)
-    if (outcome === "success") success += 1
-    if (outcome === "failed") failed += 1
-    if (outcome === "held") held += 1
+  let scanned = 0
+  let cursor: { createdAt: Date; id: string } | null = null
+  while (success + failed < TRANSFER_JOB_MAX_ACTED && scanned < TRANSFER_JOB_SCAN_CAP && Date.now() - started < TRANSFER_JOB_TIME_BUDGET_MS) {
+    const page: Array<{ id: string; createdAt: Date }> = await prisma.transferAttempt.findMany({
+      where: {
+        status: "PENDING",
+        attempts: { lt: MAX_ATTEMPTS },
+        ...(options?.orderId ? { orderId: options.orderId } : {}),
+        ...(cursor
+          ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { gt: cursor.id } }] }
+          : {}),
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: TRANSFER_JOB_PAGE,
+      select: { id: true, createdAt: true },
+    })
+    if (page.length === 0) break
+    for (const row of page) {
+      scanned += 1
+      const outcome = await processOne(row.id)
+      if (outcome === "success") success += 1
+      if (outcome === "failed") failed += 1
+      if (outcome === "held") held += 1
+      if (success + failed >= TRANSFER_JOB_MAX_ACTED || Date.now() - started >= TRANSFER_JOB_TIME_BUDGET_MS) break
+    }
+    const last = page[page.length - 1]!
+    cursor = { createdAt: last.createdAt, id: last.id }
+    if (page.length < TRANSFER_JOB_PAGE) break
   }
-
   // Catch-up: affiliate already settled (or zero affiliate transfer) but Légion override still reserved.
   try {
     const reserved = await prisma.order.findMany({
@@ -790,6 +819,7 @@ export async function runProcessTransfersJob(options?: {
     success,
     failed,
     held,
+    scanned,
     duration_ms,
     orderId: options?.orderId ?? null,
   })
@@ -801,5 +831,5 @@ export async function runProcessTransfersJob(options?: {
     })
   }
 
-  return { processed, success, failed, held, duration_ms }
+  return { processed, success, failed, held, scanned, duration_ms }
 }
