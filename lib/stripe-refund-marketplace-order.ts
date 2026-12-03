@@ -33,7 +33,10 @@ export type InitiateMarketplaceRefundResult = {
 }
 
 /**
- * Creates a full Stripe refund for a marketplace order line. Webhook records commission split.
+ * Creates a full Stripe refund for a marketplace order line, then RECORDS it at once through the webhook's own
+ * idempotent handler (commission split, reversals, legs ORDER_REFUNDED, order refunded). Before 03/12/2026 the record
+ * waited for `charge.refunded`, which the endpoint never received: 37 of 37 of Affisell's own refunds stayed
+ * unrecorded. The webhook and /api/cron/reconcile-refunds remain the safety nets (a refund recorded here is skipped).
  */
 export async function initiateMarketplaceOrderRefund(
   orderId: string,
@@ -76,16 +79,21 @@ export async function initiateMarketplaceOrderRefund(
       : orderTotalCents
 
   try {
-    const refund = await stripe.refunds.create({
-      charge: chargeId,
-      amount: requestedCents > 0 ? requestedCents : undefined,
-      reason: options?.reason ?? "requested_by_customer",
-      metadata: {
-        orderId,
-        source: options?.metadata?.source ?? "marketplace_refund",
-        ...options?.metadata,
+    const source = options?.metadata?.source ?? "marketplace_refund"
+    const refund = await stripe.refunds.create(
+      {
+        charge: chargeId,
+        amount: requestedCents > 0 ? requestedCents : undefined,
+        reason: options?.reason ?? "requested_by_customer",
+        metadata: {
+          orderId,
+          source,
+          ...options?.metadata,
+        },
       },
-    })
+      // A retry after a lost response (timeout, crash, cron re-run) must not create a second refund.
+      { idempotencyKey: marketplaceRefundIdempotencyKey(orderId, chargeId, requestedCents, source) },
+    )
     console.log("[stripe-refund]", {
       orderId,
       stripeRefundId: refund.id,
@@ -93,10 +101,33 @@ export async function initiateMarketplaceOrderRefund(
       source: options?.metadata?.source ?? "marketplace_refund",
       result: "created",
     })
+    await recordRefundNow(orderId, chargeId)
     return { ok: true, stripeRefundId: refund.id }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     console.log("[stripe-refund]", { orderId, result: "error", reason: msg })
     return { ok: false, error: msg }
+  }
+}
+
+/** Stable per order + charge + amount + source: the same refund request always maps to the same Stripe refund. */
+export function marketplaceRefundIdempotencyKey(orderId: string, chargeId: string, amountCents: number, source: string) {
+  return `mrefund_${orderId}_${chargeId}_${amountCents}_${source}`.slice(0, 255)
+}
+
+/** Never throws: a failure here is caught up by the webhook or the refund reconciler (both idempotent). */
+async function recordRefundNow(orderId: string, chargeId: string) {
+  try {
+    const stripe = getStripeClient()
+    const charge = await stripe.charges.retrieve(chargeId, { expand: ["refunds.data"] })
+    const { handleStripeChargeRefunded } = await import("@/lib/stripe-charge-refunded")
+    await handleStripeChargeRefunded(charge)
+    console.log("[stripe-refund]", { orderId, result: "recorded_now" })
+  } catch (e) {
+    console.error("[stripe-refund]", {
+      orderId,
+      result: "record_deferred",
+      reason: e instanceof Error ? e.name : "error",
+    })
   }
 }
