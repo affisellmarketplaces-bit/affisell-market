@@ -22,6 +22,8 @@
  * States live in the `error` text (prefix `reconcile:`) so no column is needed now; a real column belongs with A's
  * persisted transition journal (step 5).
  */
+import { dbTimestampToDate } from "@/lib/db-timestamp"
+
 export type UncertainClaim = { id: string; channel: string; error: string | null; updatedAt: Date }
 
 export type SupplierLookup =
@@ -181,7 +183,7 @@ export async function reconcileUncertainClaims(args: {
   )
   const report: ReconcileReport = { checked: 0, found: [], firstAbsences: [], confirmedAbsent: [], lostRace: [], waiting: [], opsAlerts: [] }
   for (const r of rows) {
-    const claim: UncertainClaim = { id: r.id, channel: r.channel, error: r.error, updatedAt: new Date(r.updatedAt) }
+    const claim: UncertainClaim = { id: r.id, channel: r.channel, error: r.error, updatedAt: dbTimestampToDate(r.updatedAt) }
     report.checked += 1
     if (needsOpsAlert(claim, now, args.alertAfterMs ?? 2 * 3600_000)) report.opsAlerts.push(claim.id)
     let lookup: SupplierLookup
