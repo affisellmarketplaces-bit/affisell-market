@@ -84,7 +84,7 @@ describe("Affisell's own refunds are recorded at once (incident 03/12: 37/37 wai
   })
 
   it("a refund already made at Stripe for this order (lost response, key expired after 24 h) is recorded, never repeated", async () => {
-    s.existing = [{ id: "re_old", amount: 5000, status: "succeeded", metadata: { orderId: "order_1" } }]
+    s.existing = [{ id: "re_old", amount: 5000, status: "succeeded", metadata: { orderId: "order_1", source: "ship_sla_auto_cancel" } }]
     const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
     const r = await initiateMarketplaceOrderRefund("order_1", { metadata: { source: "ship_sla_auto_cancel" } })
     expect(r).toEqual({ ok: true, stripeRefundId: "re_old", skipped: "already_refunded_at_stripe" })
@@ -109,6 +109,30 @@ describe("Affisell's own refunds are recorded at once (incident 03/12: 37/37 wai
     const r = await initiateMarketplaceOrderRefund("order_1")
     expect(r.ok).toBe(false)
     expect(r.error).toMatch(/^refund_precheck_failed/)
+    expect(s.creates).toHaveLength(0)
+  })
+
+  it("a DIFFERENT partial refund of the same order is not blocked (admin refunds 10 € twice)", async () => {
+    s.existing = [{ id: "re_first", amount: 1000, status: "succeeded", metadata: { orderId: "order_1", source: "admin_refund" } }]
+    const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
+    // same source and amount → the same request: recorded, not repeated
+    expect((await initiateMarketplaceOrderRefund("order_1", { amountCents: 1000, metadata: { source: "admin_refund" } })).skipped).toBe(
+      "already_refunded_at_stripe",
+    )
+    expect(s.creates).toHaveLength(0)
+    // another amount → a new partial refund goes through
+    expect((await initiateMarketplaceOrderRefund("order_1", { amountCents: 1500, metadata: { source: "admin_refund" } })).stripeRefundId).toBe("re_1")
+    expect(s.creates).toHaveLength(1)
+  })
+
+  it("an order already refunded in full at Stripe (any sources) is never refunded again", async () => {
+    s.existing = [
+      { id: "re_a", amount: 3000, status: "succeeded", metadata: { orderId: "order_1", source: "admin_refund" } },
+      { id: "re_b", amount: 2000, status: "pending", metadata: { orderId: "order_1", source: "supplier_mark_refunded" } },
+    ]
+    const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
+    const r = await initiateMarketplaceOrderRefund("order_1", { metadata: { source: "ship_sla_auto_cancel" } })
+    expect(r.skipped).toBe("already_refunded_at_stripe")
     expect(s.creates).toHaveLength(0)
   })
 })

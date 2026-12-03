@@ -82,17 +82,19 @@ export async function initiateMarketplaceOrderRefund(
 
   // Stripe forgets an idempotency key after 24 h: a retry later than that (refund sweep, manual re-run) would create a
   // SECOND refund if the first one's response had been lost. So Stripe itself is asked first: a refund already made
-  // for this order on this charge (one charge can carry several order lines → filtered by metadata.orderId) and
-  // covering the requested amount is recorded, never repeated. If Stripe cannot be read, nothing is created.
-  let alreadyRefunded: { id: string; cents: number } | null
+  // for this order on this charge (one charge can carry several order lines → filtered by metadata.orderId) that is
+  // THE SAME request (same source, same amount — what the idempotency key encodes), or an order already refunded in
+  // full, is recorded, never repeated. A different partial refund (admin refunds 10 € twice) still goes through.
+  // If Stripe cannot be read, nothing is created.
+  let alreadyRefunded: { id: string } | null
   try {
-    alreadyRefunded = await existingRefundForOrder(stripe, chargeId, orderId)
+    alreadyRefunded = await existingRefundForOrder(stripe, chargeId, orderId, source, requestedCents, orderTotalCents)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     console.log("[stripe-refund]", { orderId, result: "precheck_failed", reason: msg })
     return { ok: false, error: `refund_precheck_failed: ${msg}` }
   }
-  if (alreadyRefunded && alreadyRefunded.cents >= requestedCents) {
+  if (alreadyRefunded) {
     console.log("[stripe-refund]", { orderId, stripeRefundId: alreadyRefunded.id, result: "already_refunded_at_stripe" })
     await recordRefundNow(orderId, chargeId)
     return { ok: true, stripeRefundId: alreadyRefunded.id, skipped: "already_refunded_at_stripe" }
@@ -129,21 +131,29 @@ export async function initiateMarketplaceOrderRefund(
   }
 }
 
-/** Refunds already made at Stripe for THIS order on this charge (pending or succeeded), summed. Throws if unreadable. */
+/**
+ * A live refund (pending / succeeded / requires_action) already made at Stripe for THIS order on this charge that makes
+ * a new one pointless: the same request (same source + same amount), or refunds already covering the whole order.
+ * Throws if Stripe cannot be read.
+ */
 async function existingRefundForOrder(
   stripe: ReturnType<typeof getStripeClient>,
   chargeId: string,
   orderId: string,
-): Promise<{ id: string; cents: number } | null> {
-  let cents = 0
-  let lastId: string | null = null
+  source: string,
+  requestedCents: number,
+  orderTotalCents: number,
+): Promise<{ id: string } | null> {
+  let total = 0
+  let anyId: string | null = null
   for await (const r of stripe.refunds.list({ charge: chargeId, limit: 100 })) {
     if (r.metadata?.orderId !== orderId) continue
     if (r.status !== "succeeded" && r.status !== "pending" && r.status !== "requires_action") continue
-    cents += r.amount
-    lastId ??= r.id
+    if (r.metadata?.source === source && r.amount === requestedCents) return { id: r.id }
+    total += r.amount
+    anyId ??= r.id
   }
-  return lastId ? { id: lastId, cents } : null
+  return anyId && orderTotalCents > 0 && total >= orderTotalCents ? { id: anyId } : null
 }
 
 /** Stable per order + charge + amount + source: the same refund request always maps to the same Stripe refund. */
