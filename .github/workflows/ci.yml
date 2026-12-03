@@ -38,11 +38,10 @@ jobs:
 
       # Typecheck of the WHOLE project, tests included. `next build` only checks the application graph, so a type error
       # in a test file went unseen (found in #82's step-4b test by the D4 integration rehearsal, 04/12/2026).
-      # Phase 1 = report only (continue-on-error): it shows the real state of main before it becomes blocking.
+      # Blocking since 04/12/2026: the report-only run on 4a2fa43bb measured main + L1 at 0 errors after the build.
       # Runs AFTER the build: `next build` writes next-env.d.ts (image / CSS module types); before it, every .webp
       # import is a false TS2307.
-      - name: Typecheck (report — non-blocking for now)
-        continue-on-error: true
+      - name: Typecheck (whole project, tests included)
         shell: bash
         run: |
           set -o pipefail
@@ -51,7 +50,7 @@ jobs:
           else
             n=$(grep -cE "error TS[0-9]+" /tmp/typecheck.txt || true)
             {
-              echo "### Typecheck: ${n} error(s) — non-blocking (phase 1)"
+              echo "### Typecheck: ${n} error(s)"
               echo '```'
               grep -E "error TS[0-9]+" /tmp/typecheck.txt | head -50
               echo '```'
