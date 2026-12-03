@@ -30,7 +30,8 @@ function resolveProductUrl(affiliateProductId: string): string {
  * On checkout.session.expired: cancel pending order + one recovery email (idempotent via ProcessedWebhook).
  */
 export async function handleStripeCheckoutSessionExpired(
-  session: Stripe.Checkout.Session
+  session: Stripe.Checkout.Session,
+  options: { sendEmail?: boolean } = {}
 ): Promise<{ sent: boolean; orderId?: string; skipped?: string }> {
   const email =
     session.customer_email?.trim() ||
@@ -54,6 +55,11 @@ export async function handleStripeCheckoutSessionExpired(
         error: e instanceof Error ? e.message : String(e),
       })
     })
+  }
+
+  if (options.sendEmail === false) {
+    logBusiness("abandoned-checkout", { sessionId: session.id, result: "skipped", reason: "test_event_email_suppressed" })
+    return { sent: false, orderId: orderId ?? undefined, skipped: "test_event_email_suppressed" }
   }
 
   if (!email) {

@@ -2,6 +2,7 @@ import { ensureCheckoutFulfilledForPaymentIntent } from "@/lib/marketplace-check
 import type { Prisma } from "@prisma/client"
 import type Stripe from "stripe"
 import StripeSdk from "stripe"
+import { logSuppressedStripeEventEmail, suppressStripeEventEmails } from "@/lib/stripe-test-event-emails"
 
 import { prisma } from "@/lib/prisma"
 import {
@@ -236,6 +237,14 @@ async function processCheckoutSessionCompleted(
   return { orderId: null, status: "skipped", error: null }
 }
 
+/** S1: for a Stripe test event of the synchronisation types, the dunning notifier becomes a logged no-op. */
+export function quietNotifyDeps(
+  event: Pick<Stripe.Event, "id" | "type" | "livemode">,
+  what: string,
+): { notify?: () => Promise<void> } {
+  return suppressStripeEventEmails(event) ? { notify: async () => logSuppressedStripeEventEmail(event, what) } : {}
+}
+
 async function dispatchStripeEvent(
   event: Stripe.Event,
   tx: Prisma.TransactionClient
@@ -253,14 +262,22 @@ async function dispatchStripeEvent(
       // first one re-grants).
       const { lockSubscription } = await import("@/lib/subscription-state")
       await lockSubscription(tx, (event.data.object as Stripe.Subscription).id)
-      await applySubscriptionEventFromCurrentState(event)
+      // S1: a test event updates the plans but sends no suspended / reactivated notice (lib/stripe-test-event-emails.ts).
+      await applySubscriptionEventFromCurrentState(
+        event,
+        undefined,
+        undefined,
+        quietNotifyDeps(event, "subscription_notice"),
+      )
       return { orderId: null, status: "success", error: null }
     }
     case "invoice.payment_failed": {
       // A subscription renewal starts the 7-day grace period (notice only: the plan itself is decided by the
       // subscription events / the grace sweep from Stripe's state). Marketplace-order invoices keep their own handler.
-      await handleSubscriptionRenewalFailed(event.data.object as Stripe.Invoice)
-      await handleStripeInvoicePaymentFailed(event.data.object as Stripe.Invoice)
+      const quiet = suppressStripeEventEmails(event)
+      await handleSubscriptionRenewalFailed(event.data.object as Stripe.Invoice, quietNotifyDeps(event, "grace_started_notice"))
+      await handleStripeInvoicePaymentFailed(event.data.object as Stripe.Invoice, { sendEmail: !quiet })
+      if (quiet) logSuppressedStripeEventEmail(event, "payment_failed_emails")
       return { orderId: null, status: "success", error: null }
     }
     case "charge.refunded": {
@@ -281,7 +298,9 @@ async function dispatchStripeEvent(
       const { handleStripeCheckoutSessionExpired } = await import(
         "@/lib/stripe-checkout-session-expired"
       )
-      await handleStripeCheckoutSessionExpired(event.data.object as Stripe.Checkout.Session)
+      const quiet = suppressStripeEventEmails(event)
+      await handleStripeCheckoutSessionExpired(event.data.object as Stripe.Checkout.Session, { sendEmail: !quiet })
+      if (quiet) logSuppressedStripeEventEmail(event, "abandoned_checkout")
       return { orderId: null, status: "success", error: null }
     }
     case "payment_intent.succeeded": {
@@ -335,6 +354,10 @@ async function dispatchStripeEvent(
     case "account.updated": {
       const account = event.data.object as Stripe.Account
       await autoAcceptBaseLegalOnStripeKyc(account, tx)
+      if (suppressStripeEventEmails(event)) {
+        logSuppressedStripeEventEmail(event, "supplier_kyc_day0")
+        return { orderId: null, status: "success", error: null }
+      }
       try {
         const { handleSupplierKycTransfersActive } = await import(
           "@/lib/emails/supplier-kyc-webhook"

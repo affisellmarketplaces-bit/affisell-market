@@ -47,7 +47,7 @@ async function persistStripeCustomerForBuyer(
   })
 }
 
-async function cancelOrderAfterRepeatedPaymentFailures(orderId: string): Promise<{
+async function cancelOrderAfterRepeatedPaymentFailures(orderId: string, sendEmail = true): Promise<{
   cancelled: boolean
   emailSent: boolean
   error?: string
@@ -88,10 +88,13 @@ async function cancelOrderAfterRepeatedPaymentFailures(orderId: string): Promise
     },
   })
 
-  const email = await notifyOrderCancelled(orderId, {
-    cancelReason: "Paiement refusé après 3 tentatives — commande annulée",
-    markRefunded: false,
-  })
+  // S1: a Stripe test event cancels the order (database) but e-mails nobody (lib/stripe-test-event-emails.ts).
+  const email = sendEmail
+    ? await notifyOrderCancelled(orderId, {
+        cancelReason: "Paiement refusé après 3 tentatives — commande annulée",
+        markRefunded: false,
+      })
+    : { sent: false, error: undefined as string | undefined }
 
   console.log("[payment-failed] order_cancelled", {
     orderId,
@@ -103,7 +106,8 @@ async function cancelOrderAfterRepeatedPaymentFailures(orderId: string): Promise
 }
 
 export async function handleStripeInvoicePaymentFailed(
-  invoice: Stripe.Invoice
+  invoice: Stripe.Invoice,
+  options: { sendEmail?: boolean } = {}
 ): Promise<{
   orderId: string | null
   attemptCount: number
@@ -167,7 +171,7 @@ export async function handleStripeInvoicePaymentFailed(
   await persistStripeCustomerForBuyer(order.buyerUserId, stripeCustomerId)
 
   if (attemptCount >= PAYMENT_FAILURE_CANCEL_ATTEMPTS) {
-    const cancel = await cancelOrderAfterRepeatedPaymentFailures(orderId)
+    const cancel = await cancelOrderAfterRepeatedPaymentFailures(orderId, options.sendEmail !== false)
     return {
       orderId,
       attemptCount,
@@ -213,6 +217,9 @@ export async function handleStripeInvoicePaymentFailed(
   }
 
   const customerForPortal = order.buyer?.stripeCustomerId ?? stripeCustomerId
+  if (options.sendEmail === false) {
+    return { orderId, attemptCount, paymentFailedEmailSent: false, orderCancelled: false, skipped: "test_event_email_suppressed" }
+  }
   const send = await sendPaymentFailedEmail(payload, customerForPortal)
   if (!send.ok) {
     return {
