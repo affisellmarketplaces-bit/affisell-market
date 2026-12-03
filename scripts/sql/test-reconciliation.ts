@@ -123,6 +123,57 @@ async function main() {
     check("a REJECTED unpaid claim on a closed order is not a problem", !f2.some((f) => f.refs.claimId === "order:closed_open_fresh"))
     check("uncertain > 2 h → listed; uncertain 10 min → not yet", f2.some((f) => f.code === "supplier_purchase_uncertain" && f.refs.claimId === "order:ok_paid") && !f2.some((f) => f.refs.claimId === "order:partial_ok"))
 
+    // 2b. agent withdrawals (lib/agents/*): unresolved, reversed, balance ≠ ledger
+    check("agent tables absent → no agent finding and no check_unavailable", !f1.some((f) => f.domain === "agent_payout"))
+    q(`CREATE TABLE "SourcingAgent" ("id" text PRIMARY KEY, "balanceCents" int NOT NULL)`)
+    q(`CREATE TABLE "AgentLedgerEntry" ("id" text PRIMARY KEY, "agentId" text, "type" text, "amountCents" int, "balanceAfterCents" int,
+        "stripeTransferId" text UNIQUE, "idempotencyKey" text UNIQUE, "createdAt" timestamptz DEFAULT now())`)
+    q(`INSERT INTO "SourcingAgent" VALUES ('ag_ok',6000),('ag_double',0),('ag_lost',0),('ag_unres',0),('ag_fresh',0),('ag_rev',5000),('ag_paidrev',5000)`)
+    q(`INSERT INTO "AgentLedgerEntry" ("id","agentId","type","amountCents","balanceAfterCents","stripeTransferId","idempotencyKey","createdAt") VALUES
+        ('c1','ag_ok','CREDIT',10000,10000,NULL,NULL,now() - interval '2 days'),
+        ('d1','ag_ok','DEBIT',4000,6000,'tr_ok','withdraw:ag_ok:k1',now() - interval '1 day'),
+        ('c2','ag_double','CREDIT',10000,10000,NULL,NULL,now() - interval '2 days'),
+        ('d2a','ag_double','DEBIT',10000,0,'tr_a','withdraw:ag_double:k1',now() - interval '1 day'),
+        ('d2b','ag_double','DEBIT',10000,0,'tr_b','withdraw:ag_double:k2',now() - interval '1 day'),
+        ('c3a','ag_lost','CREDIT',10000,10000,NULL,NULL,now() - interval '2 days'),
+        ('c3b','ag_lost','CREDIT',2500,12500,NULL,NULL,now() - interval '1 day'),
+        ('d3','ag_lost','DEBIT',10000,0,'tr_lost','withdraw:ag_lost:k1',now() - interval '1 day'),
+        ('c4','ag_unres','CREDIT',5000,5000,NULL,NULL,now() - interval '2 days'),
+        ('d4','ag_unres','DEBIT',5000,0,NULL,'withdraw:ag_unres:k1',now() - interval '20 minutes'),
+        ('c5','ag_fresh','CREDIT',5000,5000,NULL,NULL,now() - interval '2 days'),
+        ('d5','ag_fresh','DEBIT',5000,0,NULL,'withdraw:ag_fresh:k1',now() - interval '5 minutes'),
+        ('c6','ag_rev','CREDIT',5000,5000,NULL,NULL,now() - interval '2 days'),
+        ('d6','ag_rev','DEBIT',5000,0,NULL,'withdraw:ag_rev:k1',now() - interval '1 day'),
+        ('r6','ag_rev','CREDIT',5000,5000,NULL,'withdraw-reversal:d6',now() - interval '1 day'),
+        ('c7','ag_paidrev','CREDIT',5000,5000,NULL,NULL,now() - interval '2 days'),
+        ('d7','ag_paidrev','DEBIT',5000,0,'tr_paid','withdraw:ag_paidrev:k1',now() - interval '1 day'),
+        ('r7','ag_paidrev','CREDIT',5000,5000,NULL,'withdraw-reversal:d7',now() - interval '1 day')`)
+    const fa = await runReconciliation(readOnly, { since, checks: ["agent_withdrawals"] })
+    const agentCodes = (code: string) => fa.filter((f) => f.code === code).map((f) => f.refs.ledgerEntryId ?? f.refs.agentId).sort()
+    check("withdrawal debited, no transfer, no reversal, 20 min old → agent_withdraw_unresolved (high); 5 min old → not yet; reversed → not unresolved",
+      JSON.stringify(agentCodes("agent_withdraw_unresolved")) === '["d4"]' && fa.find((f) => f.code === "agent_withdraw_unresolved")?.severity === "high", JSON.stringify(agentCodes("agent_withdraw_unresolved")))
+    check("transfer id AND reversal → agent_withdraw_paid_and_reversed (critical, owner)",
+      JSON.stringify(agentCodes("agent_withdraw_paid_and_reversed")) === '["d7"]' && fa.find((f) => f.code === "agent_withdraw_paid_and_reversed")?.severity === "critical")
+    check("reversal without transfer id → check Stripe (medium)", JSON.stringify(agentCodes("agent_withdraw_reversed_check_stripe")) === '["d6"]')
+    check("double withdrawal signature (balance 0, ledger −100 €) → drift, critical; lost credit (balance 0, ledger 25 €) → drift, high",
+      JSON.stringify(agentCodes("agent_balance_drift")) === '["ag_double","ag_lost"]' &&
+        fa.find((f) => f.refs.agentId === "ag_double")?.severity === "critical" && fa.find((f) => f.refs.agentId === "ag_lost")?.severity === "high",
+      JSON.stringify(fa.filter((f) => f.code === "agent_balance_drift").map((f) => `${f.refs.agentId}:${f.severity}:${f.observed}`)))
+    check("consistent agents (ag_ok, ag_unres, ag_fresh, ag_rev, ag_paidrev) produce no drift", !fa.some((f) => f.code.startsWith("agent_balance") && f.refs.agentId !== "ag_double" && f.refs.agentId !== "ag_lost"))
+
+    // 2c. edge cases: no ledger + zero balance → nothing; a balance set by hand / seed without ledger → drift (known,
+    //     documented false positive: the action is "explain it", never "fix the balance"); reversal before the window → not listed
+    q(`INSERT INTO "SourcingAgent" VALUES ('ag_new',0),('ag_seeded',1500),('ag_oldrev',5000)`)
+    q(`INSERT INTO "AgentLedgerEntry" ("id","agentId","type","amountCents","balanceAfterCents","stripeTransferId","idempotencyKey","createdAt") VALUES
+        ('c8','ag_oldrev','CREDIT',5000,5000,NULL,NULL,now() - interval '90 days'),
+        ('d8','ag_oldrev','DEBIT',5000,0,NULL,'withdraw:ag_oldrev:k1',now() - interval '90 days'),
+        ('r8','ag_oldrev','CREDIT',5000,5000,NULL,'withdraw-reversal:d8',now() - interval '90 days')`)
+    const fe = await runReconciliation(readOnly, { since, checks: ["agent_withdrawals"] })
+    check("edge: new agent (no ledger, balance 0) → nothing", !fe.some((f) => f.refs.agentId === "ag_new"))
+    check("edge: balance without any ledger entry (seed / manual edit) → drift high, gap = full balance", fe.some((f) => f.refs.agentId === "ag_seeded" && f.code === "agent_balance_drift" && f.severity === "high" && f.observed.includes("gap 1500")))
+    check("edge: a reversal older than the report window is not re-listed; its agent is consistent", !fe.some((f) => f.refs.ledgerEntryId === "d8" || f.refs.agentId === "ag_oldrev"))
+    check("edge: no finding proposes an automatic fix (every action is a lookup or an owner/ops decision)", fe.filter((f) => f.domain === "agent_payout").every((f) => !/automatic|auto-?fix|UPDATE /i.test(f.proposedAction)))
+
     // 3. a check that cannot run is reported, never silently skipped
     q(`DROP TABLE "ProcessedWebhook"`)
     const f3 = await runReconciliation(readOnly, { since, checks: ["stripe_webhooks", "status_vs_settlement"] })

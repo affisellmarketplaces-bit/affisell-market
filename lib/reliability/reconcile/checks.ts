@@ -18,7 +18,7 @@ export type ReconcileSeverity = "critical" | "high" | "medium" | "low" | "info"
 
 export type ReconcileFinding = {
   code: string
-  domain: "money" | "order_payment" | "refund" | "webhook" | "supplier_purchase" | "delivery" | "engine"
+  domain: "money" | "order_payment" | "refund" | "webhook" | "supplier_purchase" | "delivery" | "agent_payout" | "engine"
   severity: ReconcileSeverity
   /** Identifiers only (order id, claim id, webhook id…) — never personal data. */
   refs: Record<string, string>
@@ -88,6 +88,30 @@ LIMIT 500`,
 FROM "SupplierPurchaseClaim" c
 WHERE c."status" IN ('uncertain', 'claimed') AND c."updatedAt" < $1
 ORDER BY c."updatedAt" LIMIT 500`,
+  /** Withdrawal debited, no Stripe transfer id, no reversal, older than $1 (lib/agents/withdraw-agent-balance.ts). */
+  agentWithdrawUnresolved: `SELECT d."id", d."agentId", d."amountCents", d."createdAt"
+FROM "AgentLedgerEntry" d
+WHERE d."type" = 'DEBIT' AND d."idempotencyKey" LIKE 'withdraw:%' AND d."stripeTransferId" IS NULL
+  AND d."createdAt" < $1
+  AND NOT EXISTS (SELECT 1 FROM "AgentLedgerEntry" r WHERE r."idempotencyKey" = 'withdraw-reversal:' || d."id")
+ORDER BY d."createdAt" LIMIT 500`,
+  /** Withdrawal given back to the agent (reversal credit). With a transfer id = paid AND refunded; without = must be
+   *  checked at Stripe (before #79 ANY error — timeout, 5xx — reversed, even when the transfer existed). */
+  agentWithdrawReversed: `SELECT d."id", d."agentId", d."amountCents", d."stripeTransferId", r."createdAt" AS "reversedAt"
+FROM "AgentLedgerEntry" d
+JOIN "AgentLedgerEntry" r ON r."idempotencyKey" = 'withdraw-reversal:' || d."id"
+WHERE d."type" = 'DEBIT' AND r."createdAt" >= $1
+ORDER BY r."createdAt" LIMIT 500`,
+  /** Stored balance ≠ Σ credits − Σ debits, or negative: the signature of a lost update / concurrent double debit. */
+  agentBalanceDrift: `SELECT a."id", a."balanceCents",
+  COALESCE(SUM(CASE WHEN e."type" = 'CREDIT' THEN e."amountCents" ELSE -e."amountCents" END), 0)::int AS "ledgerCents",
+  COUNT(e."id")::int AS "entries"
+FROM "SourcingAgent" a
+LEFT JOIN "AgentLedgerEntry" e ON e."agentId" = a."id"
+GROUP BY a."id", a."balanceCents"
+HAVING a."balanceCents" < 0
+    OR a."balanceCents" <> COALESCE(SUM(CASE WHEN e."type" = 'CREDIT' THEN e."amountCents" ELSE -e."amountCents" END), 0)
+ORDER BY a."id" LIMIT 500`,
 } as const
 
 type Row = Record<string, unknown>
@@ -201,6 +225,62 @@ export function findingClaimUncertainOld(r: Row): ReconcileFinding {
     expected: "placed (with the supplier id) or rejected (proved absent)",
     proposedAction: "Search the supplier by OUR order id; found → record its id; absent twice 30 min apart → resolve as rejected.",
     authorization: "ops",
+  }
+}
+
+/** A withdrawal older than this without a transfer id and without reversal is reported (a live call takes seconds). */
+export const AGENT_WITHDRAW_UNRESOLVED_MS = 15 * 60 * 1000
+
+export function findingAgentWithdrawUnresolved(r: Row): ReconcileFinding {
+  return {
+    code: "agent_withdraw_unresolved",
+    domain: "agent_payout",
+    severity: "high",
+    refs: { ledgerEntryId: s(r.id), agentId: s(r.agentId) },
+    explanation:
+      "The agent's balance was debited for a withdrawal, but no Stripe transfer id was recorded and nothing was given back. The transfer may exist (ambiguous Stripe error, crash after the call) or not. Retrying blindly could pay twice.",
+    observed: `DEBIT ${s(r.amountCents)} cents at ${iso(r.createdAt)}, stripeTransferId empty, no reversal`,
+    expected: "a recorded transfer id, or a reversal credit after proof that no transfer exists",
+    proposedAction:
+      "Read-only at Stripe: list transfers with metadata.ledgerEntryId = this id. Found → record its id on the entry. Absent (checked twice, 30 min apart) → an authorized person records the reversal credit. Never call the withdrawal again.",
+    authorization: "owner",
+  }
+}
+
+export function findingAgentWithdrawReversed(r: Row): ReconcileFinding {
+  const paid = s(r.stripeTransferId) !== ""
+  return {
+    code: paid ? "agent_withdraw_paid_and_reversed" : "agent_withdraw_reversed_check_stripe",
+    domain: "agent_payout",
+    severity: paid ? "critical" : "medium",
+    refs: { ledgerEntryId: s(r.id), agentId: s(r.agentId) },
+    explanation: paid
+      ? "A withdrawal has a Stripe transfer id AND was given back to the agent: the money was paid out and remains withdrawable."
+      : "A withdrawal was given back to the agent after a Stripe error. Before the #79 fix any error (even a timeout) did this, so a transfer may exist and the same money may have been withdrawn again.",
+    observed: `DEBIT ${s(r.amountCents)} cents, transfer ${s(r.stripeTransferId) || "none recorded"}, reversed at ${iso(r.reversedAt)}`,
+    expected: paid ? "never both a transfer and a reversal" : "no Stripe transfer with metadata.ledgerEntryId = this id",
+    proposedAction: paid
+      ? "Freeze this agent's withdrawals; read the transfer at Stripe; decide recovery (reverse the transfer or debit the balance) — owner decision."
+      : "Read-only at Stripe: search transfers with metadata.ledgerEntryId = this id. None → nothing to do. One → treat as paid and reversed (critical).",
+    authorization: paid ? "owner" : "ops",
+  }
+}
+
+export function findingAgentBalanceDrift(r: Row): ReconcileFinding {
+  const bal = Number(r.balanceCents)
+  const ledger = Number(r.ledgerCents)
+  return {
+    code: bal < 0 ? "agent_balance_negative" : "agent_balance_drift",
+    domain: "agent_payout",
+    severity: bal < 0 || ledger < 0 ? "critical" : "high",
+    refs: { agentId: s(r.id) },
+    explanation:
+      "The agent's stored balance differs from the sum of its ledger (credits − debits). That is the trace of a lost update or of two concurrent withdrawals (read-then-write before #79). A ledger below zero means more was withdrawn than ever earned.",
+    observed: `balance ${bal} cents, ledger ${ledger} cents over ${s(r.entries)} entries (gap ${bal - ledger})`,
+    expected: "balance = Σ credits − Σ debits ≥ 0",
+    proposedAction:
+      "Do not let this agent withdraw until understood. Match the debits with Stripe transfers (read-only); the correction is a ledger entry decided by the owner, never an edit of balanceCents.",
+    authorization: "owner",
   }
 }
 
