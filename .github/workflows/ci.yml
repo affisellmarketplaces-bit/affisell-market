@@ -22,6 +22,27 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # Typecheck of the WHOLE project, tests included. `next build` only checks the application graph, so a type error
+      # in a test file went unseen (found in #82's step-4b test by the D4 integration rehearsal, 04/12/2026).
+      # Phase 1 = report only (continue-on-error): it shows the real state of main before it becomes blocking.
+      - name: Typecheck (report — non-blocking for now)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          if npm run typecheck 2>&1 | tee /tmp/typecheck.txt; then
+            echo "### Typecheck: clean" >> "$GITHUB_STEP_SUMMARY"
+          else
+            n=$(grep -cE "error TS[0-9]+" /tmp/typecheck.txt || true)
+            {
+              echo "### Typecheck: ${n} error(s) — non-blocking (phase 1)"
+              echo '```'
+              grep -E "error TS[0-9]+" /tmp/typecheck.txt | head -50
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Unit tests (Vitest)
         run: npm run test
 
