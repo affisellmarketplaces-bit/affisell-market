@@ -26,10 +26,12 @@ import {
   recordStripePayoutSettlement,
   supersedePendingTransferAttempt,
 } from "@/lib/payout-settlement"
+import { adoptUnrecordedTransfersBeforeClose, mayHaveBeenSent } from "@/lib/transfers/closed-leg.server"
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
 import { alertSplitTransferFailed } from "@/lib/transfers/split-slack-alert"
 import { logStripeWebhookError, logStripeWebhookInfo } from "@/lib/stripe-webhook-observability"
 import { prisma } from "@/lib/prisma"
+import { SETTLEMENT_MAY_SETTLE } from "@/lib/orders/order-write-guard"
 import { getStripeClient } from "@/lib/stripe"
 import * as Sentry from "@sentry/nextjs"
 
@@ -39,6 +41,8 @@ export const TRANSFER_LEASE_MS = 5 * 60 * 1000
 
 export type ProcessTransfersResult = {
   processed: number
+  /** Pending attempts examined this run (held ones included) — `held === scanned` run after run = nothing eligible. */
+  scanned?: number
   success: number
   failed: number
   held: number
@@ -61,7 +65,14 @@ async function syncOnboardingFailure(accountId: string) {
   })
 }
 
-async function applyOrderSettlement(orderId: string) {
+/**
+ * Records the outcome of an order's transfers on the order. Step 4b (state machine): the settlement and payout status
+ * are decided IN the statements, not from the snapshot read at the top — a `charge.refunded` / cancellation recorded
+ * between this read and the write used to be overwritten with SETTLED (same defect as Lightning, step 4). Facts
+ * (amounts, transfer ids, dates, splitStatus) are always recorded: the money moved.
+ * Exported for the step-4b tests only.
+ */
+export async function applyOrderSettlement(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
@@ -75,7 +86,7 @@ async function applyOrderSettlement(orderId: string) {
   const supplierAttempt = order.transferAttempts.find((a) => a.role === "SUPPLIER")
   const affiliateAttempt = order.transferAttempts.find((a) => a.role === "AFFILIATE")
 
-  const data: Prisma.OrderUpdateInput = { splitStatus }
+  const data: Prisma.OrderUpdateManyMutationInput = { splitStatus }
 
   if (supplierAttempt?.status === "SUCCESS") {
     data.supplierPayoutCents = supplierAttempt.amountCents
@@ -91,11 +102,6 @@ async function applyOrderSettlement(orderId: string) {
     }
   }
   if (splitStatus === "SUCCESS") {
-    // Never overwrite a refund state with SETTLED (a charge refunded after the payouts left is owned by the clawback pipeline).
-    data.paymentSettlementStatus = settlementAfterTransfersSucceeded(order.paymentSettlementStatus)
-    if (order.payoutStatus === "PENDING") {
-      data.payoutStatus = "PAID"
-    }
     const destinations = order.transferAttempts
       .map((a) => a.destination)
       .filter(Boolean)
@@ -107,7 +113,31 @@ async function applyOrderSettlement(orderId: string) {
     }
   }
 
-  await prisma.order.update({ where: { id: orderId }, data })
+  await prisma.order.updateMany({ where: { id: orderId }, data })
+
+  if (splitStatus === "SUCCESS") {
+    // Never overwrite a refund state with SETTLED (a charge refunded after the payouts left is owned by the clawback
+    // pipeline) — decided at write time (SETTLEMENT_MAY_SETTLE = the statement form of settlementAfterTransfersSucceeded).
+    const settled = await prisma.order.updateMany({
+      where: { AND: [{ id: orderId }, SETTLEMENT_MAY_SETTLE] },
+      data: { paymentSettlementStatus: "SETTLED" },
+    })
+    await prisma.order.updateMany({ where: { id: orderId, payoutStatus: "PENDING" }, data: { payoutStatus: "PAID" } })
+    const expectedSettled = settlementAfterTransfersSucceeded(order.paymentSettlementStatus) === "SETTLED"
+    if (settled.count === 0 && expectedSettled) {
+      // The snapshot said "may settle", the database said no: a refund / cancellation landed while the transfers ran.
+      console.error("[process-transfers]", { orderId, result: "refund_landed_during_settlement_settlement_kept" })
+      try {
+        const { opsWebhookAlert } = await import("@/lib/ops-webhook")
+        await opsWebhookAlert(
+          `⚠️ Transfers of order ${orderId} succeeded but a refund / cancellation was recorded meanwhile: settlement kept ` +
+            `(not SETTLED). Check the clawback of transfer_group=${orderId}.`,
+        )
+      } catch {
+        /* the log line above is the fallback */
+      }
+    }
+  }
 
   logStripeWebhookInfo({
     level: "info",
@@ -133,6 +163,38 @@ async function notifyTerminalFailure(args: {
     errorCode: args.errorCode,
     attempts: args.attempts,
   })
+}
+
+/**
+ * Closed order (refund / cancellation): before superseding, adopt a transfer Stripe already made for this leg (response
+ * lost earlier) so the refund path can take it back; keep in-doubt legs PENDING for a person. PROPOSAL for session A —
+ * lib/transfers/closed-leg.server.ts.
+ */
+async function settleClosedLeg(attempt: {
+  orderId: string
+  role: TransferRole
+  attempts: number
+  lastAttemptAt: Date | null
+  errorCode: string | null
+  stripeTransferId: string | null
+}): Promise<"skipped" | "held"> {
+  const orderId = attempt.orderId
+  const supersede = () =>
+    prisma.$transaction(async (tx) => {
+      await supersedePendingTransferAttempt(tx, orderId, attempt.role, "ORDER_CLOSED")
+    })
+  // Never sent: nothing can have left — closed exactly as before, without asking Stripe.
+  if (!mayHaveBeenSent(attempt)) {
+    await supersede()
+    return "skipped"
+  }
+  const { closable, adopted } = await adoptUnrecordedTransfersBeforeClose(orderId, "transfer_job")
+  if (closable.has(attempt.role)) await supersede()
+  if (adopted.length > 0) {
+    await clawBackRefundsDuringTransfer(orderId, attempt.role, new Set())
+    await applyOrderSettlement(orderId)
+  }
+  return closable.has(attempt.role) || adopted.includes(attempt.role) ? "skipped" : "held"
 }
 
 /** Never throws: a failure here is alerted and left to the reconciliation, the transfer itself already happened. */
@@ -237,10 +299,7 @@ async function processOneAttempt(
       status: attempt.order.status,
       settlementStatus: attempt.order.paymentSettlementStatus,
     })
-    await prisma.$transaction(async (tx) => {
-      await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
-    })
-    return "skipped"
+    return settleClosedLeg(attempt)
   }
 
   // A dispute (chargeback) is open on the charge: the buyer's bank already pulled the money from the platform balance, so
@@ -412,10 +471,7 @@ async function processOneAttempt(
     }
     if (isOrderClosedForPayout(fresh)) {
       console.log("[transfer-gating]", { orderId: attempt.orderId, role: attempt.role, reason: "order_closed_at_release" })
-      await prisma.$transaction(async (tx) => {
-        await supersedePendingTransferAttempt(tx, attempt.orderId, attempt.role, "ORDER_CLOSED")
-      })
-      return "skipped"
+      return settleClosedLeg(attempt)
     }
     // A dispute opened since the attempt was loaded (D7): held, attempt kept PENDING.
     if (isOrderPayoutHeldForDispute(fresh, await hasOpenDisputeHold(attempt.orderId))) {
@@ -692,35 +748,62 @@ async function processOneAttempt(
   }
 }
 
+/** At most this many attempts that reach Stripe per run (as before: 50). */
+export const TRANSFER_JOB_MAX_ACTED = 50
+/** Rows read per page, and the most rows one run may examine (held ones included). */
+export const TRANSFER_JOB_PAGE = 50
+export const TRANSFER_JOB_SCAN_CAP = 1000
+/** Leaves margin under the route's maxDuration. */
+export const TRANSFER_JOB_TIME_BUDGET_MS = 200_000
+
 export async function runProcessTransfersJob(options?: {
   metric?: string
   orderId?: string
+  /** Tests only: the per-attempt processor (defaults to the real one). */
+  processOne?: (attemptId: string) => Promise<"success" | "failed" | "skipped" | "held">
 }): Promise<ProcessTransfersResult> {
+  const processOne = options?.processOne ?? processOneAttempt
   const started = Date.now()
   const metric = options?.metric ?? "transfer_job_run"
 
-  const pending = await prisma.transferAttempt.findMany({
-    where: {
-      status: "PENDING",
-      attempts: { lt: MAX_ATTEMPTS },
-      ...(options?.orderId ? { orderId: options.orderId } : {}),
-    },
-    orderBy: { createdAt: "asc" },
-    take: 50,
-    select: { id: true },
-  })
-
+  // Head-of-line fix (session B, 02/12): the job used to look at the 50 OLDEST pending attempts only. A held attempt
+  // (not yet eligible: not delivered, return window open, dispute…) stays PENDING without consuming an attempt, so once
+  // 50 old attempts were held, no newer attempt — however eligible — was EVER reached by the cron (production runs
+  // since 28/11: `processed 0, held 50` every time). The job now pages through the queue (stable keyset order) until
+  // it has ACTED on `TRANSFER_JOB_MAX_ACTED` attempts (Stripe calls bounded as before), or scanned
+  // `TRANSFER_JOB_SCAN_CAP` rows, or used its time budget. Order, gates and per-attempt logic are unchanged.
   let success = 0
   let failed = 0
   let held = 0
-
-  for (const row of pending) {
-    const outcome = await processOneAttempt(row.id)
-    if (outcome === "success") success += 1
-    if (outcome === "failed") failed += 1
-    if (outcome === "held") held += 1
+  let scanned = 0
+  let cursor: { createdAt: Date; id: string } | null = null
+  while (success + failed < TRANSFER_JOB_MAX_ACTED && scanned < TRANSFER_JOB_SCAN_CAP && Date.now() - started < TRANSFER_JOB_TIME_BUDGET_MS) {
+    const page: Array<{ id: string; createdAt: Date }> = await prisma.transferAttempt.findMany({
+      where: {
+        status: "PENDING",
+        attempts: { lt: MAX_ATTEMPTS },
+        ...(options?.orderId ? { orderId: options.orderId } : {}),
+        ...(cursor
+          ? { OR: [{ createdAt: { gt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { gt: cursor.id } }] }
+          : {}),
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: TRANSFER_JOB_PAGE,
+      select: { id: true, createdAt: true },
+    })
+    if (page.length === 0) break
+    for (const row of page) {
+      scanned += 1
+      const outcome = await processOne(row.id)
+      if (outcome === "success") success += 1
+      if (outcome === "failed") failed += 1
+      if (outcome === "held") held += 1
+      if (success + failed >= TRANSFER_JOB_MAX_ACTED || Date.now() - started >= TRANSFER_JOB_TIME_BUDGET_MS) break
+    }
+    const last = page[page.length - 1]!
+    cursor = { createdAt: last.createdAt, id: last.id }
+    if (page.length < TRANSFER_JOB_PAGE) break
   }
-
   // Catch-up: affiliate already settled (or zero affiliate transfer) but Légion override still reserved.
   try {
     const reserved = await prisma.order.findMany({
@@ -763,6 +846,7 @@ export async function runProcessTransfersJob(options?: {
     success,
     failed,
     held,
+    scanned,
     duration_ms,
     orderId: options?.orderId ?? null,
   })
@@ -774,5 +858,5 @@ export async function runProcessTransfersJob(options?: {
     })
   }
 
-  return { processed, success, failed, held, duration_ms }
+  return { processed, success, failed, held, scanned, duration_ms }
 }

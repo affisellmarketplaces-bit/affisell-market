@@ -82,4 +82,24 @@ jobs:
       - name: Lightning A3 tests (real database, Stripe faked)
         env:
           RUN_DB_TESTS: "1"
-        run: npx vitest run --no-file-parallelism lib/__tests__/lightning-a3-db.test.ts lib/__tests__/money-e2e-db.test.ts
+        run: npx vitest run --no-file-parallelism lib/__tests__/lightning-a3-db.test.ts lib/__tests__/money-e2e-db.test.ts lib/__tests__/process-transfers-two-schedulers-db.test.ts lib/__tests__/process-transfers-real-rules-db.test.ts
+
+      # State machine step 3: guarded shipment writes with TWO overlapping connections (refund / dispute / cancel vs
+      # shipment, duplicate webhooks through the real route, first-shipment claim, killed session, rollback, replay).
+      - name: Order shipment races (real database, two connections)
+        env:
+          RUN_DB_TESTS: "1"
+        run: npx vitest run --no-file-parallelism lib/__tests__/order-shipment-race-db.test.ts
+
+      # State machine step 4: the five writers migrated in step 4 (supplier ship / preparing route, manual mark-shipped,
+      # supplier-order record of AliExpress fulfil + auto-buy, Lightning claim + settlement) vs a refund / cancellation
+      # committed by a SECOND connection while their statement waits, each with a positive control on a healthy order.
+      - name: Order writers step 4 (real database, two connections)
+        env:
+          RUN_DB_TESTS: "1"
+        run: npx vitest run --no-file-parallelism lib/__tests__/order-writers-step4-db.test.ts
+
+      # Same races at the SQL level (two psql sessions, scratch table, statements generated from the real where objects;
+      # 10 scenarios: the legacy write shows the defect, the guarded one is safe AND still writes on a healthy order).
+      - name: Order writers step 4 (psql, two sessions)
+        run: npx tsx scripts/sql/test-step4-writers-race.ts

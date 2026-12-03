@@ -4,6 +4,7 @@ import type { PlaceSupplierOrderResult } from "@/lib/auto-order/types"
 import type { SupplierGroup } from "@/lib/auto-order/types"
 import { recordCircuitFailure, recordCircuitSuccess } from "@/lib/auto-order/circuit-breaker"
 import { prisma } from "@/lib/prisma"
+import { redactSupplierPayload } from "@/lib/suppliers/redact-supplier-payload"
 
 export type ApplyPlaceResultOutcome = {
   success: boolean
@@ -28,8 +29,9 @@ export async function applySupplierPlaceOrderResult(args: {
       status: placed.status,
       supplierOrderId: placed.supplierOrderId,
       paymentReference: paymentReference ?? null,
-      rawRequest: placed.rawRequest as Prisma.InputJsonValue,
-      rawResponse: placed.rawResponse as Prisma.InputJsonValue,
+      // W2: debug copies only — buyer personal data is never stored here (the order keeps the one copy).
+      rawRequest: redactSupplierPayload(placed.rawRequest) as Prisma.InputJsonValue,
+      rawResponse: redactSupplierPayload(placed.rawResponse) as Prisma.InputJsonValue,
       errorMessage: placed.errorMessage,
       processedAt: new Date(),
       attempts: { increment: 1 },
