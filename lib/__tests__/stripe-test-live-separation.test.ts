@@ -295,6 +295,13 @@ describe("invariant — no money path can bypass the Test / Live barrier", () =>
     expect(firstStripeConstruction(readFileSync("scripts/create-test-order-three-way.ts", "utf8"))).not.toBeNull()
   })
 
+  it("the scanner's own file (the only one excluded from the scan) never imports or requires the stripe package", async () => {
+    const { readFileSync } = await import("node:fs")
+    const src = readFileSync("lib/stripe-client-invariant.ts", "utf8")
+    expect(src).not.toMatch(/^\s*import\b[^\n]*["']stripe["']/m)
+    expect(src).not.toMatch(/require\(\s*["']stripe["']\s*\)|import\(\s*["']stripe["']\s*\)/)
+  })
+
   // Negative tests: each planted bypass must be caught (removing a protection makes the check fail).
   it.each([
     ["lib/x.ts", 'import Stripe from "stripe"\nexport const s = new Stripe(k)', "client"],
@@ -332,7 +339,7 @@ describe("invariant — no money path can bypass the Test / Live barrier", () =>
 describe("invariant — no money path can bypass the Test / Live barrier", () => {
   it("only lib/stripe.ts constructs a Stripe client in app/ and lib/ (everything else goes through getStripeClient)", async () => {
     const { execSync } = await import("node:child_process")
-    const hits = execSync("git grep -lE 'new Stripe\\(' -- app lib ':!lib/__tests__' || true", {
+    const hits = execSync("git grep -lE 'new Stripe\\(' -- app lib ':!lib/__tests__' ':!lib/stripe-client-invariant.ts' || true", {
       encoding: "utf8",
     })
       .split("\n")

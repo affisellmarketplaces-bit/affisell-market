@@ -20,8 +20,14 @@ export type AutoCancelShipSlaResult = {
   cancelReason?: string
 }
 
+/**
+ * `budget` (cron only): at most `max` auto-cancels across ALL concurrent runs within `windowMs`. The claim then runs
+ * in a transaction holding `pg_advisory_xact_lock` (works through Neon's transaction pooler), counts the recent
+ * auto-cancels and refuses with `budget_exhausted` once the budget is used — two overlapping runs cannot exceed it.
+ */
 export async function autoCancelMarketplaceOrderShipSlaBreach(
-  orderId: string
+  orderId: string,
+  options?: { budget?: { max: number; windowMs: number } }
 ): Promise<AutoCancelShipSlaResult> {
   const now = new Date()
   const order = await prisma.order.findUnique({
@@ -78,7 +84,7 @@ export async function autoCancelMarketplaceOrderShipSlaBreach(
     return { ok: false, orderId, skipped: decision.reason }
   }
 
-  const claim = await prisma.order.updateMany({
+  const claimData = {
     where: {
       id: orderId,
       autoCancelledAt: null,
@@ -88,8 +94,22 @@ export async function autoCancelMarketplaceOrderShipSlaBreach(
       autoCancelledAt: now,
       shipDeadlineAt: order.shipDeadlineAt ?? deadline,
     },
-  })
-  if (claim.count === 0) {
+  }
+  const budget = options?.budget
+  const claimed: number | "budget_exhausted" = budget
+    ? await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ship-sla-auto-cancel-budget'))`
+        const recent = await tx.order.count({
+          where: { autoCancelledAt: { gte: new Date(now.getTime() - budget.windowMs) } },
+        })
+        if (recent >= budget.max) return "budget_exhausted" as const
+        return (await tx.order.updateMany(claimData)).count
+      })
+    : (await prisma.order.updateMany(claimData)).count
+  if (claimed === "budget_exhausted") {
+    return { ok: false, orderId, skipped: "budget_exhausted" }
+  }
+  if (claimed === 0) {
     return { ok: false, orderId, skipped: "claim_failed" }
   }
 

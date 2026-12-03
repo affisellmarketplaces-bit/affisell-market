@@ -6,7 +6,7 @@
  * Rules
  *  - client: a Stripe client may only be constructed in `lib/stripe.ts` (application code: app/, lib/, workers/). It
  *    catches `new Stripe(`, any alias of the default import (`import S from "stripe"; new S(`), `import * as S`,
- *    `require("stripe")` (direct call or through a variable), a call without `new`, and any dynamic `import("stripe")`.
+ *    a require of the package (direct call or through a variable), a call without `new`, and any dynamic import of it.
  *    Using the package for its types or `Stripe.errors` stays allowed.
  *  - script_guard: a script (scripts/) may construct its own client only after `assertScriptStripeKey(`.
  *  - webhook_mode: a route that verifies Stripe signatures (`constructEvent(`) must also check the event's mode
@@ -28,8 +28,11 @@ export const WEBHOOK_PROCESSOR_CALLERS = new Set([
 
 const SOURCE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/
 
+/** This file describes the forbidden patterns (in comments and regexes): it is the only source excluded from its own scan. */
+export const STRIPE_INVARIANT_SELF = "lib/stripe-client-invariant.ts"
+
 export function isScannedFile(file: string): boolean {
-  if (!SOURCE_RE.test(file)) return false
+  if (!SOURCE_RE.test(file) || file === STRIPE_INVARIANT_SELF) return false
   if (file.includes("node_modules/") || file.includes("/__tests__/") || /\.test\.[a-z]+$/.test(file)) return false
   return /^(app|lib|workers|scripts)\//.test(file)
 }
@@ -63,8 +66,8 @@ export function firstStripeConstruction(code: string): { index: number; what: st
     // An alias of the alias: const S2 = Stripe / Stripe.default
     push(new RegExp(`=\\s*${id}(?:\\.default)?\\s*[;\\n]`), `alias of ${n}`)
   }
-  push(new RegExp(`require\\(\\s*${MOD}\\s*\\)(?:\\.default)?\\s*\\(`), `require("stripe")(`)
-  push(new RegExp(`import\\(\\s*${MOD}\\s*\\)`), `import("stripe")`)
+  push(new RegExp(`require\\(\\s*${MOD}\\s*\\)(?:\\.default)?\\s*\\(`), "require(stripe)(")
+  push(new RegExp(`import\\(\\s*${MOD}\\s*\\)`), "dynamic import(stripe)")
   if (hits.length === 0) return null
   return hits.sort((a, b) => a.index - b.index)[0]
 }

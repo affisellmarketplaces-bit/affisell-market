@@ -78,8 +78,27 @@ export async function initiateMarketplaceOrderRefund(
       ? Math.min(Math.round(options.amountCents), orderTotalCents)
       : orderTotalCents
 
+  const source = options?.metadata?.source ?? "marketplace_refund"
+
+  // Stripe forgets an idempotency key after 24 h: a retry later than that (refund sweep, manual re-run) would create a
+  // SECOND refund if the first one's response had been lost. So Stripe itself is asked first: a refund already made
+  // for this order on this charge (one charge can carry several order lines → filtered by metadata.orderId) and
+  // covering the requested amount is recorded, never repeated. If Stripe cannot be read, nothing is created.
+  let alreadyRefunded: { id: string; cents: number } | null
   try {
-    const source = options?.metadata?.source ?? "marketplace_refund"
+    alreadyRefunded = await existingRefundForOrder(stripe, chargeId, orderId)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    console.log("[stripe-refund]", { orderId, result: "precheck_failed", reason: msg })
+    return { ok: false, error: `refund_precheck_failed: ${msg}` }
+  }
+  if (alreadyRefunded && alreadyRefunded.cents >= requestedCents) {
+    console.log("[stripe-refund]", { orderId, stripeRefundId: alreadyRefunded.id, result: "already_refunded_at_stripe" })
+    await recordRefundNow(orderId, chargeId)
+    return { ok: true, stripeRefundId: alreadyRefunded.id, skipped: "already_refunded_at_stripe" }
+  }
+
+  try {
     const refund = await stripe.refunds.create(
       {
         charge: chargeId,
@@ -108,6 +127,23 @@ export async function initiateMarketplaceOrderRefund(
     console.log("[stripe-refund]", { orderId, result: "error", reason: msg })
     return { ok: false, error: msg }
   }
+}
+
+/** Refunds already made at Stripe for THIS order on this charge (pending or succeeded), summed. Throws if unreadable. */
+async function existingRefundForOrder(
+  stripe: ReturnType<typeof getStripeClient>,
+  chargeId: string,
+  orderId: string,
+): Promise<{ id: string; cents: number } | null> {
+  let cents = 0
+  let lastId: string | null = null
+  for await (const r of stripe.refunds.list({ charge: chargeId, limit: 100 })) {
+    if (r.metadata?.orderId !== orderId) continue
+    if (r.status !== "succeeded" && r.status !== "pending" && r.status !== "requires_action") continue
+    cents += r.amount
+    lastId ??= r.id
+  }
+  return lastId ? { id: lastId, cents } : null
 }
 
 /** Stable per order + charge + amount + source: the same refund request always maps to the same Stripe refund. */

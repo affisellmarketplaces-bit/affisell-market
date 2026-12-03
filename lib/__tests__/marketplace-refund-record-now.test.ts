@@ -4,6 +4,8 @@ const s = vi.hoisted(() => ({
   creates: [] as Array<{ params: Record<string, unknown>; opts: { idempotencyKey?: string } }>,
   handled: [] as string[],
   handlerFails: false,
+  existing: [] as Array<{ id: string; amount: number; status: string; metadata: Record<string, string> }>,
+  listFails: false,
 }))
 
 vi.mock("@/lib/prisma", () => ({
@@ -26,6 +28,12 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/stripe", () => ({
   getStripeClient: () => ({
     refunds: {
+      list: vi.fn(() => {
+        if (s.listFails) throw Object.assign(new Error("Stripe unreachable"), { type: "StripeConnectionError" })
+        return (async function* () {
+          yield* s.existing
+        })()
+      }),
       create: vi.fn(async (params: Record<string, unknown>, opts: { idempotencyKey?: string }) => {
         s.creates.push({ params, opts })
         return { id: "re_1" }
@@ -47,6 +55,8 @@ describe("Affisell's own refunds are recorded at once (incident 03/12: 37/37 wai
     s.creates = []
     s.handled = []
     s.handlerFails = false
+    s.existing = []
+    s.listFails = false
   })
 
   it("creates the refund with a stable idempotency key, then records it through the webhook's own handler", async () => {
@@ -71,5 +81,34 @@ describe("Affisell's own refunds are recorded at once (incident 03/12: 37/37 wai
     await expect(initiateMarketplaceOrderRefund("order_1")).resolves.toEqual({ ok: true, stripeRefundId: "re_1" })
     expect(JSON.stringify(err.mock.calls)).toContain("record_deferred")
     err.mockRestore()
+  })
+
+  it("a refund already made at Stripe for this order (lost response, key expired after 24 h) is recorded, never repeated", async () => {
+    s.existing = [{ id: "re_old", amount: 5000, status: "succeeded", metadata: { orderId: "order_1" } }]
+    const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
+    const r = await initiateMarketplaceOrderRefund("order_1", { metadata: { source: "ship_sla_auto_cancel" } })
+    expect(r).toEqual({ ok: true, stripeRefundId: "re_old", skipped: "already_refunded_at_stripe" })
+    expect(s.creates).toHaveLength(0)
+    expect(s.handled).toEqual(["ch_1"])
+  })
+
+  it("refunds of OTHER order lines on the same charge, failed or canceled refunds: do not count", async () => {
+    s.existing = [
+      { id: "re_other", amount: 5000, status: "succeeded", metadata: { orderId: "order_2" } },
+      { id: "re_failed", amount: 5000, status: "failed", metadata: { orderId: "order_1" } },
+      { id: "re_canceled", amount: 5000, status: "canceled", metadata: { orderId: "order_1" } },
+    ]
+    const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
+    expect((await initiateMarketplaceOrderRefund("order_1")).stripeRefundId).toBe("re_1")
+    expect(s.creates).toHaveLength(1)
+  })
+
+  it("if Stripe cannot be read first, nothing is created (fail closed; the retry sweep tries again)", async () => {
+    s.listFails = true
+    const { initiateMarketplaceOrderRefund } = await import("@/lib/stripe-refund-marketplace-order")
+    const r = await initiateMarketplaceOrderRefund("order_1")
+    expect(r.ok).toBe(false)
+    expect(r.error).toMatch(/^refund_precheck_failed/)
+    expect(s.creates).toHaveLength(0)
   })
 })
