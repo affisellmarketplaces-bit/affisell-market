@@ -1,0 +1,4 @@
+async function refundCredit(id: string, c: number) {
+  const acct = await prisma.account.findUnique({ where: { id }, select: { creditsCents: true } })
+  await prisma.account.update({ where: { id }, data: { creditsCents: (acct?.creditsCents ?? 0) + c } })
+}

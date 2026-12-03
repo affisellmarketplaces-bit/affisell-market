@@ -1,0 +1,5 @@
+async function debit(id: string, amount: number) {
+  const w = await prisma.wallet.findUnique({ where: { id }, select: { balanceCents: true } })
+  if (!w || w.balanceCents < amount) return false
+  await prisma.wallet.update({ where: { id }, data: { balanceCents: { decrement: amount } } })
+}

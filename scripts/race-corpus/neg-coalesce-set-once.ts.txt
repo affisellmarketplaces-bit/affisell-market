@@ -1,0 +1,4 @@
+async function freeze(id: string, snap: number) {
+  const log = await prisma.log.findUnique({ where: { id }, select: { wholesaleCents: true } })
+  await prisma.log.update({ where: { id }, data: { wholesaleCents: log.wholesaleCents ?? snap } })
+}

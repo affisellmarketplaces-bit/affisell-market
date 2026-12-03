@@ -1,0 +1,5 @@
+export const bump = async (id: string) => {
+  const row = await prisma.coupon.findUnique({ where: { id }, select: { remainingCount: true } })
+  const left = row.remainingCount - 1
+  await prisma.coupon.update({ where: { id }, data: { remainingCount: left } })
+}

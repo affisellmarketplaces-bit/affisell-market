@@ -1,0 +1,5 @@
+async function bid(id: string, amountCents: number) {
+  const a = await prisma.auction.findUnique({ where: { id }, select: { currentBidCents: true } })
+  if (amountCents <= a.currentBidCents) return
+  await prisma.auction.update({ where: { id }, data: { currentBidCents: amountCents } })
+}

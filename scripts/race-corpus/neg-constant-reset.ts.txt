@@ -1,0 +1,4 @@
+async function reset(id: string) {
+  const r = await prisma.quota.findUnique({ where: { id }, select: { usedCount: true } })
+  await prisma.quota.update({ where: { id }, data: { usedCount: 0 } })
+}

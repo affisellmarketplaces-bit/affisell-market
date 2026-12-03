@@ -1,0 +1,4 @@
+async function snapshot(orderId: string, settlement: { totalCents: number }) {
+  const o = await prisma.order.findUnique({ where: { id: orderId }, select: { totalCents: true } })
+  await prisma.order.update({ where: { id: orderId }, data: { totalCents: settlement.totalCents } })
+}
