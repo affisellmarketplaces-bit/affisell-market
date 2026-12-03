@@ -17,6 +17,7 @@ import { PrismaClient } from "@prisma/client"
 
 import { computeMarketplaceOrderSettlement } from "@/lib/marketplace-order-settlement"
 import { assertNotProductionByAccident } from "./lib/production-guard.mjs"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 assertNotProductionByAccident("scripts/prepare-lightning-e2e-test.ts")
 const prisma = new PrismaClient()
@@ -35,6 +36,7 @@ function arg(name: string): string | undefined {
 function requireStripe(): Stripe {
   const key = process.env.STRIPE_SECRET_KEY?.trim()
   if (!key?.startsWith("sk_")) throw new Error("STRIPE_SECRET_KEY manquante (sk_test_…)")
+  assertScriptStripeKey(key, "fixture")
   return new Stripe(key)
 }
 

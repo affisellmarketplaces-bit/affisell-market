@@ -10,6 +10,7 @@
  *       or no matching enabled endpoint · 3 usage / Stripe error.
  */
 import Stripe from "stripe"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 import { checkEndpointSubscription } from "../lib/stripe-webhook-required-events"
 
@@ -28,6 +29,7 @@ async function main(): Promise<number> {
   const i = process.argv.indexOf("--url-contains")
   const filter = i > 0 ? (process.argv[i + 1] ?? "") : ""
 
+  assertScriptStripeKey(key, "read")
   const stripe = new Stripe(key, { maxNetworkRetries: 1, timeout: 20_000 })
   console.log(`[stripe-webhooks] key mode: ${keyMode(key)}${filter ? ` · endpoints containing "${filter}"` : ""}`)
 
