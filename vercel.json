@@ -138,6 +138,10 @@
     {
       "path": "/api/cron/end-expired-battles",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/jobs/process-transfers",
+      "schedule": "7,22,37,52 * * * *"
     }
   ]
 }
