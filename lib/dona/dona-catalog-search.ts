@@ -11,6 +11,7 @@ import { primaryProductImage } from "@/lib/product-images"
 import { publicPartnerSellerLabel } from "@/lib/public-seller-display"
 
 import type { DonaProductHit, DonaProductToolResult } from "@/lib/dona/dona-product-types"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 type ListingRow = {
   id: string
@@ -111,7 +112,7 @@ async function findSimilarListings(
   }
 
   const similarRows = await db.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       id: { notIn: mainListingIds },
       product: {
@@ -119,7 +120,7 @@ async function findSimilarListings(
         id: { notIn: mainProductIds },
         OR: productOr,
       },
-    },
+    }),
     take: 12,
     orderBy: [{ product: { stock: "desc" } }, { id: "asc" }],
     select: listingSelect,
@@ -165,19 +166,19 @@ export async function searchCatalogForDona(
     )
   }
 
-  const listingWhere: Prisma.AffiliateProductWhereInput = {
+  const listingWhere: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
     ...buyerListedAffiliateProductWhere,
     product: {
       ...buyerMarketplaceProductWhere,
       OR: nameOrDescriptionMatch,
     },
-  }
+  })
 
-  const listingWhereAffiliateText: Prisma.AffiliateProductWhereInput = {
+  const listingWhereAffiliateText: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
     ...buyerListedAffiliateProductWhere,
     product: buyerMarketplaceProductWhere,
     OR: affiliateTextOr,
-  }
+  })
 
   const [fromListingsProduct, fromListingsAffiliateText] = await Promise.all([
     db.affiliateProduct.findMany({
@@ -211,7 +212,7 @@ export async function searchCatalogForDona(
   }
 
   const sample = await db.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     select: { product: { select: { categories: true } } },
     take: 120,
   })

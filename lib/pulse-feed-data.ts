@@ -10,6 +10,7 @@ import {
 } from "@/lib/pulse-media-gallery"
 import { primaryProductImage } from "@/lib/product-images"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 function pulseScore(opts: {
   likes: number
@@ -59,11 +60,11 @@ async function resolveBestListingsMap(productIds: string[]): Promise<Map<string,
   if (unique.length === 0) return map
 
   const rows = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       productId: { in: unique },
       ...buyerListedAffiliateProductWhere,
       product: buyerMarketplaceProductWhere,
-    },
+    }),
     orderBy: [{ conversions: "desc" }, { id: "asc" }],
     select: {
       id: true,
@@ -145,7 +146,7 @@ export async function loadPulseFeedItems(opts?: {
         active: true,
         isDraft: false,
         OR: [{ videoAdUrl: { not: null } }, { videos: { some: {} } }],
-        affiliateProducts: { some: buyerListedAffiliateProductWhere },
+        affiliateProducts: { some: withDiscoveryExclusion(buyerListedAffiliateProductWhere) },
       },
       orderBy: { createdAt: "desc" },
       take: limit,
@@ -336,10 +337,10 @@ export async function loadPulseFeedItems(opts?: {
   {
     const need = Math.max(0, limit - byKey.size)
     const fallback = await prisma.affiliateProduct.findMany({
-      where: {
+      where: withDiscoveryExclusion({
         ...buyerListedAffiliateProductWhere,
         product: buyerMarketplaceProductWhere,
-      },
+      }),
       orderBy: [{ conversions: "desc" }, { createdAt: "desc" }],
       take: Math.max(12, need + 12),
       select: {

@@ -40,6 +40,7 @@ import {
   loadGrowthPlanRankByListingId,
   sortListingsByGrowthPlanThenSponsorBoost,
 } from "@/lib/growth/growth-plan-rank-boost"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export const listingMarketplaceInclude = {
   product: {
@@ -258,7 +259,7 @@ export async function buildMarketplaceAffiliateWhereFromUrl(
     productAnd.length === 1 ? productAnd[0]! : { AND: productAnd }
 
   const andParts: Prisma.AffiliateProductWhereInput[] = [
-    buyerListedAffiliateProductWhere,
+    withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     { affiliate: { store: { isNot: null } } },
     { product: productWhereWithCustom },
     ...(listingPriceRange ? [{ sellingPriceCents: listingPriceRange }] : []),

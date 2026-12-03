@@ -5053,6 +5053,7 @@
     "buyNowItem": "Kup ten artykuł",
     "inStock": "W magazynie",
     "outOfStock": "W magazynie niedostępny",
+    "temporarilyUnavailable": "Chwilowo niedostępny",
     "quantity": "Ilość",
     "quantityOption": "Ilość: {count}",
     "quantityAria": "Wybierz ilość",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Koszyk",
     "liveListing": "Oferta na żywo",
     "redirecting": "Przekierowanie…",
+    "adding": "Dodawanie…",
     "storeOffer": "Oferta sklepu · {offer}",
     "cashbackPct": "{pct}% cashbacku",
     "storeBonusPct": "{pct}% bonus sklepu",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell jest pośrednikiem technicznym i hostem. Pozostajesz sprzedawcą i odpowiadasz za swoje obowiązki księgowe, ubezpieczeniowe i podatkowe. Wartości mogą się zmieniać; obowiązują warunki dostawcy (CGA)."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Brak numeru przesyłki",
+    "situationPreparingLongBody": "Opłacone {days} dni temu; numer przesyłki nie został jeszcze przekazany. Nie oznacza to, że zamówienie nie zostało wysłane: niektóre paczki podróżują bez śledzenia. Masz pytanie? Obsługa klienta sprawdzi to dla Ciebie.",
+    "situationSupplierCheckTitle": "Sprawdzamy Twoje zamówienie u dostawcy",
+    "situationSupplierCheckBody": "Twoja płatność została przyjęta. Przed wysyłką Twoje zamówienie wymaga weryfikacji z naszej strony. Nie musisz nic robić. Masz pytanie? Obsługa klienta pomoże.",
+    "situationRefundTitle": "Zwrot w toku",
+    "situationRefundBody": "Zwrot został wysłany do Twojego banku. Zwykle pojawia się w ciągu 5–10 dni roboczych, zależnie od banku.",
+    "situationContactSupport": "Skontaktuj się z pomocą",
     "back": "← Wróć do moich zamówień",
     "orderRef": "Zamówienie {id}…",
     "verifiedPartner": "Sprzedane przez zweryfikowanego partnera Affisell",
@@ -8831,5 +8840,12 @@
       "dimensions": "Wymiary"
     },
     "returnWindowBadge": "Zwrot możliwy w ciągu {days} dni"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Jednego produktu nie można teraz dostarczyć. Nie pobrano żadnej opłaty. Usuń go, aby zamówić resztę.",
+    "retryLater": "Płatność jest chwilowo niedostępna. Nie pobrano żadnej opłaty — spróbuj ponownie za chwilę.",
+    "productTemporarilyUnavailable": "Tego produktu nie można obecnie dostarczyć. Nie pobrano żadnej opłaty.",
+    "productOutOfStock": "Ten produkt właśnie się wyprzedał. Nie pobrano żadnej opłaty.",
+    "dismiss": "Zamknij"
   }
 }

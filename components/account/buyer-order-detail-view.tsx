@@ -1,5 +1,7 @@
 "use client"
 
+import { OrderSituationNotice } from "@/components/account/order-situation-notice"
+import { buyerOrderSituation } from "@/lib/commerce/buyer-order-situation"
 import Image from "@/components/ui/safe-image"
 import Link from "next/link"
 import { useMemo, useState } from "react"
@@ -170,6 +172,16 @@ export function BuyerOrderDetailView({ order, backHref }: Props) {
                 <span className="text-sm font-medium text-zinc-500">{t("priceTtc")}</span>
               </span>
             </div>
+
+            <OrderSituationNotice
+              situation={buyerOrderSituation({
+                status: localOrder.status,
+                createdAt: localOrder.createdAt,
+                trackingNumber: localOrder.trackingNumber,
+                deliveredAt: localOrder.deliveredAt,
+                attention: localOrder.attention ?? null,
+              })}
+            />
 
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
               {localOrder.trackingNumber ? (

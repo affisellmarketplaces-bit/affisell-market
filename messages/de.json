@@ -5053,6 +5053,7 @@
     "buyNowItem": "Diesen Artikel kaufen",
     "inStock": "Auf Lager",
     "outOfStock": "Nicht auf Lager",
+    "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
     "quantity": "Menge",
     "quantityOption": "Menge: {count}",
     "quantityAria": "Menge auswählen",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Warenkorb",
     "liveListing": "Live-Angebot",
     "redirecting": "Weiterleitung…",
+    "adding": "Wird hinzugefügt…",
     "storeOffer": "Shop-Angebot · {offer}",
     "cashbackPct": "{pct}% Cashback",
     "storeBonusPct": "{pct}% Shop-Bonus",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell ist ein technischer Vermittler und Hosting-Anbieter. Du bleibst der Verkäufer und bist für deine buchhalterischen, sozialversicherungsrechtlichen und steuerlichen Pflichten verantwortlich. Zahlen können sich ändern; die Lieferantenbedingungen (CGA) sind maßgeblich."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Noch keine Sendungsnummer",
+    "situationPreparingLongBody": "Vor {days} Tagen bezahlt; es wurde noch keine Sendungsnummer übermittelt. Das heißt nicht, dass sie nicht versandt wurde: Manche Sendungen reisen ohne Sendungsverfolgung. Fragen? Der Support prüft es für Sie.",
+    "situationSupplierCheckTitle": "Wir prüfen Ihre Bestellung mit dem Lieferanten",
+    "situationSupplierCheckBody": "Ihre Zahlung ist eingegangen. Vor dem Versand muss Ihre Bestellung von uns geprüft werden. Sie müssen nichts tun. Fragen? Der Support hilft Ihnen.",
+    "situationRefundTitle": "Erstattung in Bearbeitung",
+    "situationRefundBody": "Die Erstattung wurde an Ihre Bank gesendet. Sie erscheint je nach Bank in der Regel innerhalb von 5 bis 10 Werktagen.",
+    "situationContactSupport": "Support kontaktieren",
     "back": "← Zurück zu meinen Bestellungen",
     "orderRef": "Bestellung {id}…",
     "verifiedPartner": "Verkauft von einem verifizierten Affisell-Partner",
@@ -8831,5 +8840,12 @@
       "dimensions": "Abmessungen"
     },
     "returnWindowBadge": "Rückgabe innerhalb von {days} Tagen möglich"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Ein Artikel kann derzeit nicht geliefert werden. Es wurde nichts abgebucht. Entfernen Sie ihn, um den Rest zu bestellen.",
+    "retryLater": "Die Zahlung ist vorübergehend nicht verfügbar. Es wurde nichts abgebucht – bitte versuchen Sie es gleich noch einmal.",
+    "productTemporarilyUnavailable": "Dieses Produkt kann derzeit nicht geliefert werden. Ihnen wurde nichts berechnet.",
+    "productOutOfStock": "Dieses Produkt ist gerade ausverkauft. Ihnen wurde nichts berechnet.",
+    "dismiss": "Schließen"
   }
 }

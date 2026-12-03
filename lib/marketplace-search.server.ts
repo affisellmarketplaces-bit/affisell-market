@@ -10,11 +10,12 @@ import {
 } from "@/lib/marketplace-search"
 import { taxonomyBridgeTerms } from "@/lib/marketplace-search-taxonomy.server"
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
-const listedWithStoreWhere: Prisma.AffiliateProductWhereInput = {
+const listedWithStoreWhere: Prisma.AffiliateProductWhereInput = withDiscoveryExclusion({
   ...buyerListedAffiliateProductWhere,
   affiliate: { store: { isNot: null } },
-}
+})
 
 const SEARCH_CANDIDATE_TAKE = 400
 

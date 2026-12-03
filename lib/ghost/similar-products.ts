@@ -3,6 +3,7 @@ import {
   listingDisplayTitle,
   listingGalleryUrls,
 } from "@/lib/affiliate-listing-display"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { isPrismaMissingColumnError } from "@/lib/prisma-missing-column"
 import { prisma } from "@/lib/prisma"
@@ -59,7 +60,7 @@ export async function getSimilarInStockProducts(
   let listings
   try {
     listings = await prisma.affiliateProduct.findMany({
-      where: {
+      where: withDiscoveryExclusion({
         ...baseWhere,
         product: {
           ...baseWhere.product,
@@ -72,7 +73,7 @@ export async function getSimilarInStockProducts(
             },
           ],
         },
-      },
+      }),
       include: listingInclude,
       orderBy: { updatedAt: "desc" },
       take: take * 4,
@@ -85,7 +86,7 @@ export async function getSimilarInStockProducts(
       error: error instanceof Error ? error.message : String(error),
     })
     listings = await prisma.affiliateProduct.findMany({
-      where: baseWhere,
+      where: withDiscoveryExclusion(baseWhere),
       include: listingInclude,
       orderBy: { updatedAt: "desc" },
       take: take * 4,

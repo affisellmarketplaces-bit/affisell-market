@@ -27,6 +27,7 @@ import { formatStoreCurrencyFromCents } from "@/lib/market-config"
 import { prisma } from "@/lib/prisma"
 import { primaryProductImage } from "@/lib/product-images"
 import { publicPartnerSellerLabel } from "@/lib/public-seller-display"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 const MS_DAY = 24 * 60 * 60 * 1000
 
@@ -116,10 +117,10 @@ const listingSelect = {
 async function firstListingsByProductIds(productIds: string[]): Promise<Map<string, ListingRow>> {
   if (productIds.length === 0) return new Map()
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       productId: { in: productIds },
-    },
+    }),
     select: listingSelect,
     orderBy: { id: "asc" },
   })
@@ -223,7 +224,7 @@ export async function loadHomeNewArrivals(limit = 12): Promise<HomeProductCard[]
 
 async function loadHomeNewArrivalsRaw(limit = 12): Promise<HomeProductCard[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     select: listingSelect,
     orderBy: { product: { createdAt: "desc" } },
     take: 48,
@@ -244,10 +245,10 @@ export async function loadHomeTopRated(limit = 12): Promise<HomeProductCard[]> {
 
 async function loadHomeTopRatedRaw(limit = 12): Promise<HomeProductCard[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: { reviewCount: { gte: 1 }, averageRating: { gte: 4 } },
-    },
+    }),
     select: listingSelect,
     orderBy: [{ product: { reviewCount: "desc" } }, { product: { averageRating: "desc" } }],
     take: 48,
@@ -261,10 +262,10 @@ export async function loadHomeTrustedProducts(limit = 12): Promise<HomeProductCa
 
 async function loadHomeTrustedProductsRaw(limit = 12): Promise<HomeProductCard[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: { reviewCount: { gte: 1 }, averageRating: { gte: 4.8 } },
-    },
+    }),
     select: listingSelect,
     orderBy: [{ product: { averageRating: "desc" } }, { product: { reviewCount: "desc" } }],
     take: 48,
@@ -278,7 +279,7 @@ export async function loadHomeHighMargin(limit = 12): Promise<HomeProductCard[]>
 
 async function loadHomeHighMarginRaw(limit = 12): Promise<HomeProductCard[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     select: listingSelect,
     take: 120,
   })

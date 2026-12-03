@@ -5053,6 +5053,7 @@
     "buyNowItem": "Koop dit item",
     "inStock": "In voorraad",
     "outOfStock": "Uit voorraad",
+    "temporarilyUnavailable": "Tijdelijk niet beschikbaar",
     "quantity": "Aantal",
     "quantityOption": "Aantal: {count}",
     "quantityAria": "Selecteer aantal",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Winkelwagen",
     "liveListing": "Live aanbieding",
     "redirecting": "Doorverwijzen…",
+    "adding": "Toevoegen…",
     "storeOffer": "Winkelaanbieding · {offer}",
     "cashbackPct": "{pct}% cashback",
     "storeBonusPct": "{pct}% winkelbonus",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell is een technische tussenpersoon en host. Jij blijft de verkoper en bent verantwoordelijk voor je boekhoudkundige, sociale en fiscale verplichtingen. Cijfers kunnen wijzigen; de leveranciersvoorwaarden (CGA) prevaleren."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "Nog geen trackingnummer",
+    "situationPreparingLongBody": "{days} dagen geleden betaald; er is nog geen trackingnummer doorgegeven. Dat betekent niet dat het niet verzonden is: sommige zendingen reizen zonder tracking. Vragen? De klantenservice kan het voor je nagaan.",
+    "situationSupplierCheckTitle": "We controleren je bestelling bij de leverancier",
+    "situationSupplierCheckBody": "Je betaling is ontvangen. Voor verzending moet je bestelling eerst door ons worden gecontroleerd. Je hoeft niets te doen. Vragen? De klantenservice helpt je graag.",
+    "situationRefundTitle": "Terugbetaling in behandeling",
+    "situationRefundBody": "De terugbetaling is naar je bank verstuurd. Ze verschijnt meestal binnen 5 tot 10 werkdagen, afhankelijk van je bank.",
+    "situationContactSupport": "Contact met support",
     "back": "← Terug naar mijn bestellingen",
     "orderRef": "Bestelling {id}…",
     "verifiedPartner": "Verkocht door een geverifieerde Affisell-partner",
@@ -8831,5 +8840,12 @@
       "dimensions": "Afmetingen"
     },
     "returnWindowBadge": "Retour mogelijk binnen {days} dagen"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "Een artikel kan op dit moment niet worden geleverd. Er is niets afgeschreven. Verwijder het om de rest te bestellen.",
+    "retryLater": "Betalen is tijdelijk niet mogelijk. Er is niets afgeschreven — probeer het zo opnieuw.",
+    "productTemporarilyUnavailable": "Dit product kan op dit moment niet worden geleverd. Er is niets in rekening gebracht.",
+    "productOutOfStock": "Dit product is zojuist uitverkocht. Er is niets in rekening gebracht.",
+    "dismiss": "Sluiten"
   }
 }

@@ -14,6 +14,7 @@ import { loadListingSalesStats } from "@/lib/listing-sales-stats"
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
 import { loadSupplierShopShippingOffersMap } from "@/lib/shipping/supplier-shipping-profile.server"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type SelectionItem = {
   id: string
@@ -34,7 +35,7 @@ const SHELF = 6
 async function loadSelection(): Promise<SelectionItem[]> {
   const ranked = await withPrismaReconnect(() =>
     prisma.affiliateProduct.findMany({
-      where: { ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } },
+      where: withDiscoveryExclusion({ ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } }),
       orderBy: [{ isFeatured: "desc" }, { conversions: "desc" }, { clicks: "desc" }, { updatedAt: "desc" }],
       take: CANDIDATES,
       select: {
