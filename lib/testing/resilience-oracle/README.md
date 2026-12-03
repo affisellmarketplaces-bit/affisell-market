@@ -11,7 +11,7 @@ Layers (each reusable by every domain):
   `paid_on_ineligible_leg`, `paid_after_close`, `eligible_left_unpaid`. Each result is `{ id, count, examples }`.
 - `report.ts` — `affisell.resilience-oracle/v1` JSON (scenario, seed, SHA, invariants, counters) for E's ledger and
   F's cockpit, written when `ORACLE_REPORT_DIR` is set.
-- `prisma-adapter.ts` — the REAL generated client without the native engine (WASM query compiler + pg adapter), for
+- `lib/__tests__/helpers/oracle-prisma-adapter.ts` — the REAL generated client without the native engine (WASM query compiler + pg adapter), for
   sandboxes; CI uses the normal client.
 
 Domains: payouts (process-transfers) — done. Next, same interfaces: refunds (A), agent withdrawals (#79), supplier

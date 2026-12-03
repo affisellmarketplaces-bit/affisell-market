@@ -9,6 +9,9 @@ export type FakeStripeState = {
   faultRate: number
   /** Positive control: `transfers.list` answers nothing from this instant (Date.now()). */
   listBlindAfter: number | null
+  /** transfer_group values whose list call fails (ambiguous Stripe). */
+  listFailGroups: Set<string>
+  reversals: Array<{ id: string; transferId: string; amount: number }>
   counters: { create: number; lost: number; errorBefore: number; slow: number; idempotentReplay: number; idempotencyMismatch: number }
 }
 export const IDEMPOTENCY_WINDOW_MS = 24 * 3600 * 1000
@@ -21,6 +24,8 @@ export function newFakeStripeState(seed = 1, faultRate = 0): FakeStripeState {
     seed,
     faultRate,
     listBlindAfter: null,
+    listFailGroups: new Set(),
+    reversals: [],
     counters: { create: 0, lost: 0, errorBefore: 0, slow: 0, idempotentReplay: 0, idempotencyMismatch: 0 },
   }
 }
@@ -48,15 +53,35 @@ export function fakeStripeClient(s: FakeStripeState) {
     },
     disputes: { list: () => iter([]) },
     transfers: {
-      list: async (q: { transfer_group?: string }) => ({
+      createReversal: async (transferId: string, params: { amount?: number }, opts?: { idempotencyKey?: string }) => {
+        const key = `rev:${opts?.idempotencyKey ?? `${transferId}:${s.reversals.length}`}`
+        const seen = s.keys.get(key)
+        if (seen) return { id: seen.id, amount: params.amount }
+        const t = s.transfers.find((x) => x.id === transferId)
+        if (!t) throw stripeError("StripeInvalidRequestError", 404)
+        const already = s.reversals.filter((r) => r.transferId === transferId).reduce((n, r) => n + r.amount, 0)
+        const amount = Math.min(params.amount ?? t.amount, t.amount - already)
+        if (amount <= 0) throw stripeError("StripeInvalidRequestError", 400)
+        const id = `trr_oracle_${s.reversals.length + 1}`
+        s.reversals.push({ id, transferId, amount })
+        s.keys.set(key, { body: "", id, at: Date.now() })
+        return { id, amount }
+      },
+      list: async (q: { transfer_group?: string }) => {
+        if (q.transfer_group && s.listFailGroups.has(q.transfer_group)) throw stripeError("StripeAPIError", 500)
+        return {
         data:
           s.listBlindAfter !== null && Date.now() >= s.listBlindAfter
             ? []
             : s.transfers
                 .filter((t) => t.transferGroup === q.transfer_group)
-                .map((t) => ({ id: t.id, amount: t.amount, destination: t.destination, reversed: false, metadata: { orderId: t.orderId, role: t.role } })),
+                .map((t) => {
+                  const rev = s.reversals.filter((r) => r.transferId === t.id).reduce((n, r) => n + r.amount, 0)
+                  return { id: t.id, amount: t.amount, amount_reversed: rev, destination: t.destination, reversed: rev >= t.amount, metadata: { orderId: t.orderId, role: t.role } }
+                }),
         has_more: false,
-      }),
+        }
+      },
       create: async (params: Record<string, unknown>, opts: { idempotencyKey: string }) => {
         s.counters.create++
         const fault = pickFault(s)
