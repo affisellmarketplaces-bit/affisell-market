@@ -8,6 +8,7 @@ import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { runAfterResponse } from "@/lib/after-response"
 import { autodsProgressGuard, autodsProgressRank, currentProgressRank } from "@/lib/autods/progress-guard"
+import { attachOrphanAutoDsEvent } from "@/lib/autods/attach-orphan-event.server"
 import { prisma } from "@/lib/prisma"
 
 export type AutoDsTrackingPayload = {
@@ -16,6 +17,8 @@ export type AutoDsTrackingPayload = {
   trackingNumber?: string | null
   trackingUrl?: string | null
   carrier?: string | null
+  /** Our order id echoed by AutoDS — used ONLY to attach an orphan event when the caller verified the signature. */
+  sellSiteOrderId?: string | null
 }
 
 export type ApplyAutoDsTrackingResult = {
@@ -36,13 +39,15 @@ export async function applyAutoDsTrackingUpdate(args: {
   source: AutoDsLogSource
   response?: unknown
   event: string
+  /** True only for a webhook whose AutoDS signature was VERIFIED: allows attaching an orphan event by our order id. */
+  allowAttachBySellSiteOrderId?: boolean
 }): Promise<ApplyAutoDsTrackingResult> {
   const autodsOrderId = args.payload.autodsOrderId.trim()
   if (!autodsOrderId) {
     return { ok: false, skipped: "missing_autods_order_id" }
   }
 
-  const order = await prisma.order.findUnique({
+  const findOrder = () => prisma.order.findUnique({
     where: { autodsOrderId },
     select: {
       id: true,
@@ -58,6 +63,32 @@ export async function applyAutoDsTrackingUpdate(args: {
     },
   })
 
+  let order = await findOrder()
+  // Orphan event (purchase `uncertain`: we never got the AutoDS id): attach it by OUR id, signed webhooks only.
+  const sellSite = args.payload.sellSiteOrderId?.trim()
+  if (!order && sellSite && args.allowAttachBySellSiteOrderId) {
+    const attach = await attachOrphanAutoDsEvent({ orderId: sellSite, autodsOrderId })
+    if (attach.attached) order = await findOrder()
+    if ("blockedWithoutReservation" in attach && attach.blockedWithoutReservation) {
+      // C7: AutoDS held an order with NO blocking reservation on our side (bought through a path without a claim, or a
+      // purchase resolved "absent" by hand). The key is now blocked (no second purchase); a person must check it.
+      await runAfterResponse("autods_order_without_reservation_alert", () =>
+        opsWebhookAlert(
+          `[autods] AutoDS order ${autodsOrderId} exists for our order ${sellSite} WITHOUT a reservation on our side. New purchases of it are now blocked. Check how it was bought and whether a duplicate exists.`,
+        ),
+      )
+    } else if (!attach.attached && attach.reason !== "invalid") {
+      // R3: a SIGNED AutoDS event carrying our id PROVES AutoDS holds an order for it, yet it cannot be attached — e.g.
+      // the purchase was resolved "rejected" by hand (then re-buyable: a second purchase is possible), or the order
+      // already has another AutoDS id (two AutoDS orders). Never silent.
+      console.error("[autods]", { orderId: sellSite, autodsOrderId, result: "orphan_event_unattachable", ...attach })
+      await runAfterResponse("autods_orphan_unattachable_alert", () =>
+        opsWebhookAlert(
+          `[autods] AutoDS order ${autodsOrderId} exists for our order ${sellSite} but cannot be attached (${attach.reason}, claim ${attach.claimStatus ?? "?"}). Check before any new purchase; cancel the duplicate at AutoDS if there is one.`,
+        ),
+      )
+    }
+  }
   if (!order) {
     console.log("[autods]", {
       autodsOrderId,

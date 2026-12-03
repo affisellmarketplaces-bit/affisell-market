@@ -4,6 +4,8 @@ import { z } from "zod"
 import { auth } from "@/auth"
 import { authorizeAdminOrCron } from "@/lib/admin/authorize-admin-or-cron"
 import { fulfillmentOrchestrator } from "@/lib/fulfillment/orchestrator"
+import { appClaimStore } from "@/lib/supplier-purchase/guard.server"
+import { gateHumanFulfilment, humanGateRefusal } from "@/lib/supplier-purchase/human-purchase-gate"
 import { prisma } from "@/lib/prisma"
 import {
   extractShippingCountryIso2FromAddress,
@@ -73,6 +75,17 @@ export async function POST(req: Request, ctx: RouteCtx) {
   if (!sampleOrder) {
     return NextResponse.json({ error: "No order lines" }, { status: 409 })
   }
+
+  // Every order line of the group (not just the sample) passes the human purchase gate.
+  const lineOrders = await prisma.fulfillmentItem.findMany({ where: { fulfillmentGroupId: groupId }, select: { orderId: true } })
+  const gate = await gateHumanFulfilment({
+    orderIds: lineOrders.map((l) => l.orderId),
+    actorId: session.user.id,
+    action: "ship",
+    route: isSupplier ? "fulfillment.tracking.supplier" : "fulfillment.tracking.admin",
+    store: appClaimStore,
+  })
+  if (!gate.allowed) return humanGateRefusal(gate)
 
   const countryIso2 = extractShippingCountryIso2FromAddress(sampleOrder.shippingAddress)
   const carrier = parsed.data.trackingCarrier.trim()

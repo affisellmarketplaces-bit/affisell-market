@@ -1,5 +1,16 @@
 {
   "version": 1,
   "$comment": "Pending migrations a Vercel PREVIEW (staging database only) may build without. Production and local runs ignore this file and stay strict. Each entry needs a reason and a test proving the code is fail-closed while the migration is missing. An undeclared pending migration blocks the Preview. See docs/DEPLOY-SCHEMA-CHANGES.md.",
-  "previewMayRunWithout": {}
+  "previewMayRunWithout": {
+    "20261127120000_supplier_purchase_claim": {
+      "why": "new isolated table; while it is missing every supplier purchase is refused (claim store unavailable) and checkout closes channels whose quota cannot be read — nothing is sent, paid or half-written",
+      "proofTest": "lib/__tests__/supplier-purchase-gate.test.ts",
+      "proofTitle": "claim store down → refused, never sent"
+    },
+    "20261203090000_supplier_purchase_sent_reference": {
+      "why": "new isolated table; while it is missing every supplier purchase that records a sent reference is refused before any call (claim released as rejected = nothing created): nothing is sent, paid or half-written",
+      "proofTest": "lib/__tests__/supplier-purchase-gate.test.ts",
+      "proofTitle": "sent references table missing / store down → nothing sent, claim released as rejected"
+    }
+  }
 }

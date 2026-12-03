@@ -19,6 +19,7 @@ import { opsWebhookAlert } from "@/lib/ops-webhook"
 import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { prisma } from "@/lib/prisma"
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
+import { redactSupplierPayload } from "@/lib/suppliers/redact-supplier-payload"
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
 
 export const runtime = "nodejs"
@@ -109,7 +110,7 @@ export async function POST(req: NextRequest) {
     where: { id: job.id },
     data: {
       status: prismaStatus,
-      rawResponse: json as Prisma.InputJsonValue,
+      rawResponse: redactSupplierPayload(json) as Prisma.InputJsonValue, // W2: no buyer personal data kept
       processedAt: new Date(),
     },
   })
