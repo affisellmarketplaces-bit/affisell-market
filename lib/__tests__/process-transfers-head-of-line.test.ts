@@ -29,6 +29,11 @@ vi.mock("@/lib/prisma", () => ({
 
 import { runProcessTransfersJob, TRANSFER_JOB_MAX_ACTED, TRANSFER_JOB_SCAN_CAP } from "@/lib/transfers/process-transfers"
 
+// The payout gate (lib/finance/payout-gate.ts) has its own tests; here it lets every run through.
+vi.mock("@/lib/finance/payout-gate.server", () => ({
+  evaluatePayoutGateForRun: async () => ({ mode: "observe", verdict: "PASS", allowed: true, generatedAt: null, reasons: [], alert: false }),
+}))
+
 const make = (n: number, start = 0) =>
   Array.from({ length: n }, (_, i) => ({ id: `att_${String(start + i).padStart(4, "0")}`, createdAt: new Date(1_700_000_000_000 + (start + i) * 1000) }))
 
