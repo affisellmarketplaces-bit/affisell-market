@@ -4,6 +4,7 @@ import Stripe from "stripe"
 import { getStripeClient } from "@/lib/stripe"
 import { prisma } from "@/lib/prisma"
 import type { SupplierGroup } from "@/lib/auto-order/types"
+import { payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 
 export type PaymentResult = {
   ok: boolean
@@ -70,6 +71,9 @@ async function payStripeConnect(args: {
 
   const amount = args.group.totalCostCents
   if (amount < 1) return { ok: true, reference: "zero_transfer" }
+
+  const gate = await payoutGateForMoneyOut("auto_order_supplier_payment")
+  if (!gate.allowed) return { ok: false, error: "payouts_paused" }
 
   try {
     const stripe = getStripeClient()

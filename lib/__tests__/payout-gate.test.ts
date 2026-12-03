@@ -127,3 +127,65 @@ describe("payout gate — wired into the transfer job", () => {
     expect(r).toMatchObject({ success: 0, failed: 0, scanned: 0, gate: { allowed: false, verdict: "BLOCK" } })
   })
 })
+
+describe("payout gate — per-call money-out paths (shared, cached decision)", () => {
+  it("off / observe: nothing computed, always allowed", async () => {
+    const { payoutGateForMoneyOut, __resetMoneyOutGateForTests } = await import("@/lib/finance/payout-gate.server")
+    __resetMoneyOutGateForTests()
+    const evaluate = vi.fn()
+    for (const mode of ["off", "observe"] as const) {
+      expect((await payoutGateForMoneyOut("lightning", { mode, evaluate })).allowed).toBe(true)
+    }
+    expect(evaluate).not.toHaveBeenCalled()
+  })
+
+  it("warn / enforce: one computation shared by concurrent calls, reused < 5 min, recomputed after", async () => {
+    const { payoutGateForMoneyOut, __resetMoneyOutGateForTests } = await import("@/lib/finance/payout-gate.server")
+    __resetMoneyOutGateForTests()
+    const blocked = decidePayoutGate({ mode: "enforce", result: result({ [first]: "BLOCKED" }), now: NOW })
+    const evaluate = vi.fn(async () => blocked)
+    const calls = await Promise.all(
+      ["agent_withdrawal", "lightning", "legion_referral_override"].map((p) => payoutGateForMoneyOut(p, { mode: "enforce", now: NOW, evaluate })),
+    )
+    expect(calls.every((d) => d.allowed === false)).toBe(true)
+    expect(evaluate).toHaveBeenCalledTimes(1)
+    await payoutGateForMoneyOut("lightning", { mode: "enforce", now: new Date(NOW.getTime() + 4 * 60_000), evaluate })
+    expect(evaluate).toHaveBeenCalledTimes(1)
+    await payoutGateForMoneyOut("lightning", { mode: "enforce", now: new Date(NOW.getTime() + 6 * 60_000), evaluate })
+    expect(evaluate).toHaveBeenCalledTimes(2)
+  })
+
+  it("a cached decision of another mode is not reused (switching warn → enforce takes effect at once)", async () => {
+    const { payoutGateForMoneyOut, __resetMoneyOutGateForTests } = await import("@/lib/finance/payout-gate.server")
+    __resetMoneyOutGateForTests()
+    const evaluate = vi.fn(async ({ mode }: { mode?: string }) =>
+      decidePayoutGate({ mode: mode as "warn" | "enforce", result: result({ [first]: "BLOCKED" }), now: NOW }),
+    )
+    expect((await payoutGateForMoneyOut("p", { mode: "warn", now: NOW, evaluate: evaluate as never })).allowed).toBe(true)
+    expect((await payoutGateForMoneyOut("p", { mode: "enforce", now: NOW, evaluate: evaluate as never })).allowed).toBe(false)
+  })
+})
+
+describe("invariant — every Stripe transfer creation is behind the payout gate", () => {
+  it("each file calling transfers.create checks the gate BEFORE the first call (the job checks it at run start)", async () => {
+    const { execSync } = await import("node:child_process")
+    const { readFileSync } = await import("node:fs")
+    const files = execSync("git grep -l 'transfers.create(' -- lib app ':!lib/__tests__' || true", { encoding: "utf8" })
+      .split("\n")
+      .filter((f) => /\.(ts|tsx)$/.test(f))
+    expect(files.length).toBeGreaterThanOrEqual(7)
+    const missing: string[] = []
+    for (const f of files) {
+      const src = readFileSync(f, "utf8")
+      const create = src.indexOf("transfers.create(")
+      // process-transfers: the per-attempt function sits above the job in the file; the job judges the gate at run start.
+      if (f === "lib/transfers/process-transfers.ts") {
+        if (!/const gate = await \(options\?\.gate \?\? \(\(job: string\) => evaluatePayoutGateForRun\(\{ job \}\)\)\)\(metric\)/.test(src)) missing.push(f)
+        continue
+      }
+      const gate = src.indexOf("payoutGateForMoneyOut(")
+      if (gate < 0 || gate > create) missing.push(f)
+    }
+    expect(missing).toEqual([])
+  })
+})

@@ -98,3 +98,53 @@ export async function evaluatePayoutGateForRun(deps: {
 export function __resetPayoutGateAlertsForTests() {
   lastAlertAt.clear()
 }
+
+/**
+ * Per-call money-out paths (agent withdrawal, Lightning, Legion override, auto-order supplier payment, blind dropship):
+ * one transfer per call, so the preflight is NOT recomputed per call. The decision is shared per instance for at most
+ * `MONEY_OUT_GATE_CACHE_MS` (< the 15-min age limit) and one computation is in flight at a time. In `off` / `observe`
+ * nothing is computed on these paths (they must not pay the preflight's latency for a log line); in `warn` / `enforce`
+ * the real decision applies. A path refused here must leave nothing half-done: each call site checks BEFORE any write.
+ */
+export const MONEY_OUT_GATE_CACHE_MS = 5 * 60 * 1000
+
+let moneyOutCache: { decision: PayoutGateDecision; atMs: number } | null = null
+let moneyOutInflight: Promise<PayoutGateDecision> | null = null
+
+export class PayoutsPausedError extends Error {
+  constructor(
+    readonly path: string,
+    readonly reasons: string[],
+  ) {
+    super(`payouts_paused: the payout preflight is BLOCKED (${reasons.join(", ") || "unknown"}) — ${path} not paid`)
+    this.name = "PayoutsPausedError"
+  }
+}
+
+export async function payoutGateForMoneyOut(
+  path: string,
+  deps: { mode?: PayoutGateMode; now?: Date; evaluate?: typeof evaluatePayoutGateForRun } = {},
+): Promise<PayoutGateDecision> {
+  const mode = deps.mode ?? payoutGateMode(process.env.PAYOUT_PREFLIGHT_GATE)
+  const now = deps.now ?? new Date()
+  if (mode === "off" || mode === "observe") {
+    return { mode, verdict: "SKIPPED", allowed: true, generatedAt: null, reasons: [], alert: false }
+  }
+  if (moneyOutCache && moneyOutCache.decision.mode === mode && now.getTime() - moneyOutCache.atMs < MONEY_OUT_GATE_CACHE_MS) {
+    const d = moneyOutCache.decision
+    if (!d.allowed) console.warn("[payout-gate]", { job: `money_out:${path}`, mode, verdict: d.verdict, allowed: false, cached: true })
+    return d
+  }
+  moneyOutInflight ??= (deps.evaluate ?? evaluatePayoutGateForRun)({ job: `money_out:${path}`, mode, now }).finally(() => {
+    moneyOutInflight = null
+  })
+  const decision = await moneyOutInflight
+  moneyOutCache = { decision, atMs: now.getTime() }
+  return decision
+}
+
+/** Tests only. */
+export function __resetMoneyOutGateForTests() {
+  moneyOutCache = null
+  moneyOutInflight = null
+}

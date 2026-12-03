@@ -7,6 +7,7 @@ import { buildSupplierAdapterFromConfig } from "@/lib/suppliers/build-rest-adapt
 import type { BlindCreateOrderInput, BlindSupplierAddress } from "@/lib/suppliers/types"
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
+import { PayoutsPausedError, payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 
 function asAddress(raw: unknown): BlindSupplierAddress {
   const o = (raw ?? {}) as Record<string, unknown>
@@ -28,6 +29,9 @@ async function maybeStripeTransferToSupplier(args: {
   orderId: string
 }): Promise<void> {
   if (args.amountCents < 1) return
+  // A paused payout throws: the caller marks the order awaiting_manual_payment and alerts (nothing is lost).
+  const gate = await payoutGateForMoneyOut("blind_dropship_supplier")
+  if (!gate.allowed) throw new PayoutsPausedError("blind_dropship_supplier", gate.reasons)
   const stripe = getStripeClient()
   await stripe.transfers.create({
     amount: args.amountCents,
