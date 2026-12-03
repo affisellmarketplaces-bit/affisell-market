@@ -655,7 +655,25 @@ async function processOneAttempt(
       await syncOnboardingFailure(attempt.destination)
     }
 
-    const terminal = nextAttempts >= MAX_ATTEMPTS
+    // FIN-06: only an error that PROVES Stripe created nothing may consume the attempt and, at the cap, end it FAILED.
+    // A connection error, a Stripe 5xx, a timeout or ANY error after the create call (ledger write, crash…) leaves the
+    // outcome unknown: the transfer may exist. Such an attempt stays PENDING and scannable (attempts capped below the
+    // limit); the next run first searches Stripe for an earlier transfer of this leg (adopted, never paid twice), else
+    // retries under the same idempotency key. It is never turned into a definitive failure that someone would "redo".
+    const provenNotCreated = isProvenNotCreated(error, errorCode)
+    const terminal = provenNotCreated && nextAttempts >= MAX_ATTEMPTS
+    const recordedAttempts = provenNotCreated ? nextAttempts : Math.min(nextAttempts, MAX_ATTEMPTS - 1)
+    if (!provenNotCreated) {
+      errorCode = errorCode ? `OUTCOME_UNKNOWN:${errorCode}` : "OUTCOME_UNKNOWN"
+      logStripeWebhookError({
+        level: "error",
+        metric: "transfer_outcome_unknown",
+        orderId: attempt.orderId,
+        role: attempt.role,
+        errorCode,
+        attempts: nextAttempts,
+      })
+    }
 
     // Conditional — two reasons, one rule: (1) a racing rail (Lightning, A3 hotfix #13) may have recorded this leg SUCCESS
     // while our Stripe call failed (shared idempotency key, other parameters = idempotency error); (2) another run of this
@@ -666,7 +684,7 @@ async function processOneAttempt(
         status: terminal ? "FAILED" : "PENDING",
         errorCode,
         errorMessage,
-        attempts: nextAttempts,
+        attempts: recordedAttempts,
         lastAttemptAt: now,
       },
     })
@@ -685,7 +703,7 @@ async function processOneAttempt(
       orderId: attempt.orderId,
       role: attempt.role,
       errorCode,
-      attempts: nextAttempts,
+      attempts: recordedAttempts,
       status: terminal ? "FAILED" : "PENDING",
     })
 
@@ -805,4 +823,25 @@ export async function runProcessTransfersJob(options?: {
   }
 
   return { processed, success, failed, held, scanned, duration_ms }
+}
+
+/** Stripe error types that guarantee no transfer was created (the request was refused before any money moved). */
+const NOT_CREATED_STRIPE_TYPES = new Set([
+  "StripeInvalidRequestError",
+  "StripeCardError",
+  "StripePermissionError",
+  "StripeAuthenticationError",
+  "StripeIdempotencyError",
+  "StripeRateLimitError",
+])
+
+/**
+ * FIN-06. True only when the failure proves Stripe created nothing. Everything else — connection errors, Stripe API
+ * (5xx) errors, timeouts, unknown or non-Stripe errors (thrown after the create call, e.g. while recording it) — is an
+ * unknown outcome. Pure.
+ */
+export function isProvenNotCreated(error: unknown, errorCode: string | null): boolean {
+  if (errorCode === "AFFILIATE_ONBOARDING_REQUIRED") return true
+  const type = (error as { type?: unknown } | null)?.type
+  return typeof type === "string" && NOT_CREATED_STRIPE_TYPES.has(type)
 }

@@ -239,6 +239,37 @@ describe("runProcessTransfersJob — last-line money guard", () => {
     expect(updates.some((u) => u.status === "PENDING" && u.attempts === 1)).toBe(true)
   })
 
+  // FIN-06: an unknown outcome is never turned into a definitive failure (the transfer may exist).
+  it("FIN-06: a connection error at the LAST attempt keeps the leg PENDING and scannable (outcome unknown)", async () => {
+    transfersCreate.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("socket hang up"), { type: "StripeConnectionError" })
+    })
+    await runOnce(attempt({ attempts: 2 }))
+    const last = updates.at(-1)!
+    expect(last.status).toBe("PENDING")
+    expect(last.attempts).toBe(2)
+    expect(String(last.errorCode)).toMatch(/^OUTCOME_UNKNOWN/)
+  })
+
+  it("FIN-06: an error AFTER the transfer was created (ledger write) never ends the leg FAILED", async () => {
+    const { recordStripePayoutSettlement } = await import("@/lib/payout-settlement")
+    ;(recordStripePayoutSettlement as unknown as { mockImplementationOnce: (f: () => never) => void }).mockImplementationOnce(() => {
+      throw new Error("connection terminated")
+    })
+    await runOnce(attempt({ attempts: 2 }))
+    expect(transfersCreate).toHaveBeenCalledTimes(1)
+    expect(updates.some((u) => u.status === "FAILED")).toBe(false)
+    expect(updates.at(-1)).toMatchObject({ status: "PENDING", attempts: 2, errorCode: "OUTCOME_UNKNOWN" })
+  })
+
+  it("FIN-06: a refusal that proves nothing was created still ends FAILED at the cap, as before", async () => {
+    transfersCreate.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("No such destination"), { type: "StripeInvalidRequestError", code: "resource_missing" })
+    })
+    await runOnce(attempt({ attempts: 2 }))
+    expect(updates.at(-1)).toMatchObject({ status: "FAILED", attempts: 3 })
+  })
+
   it("sends a normal transfer with a stable idempotency key", async () => {
     await runOnce(attempt())
     expect(transfersCreate).toHaveBeenCalledTimes(1)
