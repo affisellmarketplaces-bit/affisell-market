@@ -52,6 +52,15 @@ async function first<T>(it: AsyncIterable<T>): Promise<T | null> {
  * in a server-enforced read-only session). Each part fails on its own: its check is then BLOCKED with the error, the
  * others still run.
  */
+/** PENDING, not held, attempts left, order likely eligible; "since" = when it became eligible (or was created). */
+export const PAYOUT_QUEUE_SQL = `SELECT count(*)::int AS "n", sum(t."amountCents")::bigint AS "cents",
+  min(GREATEST(t."createdAt", COALESCE(o."payoutEligibleAt", t."createdAt"))) AS "since"
+FROM "TransferAttempt" t JOIN "Order" o ON o."id" = t."orderId"
+WHERE t."status" = 'PENDING' AND t."attempts" < 3 AND (t."errorCode" IS NULL OR NOT (t."errorCode" = ANY($1::text[])))
+  AND lower(o."status") IN ('paid', 'shipped', 'delivered')
+  AND o."paymentSettlementStatus"::text NOT IN ('REFUNDED', 'REFUND_PENDING_CLAWBACK', 'CANCELLED')
+  AND (o."payoutEligibleAt" <= now() OR (o."deliveredAt" IS NOT NULL AND o."deliveryConfirmedAt" IS NOT NULL))`
+
 export async function gatherPayoutPreflight(args: {
   stripe: PreflightStripe | null
   db: RawQueryable | null
@@ -69,6 +78,7 @@ export async function gatherPayoutPreflight(args: {
     disputes: null,
     freshness: null,
     heldTransfers: null,
+    payoutQueue: null,
     errors: {},
   }
   const errors = input.errors!
@@ -117,7 +127,7 @@ export async function gatherPayoutPreflight(args: {
 
   const db = args.db
   if (!db) {
-    for (const k of ["invariants", "consistency", "refunds", "disputes", "freshness", "heldTransfers"] as const) {
+    for (const k of ["invariants", "consistency", "refunds", "disputes", "freshness", "heldTransfers", "payoutQueue"] as const) {
       errors[k] ??= "no database URL"
     }
     return input
@@ -133,6 +143,18 @@ export async function gatherPayoutPreflight(args: {
     )
   } catch (e) {
     errors.heldTransfers = errText(e)
+  }
+
+  // Payout freshness: not windowed either. Same approximation of the release gate as the read-only starvation report.
+  try {
+    const [row] = await q<Array<{ n: number; cents: number | null; since: Date | null }>>(PAYOUT_QUEUE_SQL, [...HELD_TRANSFER_CODES])
+    input.payoutQueue = {
+      eligibleWaiting: Number(row?.n ?? 0),
+      centsWaiting: Number(row?.cents ?? 0),
+      oldestEligibleSince: row?.since ? new Date(row.since).toISOString() : null,
+    }
+  } catch (e) {
+    errors.payoutQueue = errText(e)
   }
 
   try {
