@@ -48,6 +48,7 @@ describe("financial safety nets — never scheduled by GitHub alone", () => {
     "/api/cron/reconcile-refunds",
     "/api/cron/reconcile-disputes",
     "/api/cron/stripe-health",
+    "/api/cron/payout-preflight",
   ]
   it.each(FINANCE)("%s is scheduled by Vercel Cron and authenticates the cron call", (path) => {
     expect(scheduled.has(path)).toBe(true)
