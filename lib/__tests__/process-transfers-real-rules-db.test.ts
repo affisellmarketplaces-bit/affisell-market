@@ -200,4 +200,75 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
     expect(byKind.delivered_eligible.paid).toBeGreaterThan(0)
     vi.useRealTimers()
   })
+
+  /**
+   * Closed-order hardening (deterministic, no random faults): the money already left for the AFFILIATE leg (a lost
+   * response recorded as an error), then a FULL refund arrives — twice (webhook replay), while two schedulers run.
+   */
+  it("closed order: adopt once, recover once, carry partial reversals, refuse a foreign currency, survive a failed reversal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const rate = fake.faultRate
+    fake.faultRate = 0
+    const now = Date.now()
+    type Case = "replay_concurrent" | "partly_reversed" | "foreign_currency" | "reversal_fails"
+    const cases: Case[] = ["replay_concurrent", "partly_reversed", "foreign_currency", "reversal_fails"]
+    const made: Array<{ id: string; c: Case; charge: string; tr: string }> = []
+    for (const c of cases) {
+      const o = await seed("delivered_eligible", 100 + cases.indexOf(c), now)
+      const tr = `tr_lost_${c}`
+      fake.transfers.push({ id: tr, orderId: o.id, role: "AFFILIATE", amount: 1000, destination: "acct_rr_a", transferGroup: o.id, createdAt: now - 3600_000, currency: c === "foreign_currency" ? "gbp" : "eur" })
+      if (c === "partly_reversed") fake.reversals.push({ id: "trr_pre", transferId: tr, amount: 400 })
+      if (c === "reversal_fails") fake.reversalFailIds.add(tr)
+      // as the job leaves it after a lost response: still PENDING, one attempt, an error, no transfer id
+      await prisma.transferAttempt.updateMany({ where: { orderId: o.id, role: "AFFILIATE" }, data: { attempts: 1, errorCode: "StripeConnectionError", lastAttemptAt: new Date(now - 3600_000) } as never })
+      made.push({ id: o.id, c, charge: o.charge, tr })
+    }
+    vi.setSystemTime(now + 10 * 60_000) // past the 5-minute lease
+    const refundOf = (m: (typeof made)[number]) => {
+      const refund = { id: `re_${m.id}`, amount: 13_000, status: "succeeded", metadata: { orderId: m.id } }
+      fake.refundsByCharge.set(m.charge, [{ id: refund.id, amount: refund.amount, status: refund.status, orderId: m.id }])
+      return refunded({
+        id: m.charge, object: "charge", amount: 13_000, amount_refunded: 13_000, refunded: true, currency: "eur",
+        payment_intent: `pi_${m.charge.slice(3)}`, refunds: { object: "list", data: [refund], has_more: false },
+      } as never)
+    }
+    // the full refund webhook, delivered twice, racing two scheduler runs
+    await Promise.allSettled([
+      ...made.flatMap((m) => [refundOf(m), refundOf(m)]),
+      job({ metric: "github" } as never),
+      job({ metric: "vercel" } as never),
+    ])
+    for (const m of made) await refundOf(m) // late replay
+    await Promise.all([job({ metric: "github" } as never), job({ metric: "vercel" } as never)])
+
+    const out: Record<string, unknown> = {}
+    for (const m of made) {
+      const att = (await prisma.transferAttempt.findFirst({ where: { orderId: m.id, role: "AFFILIATE" } })) as unknown as {
+        status: string; errorCode: string | null; stripeTransferId: string | null; reversedAmountCents: number
+      }
+      const transfers = fake.transfers.filter((t) => t.orderId === m.id && t.role === "AFFILIATE")
+      const reversed = fake.reversals.filter((r) => r.transferId === m.tr).reduce((n, r) => n + r.amount, 0)
+      out[m.c] = { status: att.status, code: att.errorCode, adopted: att.stripeTransferId, ledgerReversed: att.reversedAmountCents, stripeReversed: reversed, transfers: transfers.length }
+      expect(transfers, `${m.c}: never a second transfer`).toHaveLength(1)
+      expect(reversed, `${m.c}: never reversed beyond the transfer`).toBeLessThanOrEqual(1000)
+      if (m.c === "replay_concurrent" || m.c === "partly_reversed") {
+        expect(att).toMatchObject({ status: "SUCCESS", stripeTransferId: m.tr })
+        expect(reversed, `${m.c}: recovered exactly once, in full`).toBe(1000)
+      }
+      if (m.c === "foreign_currency") {
+        expect(att).toMatchObject({ status: "PENDING", errorCode: "CLOSE_TRANSFER_CURRENCY_MISMATCH", stripeTransferId: null })
+        expect(reversed).toBe(0)
+      }
+      if (m.c === "reversal_fails") {
+        // the truth is recorded (money left), recovery could not happen: visible, never silently closed
+        expect(att).toMatchObject({ status: "SUCCESS", stripeTransferId: m.tr })
+        expect(reversed).toBe(0)
+        const o = (await prisma.order.findUnique({ where: { id: m.id } })) as unknown as { paymentSettlementStatus: string }
+        out[m.c] = { ...(out[m.c] as object), settlement: o.paymentSettlementStatus }
+      }
+    }
+    console.log("[oracle closed-order hardening]", JSON.stringify(out))
+    fake.faultRate = rate
+    vi.useRealTimers()
+  })
 })

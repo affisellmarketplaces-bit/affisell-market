@@ -1,6 +1,6 @@
 /** Deterministic, fault-injecting Stripe double (see README). Shapes follow the real SDK where the code reads them. */
 export type Fault = "ok" | "lost_response" | "error_before" | "slow"
-export type FakeTransfer = { id: string; orderId: string; role: string; amount: number; destination: string; transferGroup: string | null; createdAt: number }
+export type FakeTransfer = { id: string; orderId: string; role: string; amount: number; destination: string; transferGroup: string | null; createdAt: number; currency?: string }
 export type FakeStripeState = {
   transfers: FakeTransfer[]
   keys: Map<string, { body: string; id: string; at: number }>
@@ -12,6 +12,8 @@ export type FakeStripeState = {
   /** transfer_group values whose list call fails (ambiguous Stripe). */
   listFailGroups: Set<string>
   reversals: Array<{ id: string; transferId: string; amount: number }>
+  /** Transfers whose reversal fails (Stripe error) — recovery failure scenarios. */
+  reversalFailIds: Set<string>
   counters: { create: number; lost: number; errorBefore: number; slow: number; idempotentReplay: number; idempotencyMismatch: number }
 }
 export const IDEMPOTENCY_WINDOW_MS = 24 * 3600 * 1000
@@ -26,6 +28,7 @@ export function newFakeStripeState(seed = 1, faultRate = 0): FakeStripeState {
     listBlindAfter: null,
     listFailGroups: new Set(),
     reversals: [],
+    reversalFailIds: new Set(),
     counters: { create: 0, lost: 0, errorBefore: 0, slow: 0, idempotentReplay: 0, idempotencyMismatch: 0 },
   }
 }
@@ -59,6 +62,7 @@ export function fakeStripeClient(s: FakeStripeState) {
         if (seen) return { id: seen.id, amount: params.amount }
         const t = s.transfers.find((x) => x.id === transferId)
         if (!t) throw stripeError("StripeInvalidRequestError", 404)
+        if (s.reversalFailIds.has(transferId)) throw stripeError("StripeAPIError", 500)
         const already = s.reversals.filter((r) => r.transferId === transferId).reduce((n, r) => n + r.amount, 0)
         const amount = Math.min(params.amount ?? t.amount, t.amount - already)
         if (amount <= 0) throw stripeError("StripeInvalidRequestError", 400)
@@ -77,7 +81,7 @@ export function fakeStripeClient(s: FakeStripeState) {
                 .filter((t) => t.transferGroup === q.transfer_group)
                 .map((t) => {
                   const rev = s.reversals.filter((r) => r.transferId === t.id).reduce((n, r) => n + r.amount, 0)
-                  return { id: t.id, amount: t.amount, amount_reversed: rev, destination: t.destination, reversed: rev >= t.amount, metadata: { orderId: t.orderId, role: t.role } }
+                  return { id: t.id, amount: t.amount, amount_reversed: rev, currency: t.currency ?? "eur", destination: t.destination, reversed: rev >= t.amount, metadata: { orderId: t.orderId, role: t.role } }
                 }),
         has_more: false,
         }

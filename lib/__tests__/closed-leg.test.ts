@@ -33,7 +33,13 @@ describe("closed leg — PROPOSAL for A: ask Stripe before closing a leg that ma
   it("sent, no transfer, complete list → close", async () => expect(await closedLegVerdict(leg())).toEqual({ kind: "close" }))
   it("sent, one matching transfer → adopt it (no second transfer)", async () => {
     st.list = [tr()]
-    expect(await closedLegVerdict(leg())).toEqual({ kind: "adopt", transfer: { id: "tr_1", amount: 1000, reversed: false } })
+    expect(await closedLegVerdict(leg())).toEqual({ kind: "adopt", transfer: { id: "tr_1", amount: 1000, reversed: false, amountReversed: 0 } })
+  })
+  it("a transfer in another currency is held, a partly reversed one is adopted with what was already reversed", async () => {
+    st.list = [tr({ currency: "gbp" })]
+    expect(await closedLegVerdict(leg())).toMatchObject({ kind: "in_doubt", code: "CLOSE_TRANSFER_CURRENCY_MISMATCH" })
+    st.list = [tr({ currency: "eur", amount_reversed: 400 })]
+    expect(await closedLegVerdict(leg())).toMatchObject({ kind: "adopt", transfer: { id: "tr_1", amountReversed: 400 } })
   })
   it("a transfer to another account or another role is NOT this leg's", async () => {
     st.list = [tr({ destination: "acct_other" }), tr({ id: "tr_2", metadata: { role: "SUPPLIER" } })]
