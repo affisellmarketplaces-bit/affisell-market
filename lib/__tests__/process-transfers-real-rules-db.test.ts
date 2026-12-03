@@ -21,8 +21,9 @@ vi.mock("@/lib/ops-webhook", () => ({ opsWebhookAlert: vi.fn(async () => {}) }))
 vi.mock("@/lib/transfers/split-slack-alert", () => ({ alertSplitTransferFailed: vi.fn(async () => {}) }))
 vi.mock("@/lib/legion/pay-referral-override", () => ({ payLegionOverrideForOrder: async () => ({ paid: false }) }))
 vi.mock("@/lib/stripe-marketplace-commission-split", () => ({ assertTransfersActive: async () => {} }))
+vi.mock("@/lib/emails/notify-order-cancelled", () => ({ notifyOrderCancelled: vi.fn(async () => {}) }))
 vi.mock("@/lib/prisma", async (importOriginal) => {
-  const { adapterPrismaFromEnv } = await import("@/lib/testing/resilience-oracle/prisma-adapter")
+  const { adapterPrismaFromEnv } = await import("@/lib/__tests__/helpers/oracle-prisma-adapter")
   const p = adapterPrismaFromEnv()
   return p ? { prisma: p, default: p, fulfillmentPrisma: p } : importOriginal()
 })
@@ -40,6 +41,7 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
   let prisma: (typeof import("@/lib/prisma"))["prisma"]
   let job: (typeof import("@/lib/transfers/process-transfers"))["runProcessTransfersJob"]
   let rule: (typeof import("@/lib/order-transfer-gating"))["evaluateTransferReleaseForRole"]
+  let refunded: (typeof import("@/lib/stripe-charge-refunded"))["handleStripeChargeRefunded"]
   let fake: import("@/lib/testing/resilience-oracle/fake-stripe").FakeStripeState
   const ids = { supplier: "", affiliate: "", product: "", listing: "" }
 
@@ -47,6 +49,7 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
     ;({ prisma } = await import("@/lib/prisma"))
     ;({ runProcessTransfersJob: job } = await import("@/lib/transfers/process-transfers"))
     ;({ evaluateTransferReleaseForRole: rule } = await import("@/lib/order-transfer-gating"))
+    ;({ handleStripeChargeRefunded: refunded } = await import("@/lib/stripe-charge-refunded"))
     await import("@/lib/stripe")
     fake = S.state as typeof fake
     const sup = await prisma.user.create({ data: { email: `${stamp}-s@affisell.test`, role: "SUPPLIER", name: "s", stripeAccountId: "acct_rr_s", referralCode: `${stamp}s` } as never })
@@ -60,10 +63,18 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
     if (prisma) await prisma.$disconnect()
   })
 
-  type Kind = "unshipped" | "shipped" | "delivered_eligible" | "delivered_not_yet" | "refunded_mid" | "preexisting_transfer"
+  type Kind =
+    | "unshipped"
+    | "shipped"
+    | "delivered_eligible"
+    | "delivered_not_yet"
+    | "refunded_mid"
+    | "preexisting_transfer"
+    | "closed_list_fails" // refunded after a run; Stripe's list errors for this order → held, never re-paid
+    | "closed_other_leg_transfer" // closed; a transfer to ANOTHER account exists in the group → not adopted
   async function seed(kind: Kind, i: number, now: number) {
     const shipped = kind !== "unshipped"
-    const delivered = kind === "delivered_eligible" || kind === "delivered_not_yet" || kind === "refunded_mid" || kind === "preexisting_transfer"
+    const delivered = !["unshipped", "shipped"].includes(kind)
     const o = await prisma.order.create({
       data: {
         productId: ids.product, affiliateProductId: ids.listing, supplierId: ids.supplier, affiliateId: ids.affiliate,
@@ -86,6 +97,12 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
         { orderId: o.id, role: "AFFILIATE", destination: "acct_rr_a", amountCents: 1000, status: "PENDING" },
       ] as never,
     })
+    if (kind === "closed_other_leg_transfer") {
+      // already tried once (attempt consumed); the group holds a transfer to someone else (never this leg's)
+      await prisma.transferAttempt.updateMany({ where: { orderId: o.id, role: "AFFILIATE" }, data: { attempts: 1, errorCode: "earlier_error" } as never })
+      fake.transfers.push({ id: `tr_other_${i}`, orderId: o.id, role: "OTHER_LEG", amount: 1000, destination: "acct_someone_else", transferGroup: o.id, createdAt: now - 2 * DAY })
+      await prisma.order.update({ where: { id: o.id }, data: { status: "refunded", paymentSettlementStatus: "REFUNDED" } as never })
+    }
     if (kind === "preexisting_transfer") {
       // money already left in an earlier run that crashed before recording it, more than 24 h ago
       fake.transfers.push({ id: `tr_pre_${i}`, orderId: o.id, role: "SUPPLIER", amount: 7500, destination: "acct_rr_s", transferGroup: o.id, createdAt: now - 3 * DAY })
@@ -96,18 +113,26 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
   it("each leg is paid iff the production rule allows it, once, to the right account, never after a refund", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     const t0 = Date.now()
-    const kinds: Kind[] = ["unshipped", "shipped", "delivered_eligible", "delivered_not_yet", "refunded_mid", "preexisting_transfer"]
+    const kinds: Kind[] = ["unshipped", "shipped", "delivered_eligible", "delivered_not_yet", "refunded_mid", "preexisting_transfer", "closed_list_fails", "closed_other_leg_transfer"]
     const orders: Array<{ id: string; kind: Kind; charge: string }> = []
     for (const k of kinds) for (let i = 0; i < 6; i++) orders.push(await seed(k, i, t0))
     const closedAt = new Map<string, number>()
+    for (const o of orders.filter((x) => x.kind === "closed_other_leg_transfer")) closedAt.set(o.id, t0)
     for (let r = 0; r < 8; r++) {
       vi.setSystemTime(t0 + r * 6 * 60_000 + (r >= 4 ? 25 * 3600_000 : 0))
       if (r === 1) {
         // the buyer is refunded in full between two runs (webhook + Stripe agree)
-        for (const o of orders.filter((x) => x.kind === "refunded_mid")) {
-          await prisma.order.update({ where: { id: o.id }, data: { status: "refunded", paymentSettlementStatus: "REFUNDED" } as never })
-          fake.refundsByCharge.set(o.charge, [{ id: `re_${o.id}`, amount: 13_000, status: "succeeded", orderId: o.id }])
+        for (const o of orders.filter((x) => x.kind === "refunded_mid" || x.kind === "closed_list_fails")) {
+          const refund = { id: `re_${o.id}`, amount: 13_000, status: "succeeded", metadata: { orderId: o.id } }
+          fake.refundsByCharge.set(o.charge, [{ id: refund.id, amount: refund.amount, status: refund.status, orderId: o.id }])
+          if (o.kind === "closed_list_fails") fake.listFailGroups.add(o.id)
           closedAt.set(o.id, Date.now())
+          // the PRODUCTION charge.refunded handler (refund rows, order closed, transfers reversed, clawback ledger)
+          const out = await refunded({
+            id: o.charge, object: "charge", amount: 13_000, amount_refunded: 13_000, refunded: true, currency: "eur",
+            payment_intent: `pi_${o.charge.slice(3)}`, refunds: { object: "list", data: [refund], has_more: false },
+          } as never)
+          void out
         }
       }
       await Promise.all([job({ metric: "github" } as never), job({ metric: "vercel" } as never)])
@@ -135,8 +160,10 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
             }).eligible,
       })),
     )
-    const inv = payoutInvariants(legs, fake.transfers)
-    const report = oracleReport("payouts-real-rules-two-schedulers", 11, inv, { ...fake.counters, legs: legs.length })
+    // A leg kept on hold for a person (list failed) is the expected answer, not a loss: judged separately below.
+    const heldForPerson = new Set(orders.filter((o) => o.kind === "closed_list_fails").map((o) => o.id))
+    const inv = payoutInvariants(legs.filter((l) => !heldForPerson.has(l.orderId)), fake.transfers, fake.reversals)
+    const report = oracleReport("payouts-real-rules-two-schedulers", 11, inv, { ...fake.counters, legs: legs.length, reversals: fake.reversals.length })
     const byKind = Object.fromEntries(
       kinds.map((k) => {
         const ids = new Set(orders.filter((o) => o.kind === k).map((o) => o.id))
@@ -151,6 +178,22 @@ describe.skipIf(!RUN)("resilience oracle — payouts under the production releas
     for (const o of pre) {
       const sup = legs.find((l) => l.orderId === o.id && l.role === "SUPPLIER")!
       expect(sup.stripeTransferId).toMatch(/^tr_pre_/)
+    }
+    // ambiguous Stripe on a closed order: nothing new created, leg not closed blindly, held with a trace
+    for (const o of orders.filter((x) => x.kind === "closed_list_fails")) {
+      const created = fake.transfers.filter((t) => t.orderId === o.id && t.createdAt >= closedAt.get(o.id)!)
+      expect(created).toHaveLength(0)
+      const att = await prisma.transferAttempt.findMany({ where: { orderId: o.id } })
+      for (const a of att) {
+        const paid = fake.transfers.some((t) => t.orderId === o.id && t.role === a.role)
+        if (paid && a.status !== "SUCCESS") expect([a.status, a.errorCode]).toEqual(["PENDING", "CLOSE_SEARCH_FAILED"])
+      }
+    }
+    // a transfer to someone else in the group is never adopted for this leg
+    for (const o of orders.filter((x) => x.kind === "closed_other_leg_transfer")) {
+      const aff = legs.find((l) => l.orderId === o.id && l.role === "AFFILIATE")!
+      expect(aff.stripeTransferId).toBeNull()
+      expect(aff.status).toBe("FAILED")
     }
     // the scenario really exercised both sides of the rule
     expect(byKind.unshipped.paid).toBe(0)

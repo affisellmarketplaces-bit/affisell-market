@@ -15,7 +15,12 @@ export type LegView = {
 }
 export type InvariantResult = { id: string; count: number; examples: string[] }
 
-export function payoutInvariants(legs: LegView[], transfers: FakeTransfer[]): InvariantResult[] {
+export function payoutInvariants(
+  legs: LegView[],
+  transfers: FakeTransfer[],
+  reversals: Array<{ transferId: string; amount: number }> = [],
+): InvariantResult[] {
+  const reversed = (id: string) => reversals.filter((r) => r.transferId === id).reduce((n, r) => n + r.amount, 0)
   const of = (l: LegView) => transfers.filter((t) => t.orderId === l.orderId && t.role === l.role)
   const r = (id: string, bad: LegView[], why: (l: LegView) => string): InvariantResult => ({
     id,
@@ -30,6 +35,11 @@ export function payoutInvariants(legs: LegView[], transfers: FakeTransfer[]): In
     r("paid_not_recorded", legs.filter((l) => of(l).length > 0 && l.status !== "SUCCESS"), (l) => `status ${l.status}`),
     r("paid_on_ineligible_leg", legs.filter((l) => l.eligible === false && of(l).length > 0), () => "rule said not eligible"),
     r("paid_after_close", legs.filter((l) => l.closedAt != null && of(l).some((t) => t.createdAt >= l.closedAt!)), () => "transfer created after the order closed"),
+    r(
+      "closed_paid_not_recovered",
+      legs.filter((l) => l.closedAt != null && of(l).some((t) => reversed(t.id) < t.amount)),
+      (l) => `kept ${of(l).reduce((n, t) => n + t.amount - reversed(t.id), 0)} on a closed order`,
+    ),
     r("eligible_left_unpaid", legs.filter((l) => l.eligible === true && of(l).length === 0 && l.closedAt == null), (l) => `status ${l.status}`),
   ]
 }
