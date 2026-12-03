@@ -31,3 +31,28 @@ describe("payout job — two independent schedulers, safe concurrency", () => {
     expect(route).toMatch(/authorizeCronRequest\(req\)/)
   })
 })
+
+/**
+ * 2026-12-03: every financial safety net (order payouts, abandoned checkouts, clawback retries, refund and dispute
+ * reconciliation, Stripe health) was scheduled ONLY by GitHub `schedule`, which ran 1–3 times a day instead of every
+ * 30 min. Each is now also scheduled by Vercel Cron, and each GET route uses the cron auth Vercel sends.
+ */
+describe("financial safety nets — never scheduled by GitHub alone", () => {
+  const vercel = JSON.parse(readFileSync("vercel.json", "utf8")) as { crons: Array<{ path: string; schedule: string }> }
+  const scheduled = new Set(vercel.crons.map((c) => c.path))
+  const FINANCE = [
+    "/api/jobs/process-transfers",
+    "/api/cron/process-order-payouts",
+    "/api/cron/reconcile-checkout-orders",
+    "/api/cron/retry-pending-clawback",
+    "/api/cron/reconcile-refunds",
+    "/api/cron/reconcile-disputes",
+    "/api/cron/stripe-health",
+  ]
+  it.each(FINANCE)("%s is scheduled by Vercel Cron and authenticates the cron call", (path) => {
+    expect(scheduled.has(path)).toBe(true)
+    const route = readFileSync(`app${path}/route.ts`, "utf8")
+    expect(route).toMatch(/export async function GET/)
+    expect(route).toMatch(/authorizeCronRequest\(req\)/)
+  })
+})
