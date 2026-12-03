@@ -14,7 +14,7 @@ const MACHINE_PATHS: Record<string, string> = {
   "app/api/webhooks/supplier-order/route.ts": "supplier REST webhook (signed) — C7 blocks the key",
   "app/api/webhooks/supplier/tracking/route.ts": "supplier tracking webhook (signed) — C7 blocks the key",
 }
-const WRITES = /status: "(preparing|shipped)"|fulfillmentStatus: "SHIPPED"|onTrackingUpdate\(/
+const WRITES = /status: "(preparing|shipped)"|fulfillmentStatus: "SHIPPED"|onTrackingUpdate\(|writeOrderShipment\(|whereOrderAccepts\("preparing/
 
 describe("human purchase gate — no human fulfilment route bypasses the reservation", () => {
   const files = execFileSync("git", ["ls-files", "app"], { encoding: "utf8" })
