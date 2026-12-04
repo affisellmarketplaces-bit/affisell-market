@@ -52,6 +52,14 @@ describe("MIG-01 — SponsorCampaign baseline migration", () => {
       expect(SQL).toContain(`"${name}"`)
   })
 
+  it("is preview-optional: it creates nothing but SponsorCampaign and its own indexes / foreign keys", () => {
+    const created = [...SQL.matchAll(/CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS "(\w+)"/g)].map((m) => m[1])
+    expect(created.length).toBe(7)
+    for (const name of created) expect(name.startsWith("SponsorCampaign")).toBe(true)
+    for (const m of SQL.matchAll(/ALTER TABLE "(\w+)"/g)) expect(m[1]).toBe("SponsorCampaign")
+    expect(SQL).not.toMatch(/^\s*(INSERT|UPDATE|DELETE|DROP|TRUNCATE)\b/im) // "ON DELETE CASCADE" is a FK clause, not a statement
+  })
+
   it("never touches the migration journal", () => {
     expect(SQL).not.toMatch(/_prisma_migrations/)
   })

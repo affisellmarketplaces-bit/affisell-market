@@ -1,5 +1,11 @@
 {
   "version": 1,
   "$comment": "Pending migrations a Vercel PREVIEW (staging database only) may build without. Production and local runs ignore this file and stay strict. Each entry needs a reason and a test proving the code is fail-closed while the migration is missing. An undeclared pending migration blocks the Preview. See docs/DEPLOY-SCHEMA-CHANGES.md.",
-  "previewMayRunWithout": {}
+  "previewMayRunWithout": {
+    "20260801205900_sponsor_campaign_baseline": {
+      "why": "MIG-01 catch-up: creates SponsorCampaign only where it is missing (empty databases); every database the app runs on already has it, so the code never depends on this migration",
+      "proofTest": "lib/__tests__/mig01-sponsor-campaign-baseline.test.ts",
+      "proofTitle": "is preview-optional: it creates nothing but SponsorCampaign and its own indexes / foreign keys"
+    }
+  }
 }
