@@ -581,8 +581,9 @@ export async function exchangeAliExpressAuthorizationCode(args: {
   }
 }
 
-export function buildAliExpressAuthorizeUrl(appKey: string, redirectUri?: string): string {
+export function buildAliExpressAuthorizeUrl(appKey: string, redirectUri?: string, state?: string): string {
   const uri = encodeURIComponent(redirectUri ?? resolveAliExpressOAuthRedirectUri())
   const clientId = encodeURIComponent(appKey.trim())
-  return `https://api-sg.aliexpress.com/oauth/authorize?response_type=code&force_auth=true&redirect_uri=${uri}&client_id=${clientId}`
+  const stateParam = state ? `&state=${encodeURIComponent(state)}` : ""
+  return `https://api-sg.aliexpress.com/oauth/authorize?response_type=code&force_auth=true&redirect_uri=${uri}&client_id=${clientId}${stateParam}`
 }
