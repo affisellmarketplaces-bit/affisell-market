@@ -1,3 +1,4 @@
+import { providerCreditPausedUntil } from "@/lib/ai/provider-credit-breaker"
 import type { Prisma } from "@prisma/client"
 
 import { prisma } from "@/lib/prisma"
@@ -22,6 +23,11 @@ export type LegalScanRunStats = {
   scansWritten: number
   highRiskCount: number
   openAiUsed: boolean
+  /**
+   * What the AI layer really did. `out_of_credit`: the OpenAI account had no credit, so only the rule-based
+   * checks ran — a low score then means "not checked by AI", not "checked and clean".
+   */
+  aiLayer: "used" | "missing_key" | "out_of_credit"
 }
 
 export type LegalScanHighRiskRow = {
@@ -246,8 +252,15 @@ export async function runLegalGuardianScan(options?: {
     scansWritten,
     highRiskCount: highRisk.length,
     openAiUsed,
+    aiLayer: !openAiUsed ? "missing_key" : providerCreditPausedUntil("openai") !== null ? "out_of_credit" : "used",
   }
 
+  if (stats.aiLayer === "out_of_credit") {
+    console.warn("[legal:guardian]", {
+      result: "ai_layer_out_of_credit",
+      note: "rule-based checks only — AI trademark / misleading-claim checks did not run",
+    })
+  }
   console.log("[legal:guardian]", { result: "done", ...stats })
 
   return { stats, highRisk }

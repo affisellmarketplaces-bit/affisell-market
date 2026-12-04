@@ -5,15 +5,29 @@ import { NextResponse } from "next/server"
 import { readAliExpressConfig } from "@/lib/aliexpress-config"
 import {
   DEFAULT_ALIEXPRESS_OAUTH_REDIRECT_URI,
-  buildAliExpressAuthorizeUrl,
   exchangeAliExpressAuthorizationCode,
   resolveAliExpressOAuthRedirectUri,
   summarizeAliExpressTokens,
 } from "@/lib/aliexpress-oauth-token-exchange"
+import { requireAdminSession } from "@/lib/admin/require-admin-session"
+import {
+  AE_OAUTH_STATE_COOKIE,
+  aeOAuthStateSecret,
+  verifyAeOAuthState,
+} from "@/lib/aliexpress-oauth-state"
 import { mustEnforceProductionSecrets } from "@/lib/require-production-secret"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
+
+function readCookie(req: Request, name: string): string | null {
+  const header = req.headers.get("cookie") ?? ""
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=")
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim())
+  }
+  return null
+}
 
 function wantsJson(req: Request): boolean {
   const url = new URL(req.url)
@@ -152,7 +166,8 @@ export async function GET(req: Request) {
   }
 
   if (!code) {
-    const authorizeUrl = config.appKey ? buildAliExpressAuthorizeUrl(config.appKey, redirectUri) : null
+    // Always through /start: it binds the flow to the signed-in admin (SEC-04). A raw authorize URL would not.
+    const authorizeUrl = config.appKey ? "/api/aliexpress/oauth/start" : null
     const payload = {
       ok: false as const,
       error: "missing_code",
@@ -177,6 +192,36 @@ export async function GET(req: Request) {
        </div>`,
       false
     )
+  }
+
+  // SEC-04: exchange and persist ONLY for the admin who started this flow (signed state cookie), or for an ops
+  // caller holding the setup / cron secret. Anything else stores nothing — the platform session cannot be replaced
+  // by someone else's AliExpress account, nor by a forged callback link opened by a signed-in admin.
+  if (!reveal) {
+    const gate = await requireAdminSession()
+    const cookieValue = readCookie(req, AE_OAUTH_STATE_COOKIE)
+    const verdict = gate.ok
+      ? verifyAeOAuthState({
+          cookieValue,
+          returnedState: url.searchParams.get("state"),
+          currentAdminUserId: gate.session.user!.id!,
+          secret: aeOAuthStateSecret(),
+        })
+      : ({ ok: false, reason: "not_admin" } as const)
+    if (!verdict.ok) {
+      console.warn("[aliexpress-oauth]", { result: "callback_refused", reason: verdict.reason })
+      const payload = { ok: false as const, error: "oauth_state_refused", reason: verdict.reason }
+      if (jsonMode) return NextResponse.json(payload, { status: 403 })
+      return htmlPage(
+        "AliExpress OAuth refusé",
+        `<p class="sub">Ce retour d’autorisation n’a pas été démarré par un administrateur connecté (${escapeHtml(verdict.reason)}). Rien n’a été enregistré.</p>
+         <p><a class="btn" href="/api/aliexpress/oauth/start">Recommencer depuis le compte administrateur</a></p>`,
+        false
+      )
+    }
+    if (!verdict.stateEchoed) {
+      console.log("[aliexpress-oauth]", { result: "state_not_echoed", note: "bound by the signed admin cookie only" })
+    }
   }
 
   const exchanged = await exchangeAliExpressAuthorizationCode({

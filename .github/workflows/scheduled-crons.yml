@@ -164,6 +164,8 @@ jobs:
             exit 1
           fi
           BASE="${VERCEL_APP_URL%/}"
-          # Retry through cold starts / brief DB wake-ups before declaring failure.
-          curl -fsS --retry 4 --retry-delay 30 --retry-all-errors --max-time 90 \
+          # Retry through cold starts / brief DB wake-ups (timeouts, refused connections, 408/429/5xx) before
+          # declaring failure. NOT --retry-all-errors: a 409 means the AliExpress session was rejected and only a
+          # reconnection fixes it — retrying it just hammers AliExpress with a dead token. The job fails (email).
+          curl -fsS --retry 4 --retry-delay 30 --retry-connrefused --max-time 90 \
             -H "Authorization: Bearer ${CRON_SECRET}" "${BASE}/api/cron/aliexpress-refresh"
