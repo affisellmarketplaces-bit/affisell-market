@@ -40,7 +40,9 @@ describe("AliExpress OAuth state (SEC-04) — pure", () => {
   })
 })
 
-describe("routes (SEC-04)", () => {
+// The first test imports the route modules cold (auth, prisma stand-in, Next server): ~5 s on a loaded runner,
+// over Vitest's 5 s default — seen when run alongside other suites (04/12). The logic itself is instant.
+describe("routes (SEC-04)", { timeout: 30_000 }, () => {
   const exchange = vi.fn()
   let session: { user: { id: string; role: string } } | null = null
 
