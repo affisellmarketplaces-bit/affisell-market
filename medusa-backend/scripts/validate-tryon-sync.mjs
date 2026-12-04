@@ -14,8 +14,13 @@ const medusaEnvPath = resolve(root, ".env")
 const localEnvPath = resolve(repoRoot, ".env.local")
 const MEDUSA = process.env.MEDUSA_BACKEND_URL ?? "http://localhost:9000"
 const HANDLE = "leggings-demo"
-const ADMIN_EMAIL = "admin@affisell.com"
-const ADMIN_PASSWORD = "Affisell2026!"
+// The admin password is never written in the repository: pass MEDUSA_ADMIN_PASSWORD (SEC-03, 03/12/2026).
+const ADMIN_EMAIL = process.env.MEDUSA_ADMIN_EMAIL?.trim() || "admin@affisell.com"
+const ADMIN_PASSWORD = process.env.MEDUSA_ADMIN_PASSWORD ?? ""
+if (ADMIN_PASSWORD.length < 12) {
+  console.error("MEDUSA_ADMIN_PASSWORD is required (12+ characters); it is never stored in the repository.")
+  process.exit(2)
+}
 
 function parseEnvFile(path) {
   if (!existsSync(path)) return {}

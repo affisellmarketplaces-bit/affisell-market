@@ -280,6 +280,27 @@ describe("scripts — assertScriptStripeKey applies the same rules outside Next"
   })
 })
 
+describe("Medusa backend — same Test / Live rule at boot (payment module not loaded when refused)", () => {
+  it("medusaStripeModeVerdict decides exactly like checkStripeMode for every key / declaration", async () => {
+    const { medusaStripeModeVerdict } = await import("../../medusa-backend/src/lib/stripe-mode-guard")
+    for (const k of ["sk_test_a", "rk_test_a", "sk_live_a", "rk_live_a", "pk_test_a", "", "x"]) {
+      for (const d of [undefined, "", "test", "live", "LIVE", " live "]) {
+        const m = medusaStripeModeVerdict(k, d)
+        const ref = checkStripeMode(stripeKeyModeOf(k), declaredStripeMode(d))
+        expect({ k, d, ok: m.ok }).toEqual({ k, d, ok: ref.ok })
+        if (!m.ok && !ref.ok) expect(m.reason).toBe(ref.reason)
+      }
+    }
+  })
+  it("medusa-config.ts loads the payment-stripe module only behind the verdict", async () => {
+    const { readFileSync } = await import("node:fs")
+    const src = readFileSync("medusa-backend/medusa-config.ts", "utf8")
+    expect(src).toMatch(/medusaStripeModeVerdict\(stripeApiKey, process\.env\.AFFISELL_STRIPE_MODE\)/)
+    expect(src).toMatch(/if \(stripeApiKey && stripeMode\?\.ok\) \{\s*modules\.push/)
+    expect(src.match(/payment-stripe"/g)?.length).toBe(1)
+  })
+})
+
 describe("invariant — no money path can bypass the Test / Live barrier", () => {
   it("every tracked source file of app/, lib/, workers/ and scripts/ passes the scanner", async () => {
     const { execSync } = await import("node:child_process")
