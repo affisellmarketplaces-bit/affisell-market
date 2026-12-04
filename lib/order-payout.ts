@@ -15,8 +15,8 @@ import {
 } from "@/lib/payout-reversal-safety"
 import {
   loadOrderClawbackContext,
-  netClawbackCentsForRole,
   recordClawbackIfPaidOut,
+  remainingClawbackCapCents,
   resolvedClawbackAmountCents,
   roleWasPaidOut,
 } from "@/lib/payout-settlement"
@@ -178,9 +178,8 @@ export async function clawbackOrderPayoutsOnRefund(
 
   await prisma.$transaction(async (tx) => {
     if (roleWasPaidOut("SUPPLIER", order)) {
-      const fullAmount = resolvedClawbackAmountCents("SUPPLIER", order)
-      const alreadyClawed = netClawbackCentsForRole(order.merchantPayoutLedger, "SUPPLIER")
-      const amount = Math.max(0, fullAmount - alreadyClawed)
+      // What was really transferred (a pre-transfer partial refund reduced it), minus what is already clawed back.
+      const amount = remainingClawbackCapCents("SUPPLIER", order)
       if (amount > 0) {
         await recordClawbackIfPaidOut(tx, {
           orderId: order.id,
@@ -193,9 +192,8 @@ export async function clawbackOrderPayoutsOnRefund(
     }
 
     if (roleWasPaidOut("AFFILIATE", order)) {
-      const fullAmount = resolvedClawbackAmountCents("AFFILIATE", order)
-      const alreadyClawed = netClawbackCentsForRole(order.merchantPayoutLedger, "AFFILIATE")
-      const amount = Math.max(0, fullAmount - alreadyClawed)
+      // What was really transferred (a pre-transfer partial refund reduced it), minus what is already clawed back.
+      const amount = remainingClawbackCapCents("AFFILIATE", order)
       if (amount > 0) {
         await recordClawbackIfPaidOut(tx, {
           orderId: order.id,
@@ -238,11 +236,12 @@ export async function clawbackOrderPayoutsOnPartialRefund(
     for (const role of ["SUPPLIER", "AFFILIATE"] as const) {
       if (!roleWasPaidOut(role, order)) continue
 
+      // The role's share of THIS refund (on its scheduled share), never more than what was transferred and not yet
+      // clawed back — successive partial refunds can never claw back more than was paid.
       const baseCents = resolvedClawbackAmountCents(role, order)
-      const amountCents = proportionalRefundShareCents(
-        baseCents,
-        args.refundAmountCents,
-        args.orderTotalCents
+      const amountCents = Math.min(
+        proportionalRefundShareCents(baseCents, args.refundAmountCents, args.orderTotalCents),
+        remainingClawbackCapCents(role, order),
       )
       if (amountCents < 1) continue
 
