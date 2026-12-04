@@ -1,3 +1,4 @@
+import { AiProviderCreditExhaustedError } from "@/lib/ai/provider-credit-breaker"
 import { hasOpenAiFallback, openaiChatText } from "@/lib/ai/openai-chat-fallback"
 import { AFFISELL_LEGAL_SYSTEM_PROMPT, LEGAL_AI_MODEL } from "@/lib/legal/brain"
 import { checkImageTrademark } from "@/lib/legal/vision"
@@ -261,6 +262,8 @@ async function aiBatchScan(items: AiScanBatchItem[]): Promise<Map<string, LegalS
       out.set(row.id, { riskScore, issues })
     }
   } catch (error) {
+    // Out of credit: the breaker already logged it once — the rule-based checks still apply.
+    if (error instanceof AiProviderCreditExhaustedError) return out
     console.error("[legal:scanner]", {
       result: "ai_batch_failed",
       count: items.length,
