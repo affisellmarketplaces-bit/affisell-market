@@ -53,6 +53,12 @@ describe("routes (SEC-04)", () => {
     vi.stubEnv("ALIEXPRESS_APP_SECRET", "appsecret")
     vi.stubEnv("CRON_SECRET", "cron-secret-for-tests")
     vi.doMock("@/auth", () => ({ auth: async () => session }))
+    // Hermetic: these route tests must never reach a real database nor the real token store.
+    vi.doMock("@/lib/prisma", () => ({ prisma: {} }))
+    vi.doMock("@/lib/aliexpress-token-store", () => ({
+      saveAliExpressTokens: vi.fn(async () => ({ ok: true })),
+      loadAliExpressTokenState: vi.fn(async () => ({ status: "missing" })),
+    }))
     vi.doMock("@/lib/aliexpress-oauth-token-exchange", async (orig) => ({
       ...(await orig<typeof import("@/lib/aliexpress-oauth-token-exchange")>()),
       exchangeAliExpressAuthorizationCode: exchange,
