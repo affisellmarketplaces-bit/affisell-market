@@ -52,9 +52,9 @@ jobs:
           --health-retries 12
     env:
       # Throwaway service database only: no secret, no .env file in CI.
-      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/replay
-      DIRECT_URL: postgresql://postgres@127.0.0.1:5432/replay
-      DATABASE_URL_UNPOOLED: postgresql://postgres@127.0.0.1:5432/replay
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
+      DIRECT_URL: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
+      DATABASE_URL_UNPOOLED: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
     steps:
       - uses: actions/checkout@v4
 
