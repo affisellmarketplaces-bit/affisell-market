@@ -8,6 +8,10 @@
  * for payment" is NOT "would be paid": the job still re-checks each leg at Stripe (delivery, return window, dispute,
  * refunds, existing transfers) before paying; this report only shows the exposure.
  */
+import type { FulfillmentStatus } from "@prisma/client"
+
+import { evaluateTransferReleaseForRole } from "@/lib/order-transfer-gating"
+
 export const TRANSFER_MAX_ATTEMPTS = 3
 
 export type PendingPayoutRow = {
@@ -22,6 +26,23 @@ export type PendingPayoutRow = {
   settlement: string
   payoutStatus: string
   currency: string
+  /**
+   * Order facts read for the SAME release gate as the payout job (`evaluateTransferReleaseForRole`). Optional: a row
+   * without them is reported under `release: "unknown"` (older callers / tests).
+   */
+  gate?: {
+    usesAffisellAutoBuy: boolean
+    shippedAt: Date | null
+    trackingNumber: string | null
+    deliveredAt: Date | null
+    deliveryConfirmedAt: Date | null
+    deliveryConfirmedBy: string | null
+    payoutEligibleAt: Date | null
+    fulfillmentStatus: string
+    autoBuyLogStatus: string | null
+    supplierJobStatuses: string[]
+    returnStatuses: string[]
+  }
 }
 
 export type OrderStateClass = "closed_refunded_or_cancelled" | "disputed" | "awaiting_delivery" | "delivered_or_shipped" | "other"
@@ -55,6 +76,11 @@ export type PendingPayoutsReport = {
   byOrderState: Record<OrderStateClass, Bucket>
   byErrorCode: Record<string, Bucket>
   byAge: Record<"<7d" | "7-30d" | "30-90d" | ">90d", Bucket>
+  /**
+   * What the payout job's release gate says TODAY for each pickable leg: `release_now` = would be sent to Stripe on
+   * the next run (Stripe still re-checks); otherwise the gate's phase:reason. Same function as the job.
+   */
+  byReleaseGate: Record<string, Bucket>
   beneficiaries: { count: number; top: Array<{ destination: string; legs: number; amountCents: number }> }
 }
 
@@ -75,6 +101,7 @@ export function buildPendingPayoutsReport(rows: PendingPayoutRow[], now: Date, t
     },
     byErrorCode: {},
     byAge: { "<7d": { count: 0, amountCents: 0 }, "7-30d": { count: 0, amountCents: 0 }, "30-90d": { count: 0, amountCents: 0 }, ">90d": { count: 0, amountCents: 0 } },
+    byReleaseGate: {},
     beneficiaries: { count: 0, top: [] },
   }
   const perDest = new Map<string, { legs: number; amountCents: number }>()
@@ -96,6 +123,7 @@ export function buildPendingPayoutsReport(rows: PendingPayoutRow[], now: Date, t
     const ageKey = age < 7 * day ? "<7d" : age < 30 * day ? "7-30d" : age < 90 * day ? "30-90d" : ">90d"
     r.byAge[ageKey].count++
     r.byAge[ageKey].amountCents += cents
+    if (row.attempts < TRANSFER_MAX_ATTEMPTS) add(r.byReleaseGate, releaseGateKey(row, now), cents)
     const d = perDest.get(row.destination) ?? { legs: 0, amountCents: 0 }
     d.legs++
     d.amountCents += cents
@@ -107,6 +135,31 @@ export function buildPendingPayoutsReport(rows: PendingPayoutRow[], now: Date, t
     .sort((a, b) => b.amountCents - a.amountCents)
     .slice(0, topN)
   return r
+}
+
+/** The payout job's own release gate, applied to one leg: "release_now" or "<phase>:<reason>". */
+export function releaseGateKey(row: PendingPayoutRow, now: Date): string {
+  if (!row.gate) return "unknown"
+  if (row.role !== "SUPPLIER" && row.role !== "AFFILIATE") return `unknown_role:${row.role}`
+  const v = evaluateTransferReleaseForRole(
+    row.role,
+    {
+      status: row.orderStatus,
+      usesAffisellAutoBuy: row.gate.usesAffisellAutoBuy,
+      shippedAt: row.gate.shippedAt,
+      trackingNumber: row.gate.trackingNumber,
+      deliveredAt: row.gate.deliveredAt,
+      deliveryConfirmedAt: row.gate.deliveryConfirmedAt,
+      deliveryConfirmedBy: row.gate.deliveryConfirmedBy,
+      payoutEligibleAt: row.gate.payoutEligibleAt,
+      fulfillmentStatus: row.gate.fulfillmentStatus as FulfillmentStatus,
+      autoBuyLogStatus: row.gate.autoBuyLogStatus,
+      supplierJobStatuses: row.gate.supplierJobStatuses,
+      returns: row.gate.returnStatuses.map((status) => ({ status })),
+    },
+    now,
+  )
+  return v.eligible ? "release_now" : `${v.phase}:${v.reason}`
 }
 
 /** Only Stripe account ids are printed (acct_…); anything else is reduced to its kind. */
@@ -125,6 +178,7 @@ export function formatPendingPayoutsReport(r: PendingPayoutsReport): string {
     `by order state: ${Object.entries(r.byOrderState).filter(([, v]) => v.count).map(([k, v]) => `${k} ${b(v)}`).join(" · ") || "—"}`,
     `by last error code: ${Object.entries(r.byErrorCode).map(([k, v]) => `${k} ${b(v)}`).join(" · ") || "—"}`,
     `by age: ${Object.entries(r.byAge).filter(([, v]) => v.count).map(([k, v]) => `${k} ${b(v)}`).join(" · ") || "—"}`,
+    `release gate today (same check as the job): ${Object.entries(r.byReleaseGate).sort((a, b) => b[1].amountCents - a[1].amountCents).map(([k, v]) => `${k} ${b(v)}`).join(" · ") || "—"}`,
     `beneficiaries (Stripe accounts): ${r.beneficiaries.count}`,
     ...r.beneficiaries.top.map((t) => `  ${t.destination}  ${t.legs} leg(s)  ${eur(t.amountCents)}`),
     "Note: amounts in each order's currency (net of reversals). 'Picked' is not 'paid': each leg is re-checked at Stripe before payment.",

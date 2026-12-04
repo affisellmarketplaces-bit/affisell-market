@@ -25,16 +25,58 @@ async function main(): Promise<number> {
   const client = new PrismaClient({ datasources: { db: { url: withReadOnlySession(url) } }, log: [] })
   try {
     const rows = await client.$queryRaw<
-      Array<Omit<PendingPayoutRow, "amountCents" | "reversedAmountCents" | "attempts"> & { amountCents: number | bigint; reversedAmountCents: number | bigint; attempts: number | bigint }>
+      Array<
+        Omit<PendingPayoutRow, "amountCents" | "reversedAmountCents" | "attempts" | "gate"> & {
+          amountCents: number | bigint
+          reversedAmountCents: number | bigint
+          attempts: number | bigint
+          usesAffisellAutoBuy: boolean | null
+          shippedAt: Date | null
+          trackingNumber: string | null
+          deliveredAt: Date | null
+          deliveryConfirmedAt: Date | null
+          deliveryConfirmedBy: string | null
+          payoutEligibleAt: Date | null
+          fulfillmentStatus: string
+          autoBuyLogStatus: string | null
+          supplierJobStatuses: string[] | null
+          returnStatuses: string[] | null
+        }
+      >
     >`
       SELECT ta."role"::text AS "role", ta."amountCents", ta."reversedAmountCents", ta."destination", ta."attempts",
              ta."errorCode", ta."createdAt", o."status" AS "orderStatus", o."paymentSettlementStatus"::text AS "settlement",
-             o."payoutStatus", o."currency"
+             o."payoutStatus", o."currency",
+             o."usesAffisellAutoBuy", o."shippedAt", o."trackingNumber", o."deliveredAt", o."deliveryConfirmedAt",
+             o."deliveryConfirmedBy", o."payoutEligibleAt", o."fulfillmentStatus"::text AS "fulfillmentStatus",
+             (SELECT fl."status"::text FROM "FulfillmentLog" fl WHERE fl."orderId" = o."id") AS "autoBuyLogStatus",
+             COALESCE((SELECT array_agg(sfo."status"::text) FROM "SupplierFulfillmentOrderLine" l
+                       JOIN "SupplierFulfillmentOrder" sfo ON sfo."id" = l."supplierFulfillmentOrderId"
+                       WHERE l."orderId" = o."id"), ARRAY[]::text[]) AS "supplierJobStatuses",
+             COALESCE((SELECT array_agg(r."status") FROM "OrderReturn" r WHERE r."orderId" = o."id"), ARRAY[]::text[]) AS "returnStatuses"
       FROM "TransferAttempt" ta
       JOIN "Order" o ON o."id" = ta."orderId"
       WHERE ta."status" = 'PENDING'`
     const report = buildPendingPayoutsReport(
-      rows.map((r) => ({ ...r, amountCents: Number(r.amountCents), reversedAmountCents: Number(r.reversedAmountCents), attempts: Number(r.attempts) })),
+      rows.map((r) => ({
+        ...r,
+        amountCents: Number(r.amountCents),
+        reversedAmountCents: Number(r.reversedAmountCents),
+        attempts: Number(r.attempts),
+        gate: {
+          usesAffisellAutoBuy: Boolean(r.usesAffisellAutoBuy),
+          shippedAt: r.shippedAt,
+          trackingNumber: r.trackingNumber,
+          deliveredAt: r.deliveredAt,
+          deliveryConfirmedAt: r.deliveryConfirmedAt,
+          deliveryConfirmedBy: r.deliveryConfirmedBy,
+          payoutEligibleAt: r.payoutEligibleAt,
+          fulfillmentStatus: r.fulfillmentStatus,
+          autoBuyLogStatus: r.autoBuyLogStatus,
+          supplierJobStatuses: r.supplierJobStatuses ?? [],
+          returnStatuses: r.returnStatuses ?? [],
+        },
+      })),
       new Date(),
       Number.isFinite(top) && top > 0 ? top : 20,
     )

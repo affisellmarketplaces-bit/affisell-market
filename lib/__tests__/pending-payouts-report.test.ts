@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { buildPendingPayoutsReport, formatPendingPayoutsReport, maskDestination, orderStateClass, type PendingPayoutRow } from "@/lib/finance/pending-payouts-report"
+import { buildPendingPayoutsReport, formatPendingPayoutsReport, maskDestination, orderStateClass, releaseGateKey, type PendingPayoutRow } from "@/lib/finance/pending-payouts-report"
 
 const NOW = new Date("2026-12-03T18:00:00Z")
 const DAY = 24 * 3600 * 1000
@@ -59,5 +59,39 @@ describe("pending payouts report (read-only exposure before F2)", () => {
 
   it("an empty queue is reported as such", () => {
     expect(formatPendingPayoutsReport(buildPendingPayoutsReport([], NOW))).toContain("pending: 0 leg(s), 0.00")
+  })
+
+  it("release gate: the job's own check says which legs would go to Stripe on the next run (F2 exposure)", () => {
+    const gate = (over: Partial<NonNullable<PendingPayoutRow["gate"]>> = {}): NonNullable<PendingPayoutRow["gate"]> => ({
+      usesAffisellAutoBuy: false,
+      shippedAt: null,
+      trackingNumber: null,
+      deliveredAt: null,
+      deliveryConfirmedAt: null,
+      deliveryConfirmedBy: null,
+      payoutEligibleAt: null,
+      fulfillmentStatus: "PENDING",
+      autoBuyLogStatus: null,
+      supplierJobStatuses: [],
+      returnStatuses: [],
+      ...over,
+    })
+    const unshipped = row({ role: "AFFILIATE", orderStatus: "paid", gate: gate() })
+    expect(releaseGateKey(unshipped, NOW)).toBe("awaiting_ship:awaiting_ship_tracking")
+    const longShipped = row({
+      role: "AFFILIATE",
+      orderStatus: "shipped",
+      gate: gate({ shippedAt: new Date(NOW.getTime() - 60 * DAY), trackingNumber: "TRK1", deliveredAt: new Date(NOW.getTime() - 50 * DAY) }),
+    })
+    expect(releaseGateKey(longShipped, NOW)).toBe("release_now")
+    // Shipped but never delivered: the job holds it (no delivery timing) — the report must say so, not "release".
+    const shippedOnly = row({ role: "AFFILIATE", orderStatus: "shipped", gate: gate({ shippedAt: new Date(NOW.getTime() - 60 * DAY), trackingNumber: "TRK2" }) })
+    expect(releaseGateKey(shippedOnly, NOW)).toBe("awaiting_ship:delivery_timing_unavailable")
+    expect(releaseGateKey(row({}), NOW)).toBe("unknown") // no gate facts: never guessed
+    const r = buildPendingPayoutsReport([unshipped, longShipped, row({ attempts: 3, gate: gate() })], NOW)
+    expect(r.byReleaseGate["release_now"]).toEqual({ count: 1, amountCents: 1000 })
+    expect(r.byReleaseGate["awaiting_ship:awaiting_ship_tracking"]).toEqual({ count: 1, amountCents: 1000 })
+    expect(Object.values(r.byReleaseGate).reduce((a, b) => a + b.count, 0)).toBe(2) // exhausted legs are not picked
+    expect(formatPendingPayoutsReport(r)).toContain("release gate today")
   })
 })
