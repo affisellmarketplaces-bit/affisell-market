@@ -70,7 +70,17 @@ export async function runAliExpressRefreshJob(
     const message = err instanceof Error ? err.message : String(err)
     console.error(label, { result: "error", message })
     // A blip (network, DB) is retried by the next run; only a genuinely rejected session needs a human.
-    if (!isTransientAliExpressFailure(err)) await alertAdminsAliExpressSession("refresh_failed", message)
+    const transient = isTransientAliExpressFailure(err)
+    if (!transient) await alertAdminsAliExpressSession("refresh_failed", message)
+    // A rejected session is PERMANENT until someone reconnects AliExpress: answer 409 (not 5xx) so the triggers'
+    // HTTP retries stop at once instead of hammering AliExpress with a dead refresh token (prod 03/12: 5 calls
+    // in 2 minutes per run). 5xx is kept for what a retry can actually fix.
+    if (!transient && err instanceof AliExpressApiError) {
+      return {
+        status: 409,
+        body: { ok: false, error: message, needsReconnect: true, reconnectPath: "/api/aliexpress/oauth/start" },
+      }
+    }
     return { status: err instanceof AliExpressApiError ? 502 : 500, body: { ok: false, error: message } }
   }
 }
