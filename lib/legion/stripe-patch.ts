@@ -5,6 +5,7 @@ import type Stripe from "stripe"
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
 import { assertTransfersActive } from "@/lib/stripe-marketplace-commission-split"
+import { PayoutsPausedError, payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 import {
   calculateLegionSplit,
   getPayoutDueAt,
@@ -49,6 +50,8 @@ export async function handleAffisellLegionOrder(args: {
   stripeClient?: Stripe
 }): Promise<LegionStripePatchResult> {
   const db = args.supabase ?? prisma
+  const gate = await payoutGateForMoneyOut("legion_legacy_patch")
+  if (!gate.allowed) throw new PayoutsPausedError("legion_legacy_patch", gate.reasons)
   const stripe = args.stripeClient ?? getStripeClient()
   const order = args.order
 

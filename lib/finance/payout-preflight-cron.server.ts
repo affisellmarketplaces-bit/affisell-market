@@ -7,9 +7,9 @@ import { declaredStripeMode } from "@/lib/stripe-mode"
 /**
  * FIN-07 — the payout preflight runs by itself, hourly, against the live state (Stripe LIST calls + SELECTs only),
  * instead of only when a person launches it from a laptop. A BLOCKED verdict alerts ops with the failing checks
- * (ids and counts only — no personal data, no secret). Observation only: it does not stop the payout job (the job
- * already re-checks each leg at Stripe before paying); gating the job on this verdict is the next step once the
- * verdict has been PASS in production.
+ * (ids and counts only — no personal data, no secret). This hourly run only observes and alerts; the payout job
+ * itself recomputes the verdict at the start of each run and, in PAYOUT_PREFLIGHT_GATE=enforce, stops on a BLOCK
+ * (lib/finance/payout-gate.ts).
  */
 export async function runPayoutPreflightCron(deps: {
   stripe: PreflightStripe

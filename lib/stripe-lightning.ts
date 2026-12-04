@@ -10,6 +10,7 @@ import { recordStripePayoutSettlement } from "@/lib/payout-settlement"
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
 import { assertTransfersActive } from "@/lib/stripe-marketplace-commission-split"
 import { getStripeClient } from "@/lib/stripe"
+import { payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 
 export type LightningPayoutResult =
   | { success: true }
@@ -265,6 +266,12 @@ export async function triggerLightningPayout(orderId: string): Promise<Lightning
       }
     } catch (searchErr) {
       return { success: false, reason: `stripe_transfer_search_failed:${stripeErrorCode(searchErr)}` }
+    }
+
+    // Payout gate: checked before the claim, so a paused payout leaves the order PENDING for a later run.
+    const gate = await payoutGateForMoneyOut("lightning")
+    if (!gate.allowed) {
+      return { success: false, reason: "payouts_paused" }
     }
 
     // Claim BEFORE any Stripe call; process-transfers skips a PROCESSING order (lib/transfers/process-transfers.ts).

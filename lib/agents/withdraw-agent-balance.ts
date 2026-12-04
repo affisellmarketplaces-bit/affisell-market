@@ -4,6 +4,7 @@ import { AGENT_MIN_WITHDRAW_CENTS } from "@/lib/agents/agent-payout-shared"
 import { assertConnectTransfersActive } from "@/lib/stripe-connect-transfer"
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
+import { payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 
 export type WithdrawAgentBalanceResult =
   | {
@@ -100,6 +101,12 @@ export async function withdrawAgentBalance(args: {
   }
   if (amountCents > agent.balanceCents) {
     return { ok: false, error: "insufficient_balance" }
+  }
+
+  // Payout gate (lib/finance/payout-gate.server.ts): checked BEFORE the debit, so a paused payout leaves the balance intact.
+  const gate = await payoutGateForMoneyOut("agent_withdrawal")
+  if (!gate.allowed) {
+    return { ok: false, error: "payouts_paused" }
   }
 
   const debitResult = await prisma.$transaction(async (tx) => {

@@ -60,8 +60,14 @@ export async function POST(req: Request) {
         ? 400
         : result.error === "connect_required"
           ? 409
-          : 500
-    return NextResponse.json({ error: result.error }, { status })
+          : result.error === "payouts_paused"
+            ? 503
+            : 500
+    // payouts_paused: the balance was NOT debited; the agent can retry later (Retry-After: 15 min).
+    return NextResponse.json(
+      { error: result.error },
+      { status, ...(result.error === "payouts_paused" ? { headers: { "Retry-After": "900" } } : {}) },
+    )
   }
 
   return NextResponse.json({

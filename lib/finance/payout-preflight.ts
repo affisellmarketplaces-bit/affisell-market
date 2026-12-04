@@ -390,7 +390,8 @@ export class PayoutPreflightBlockedError extends Error {
 export const PREFLIGHT_MAX_AGE_MS = 15 * 60 * 1000
 
 /**
- * The future gate (NOT wired anywhere): a payout cycle would call this with a fresh result and stop on BLOCKED, on a
+ * The gate (wired by lib/finance/payout-gate.ts into runProcessTransfersJob; it STOPS a run only in
+ * PAYOUT_PREFLIGHT_GATE=enforce): a payout cycle calls this with a fresh result and stops on BLOCKED, on a
  * missing or malformed result, or on a result older than `maxAgeMs`. WARNING lets the cycle run (and is logged).
  * Kept here so the contract is tested before it is used.
  */

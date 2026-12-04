@@ -29,6 +29,8 @@ import {
 import { computeSplitStatusFromAttempts } from "@/lib/transfers/compute-split-status"
 import { alertSplitTransferFailed } from "@/lib/transfers/split-slack-alert"
 import { logStripeWebhookError, logStripeWebhookInfo } from "@/lib/stripe-webhook-observability"
+import type { PayoutGateDecision } from "@/lib/finance/payout-gate"
+import { evaluatePayoutGateForRun } from "@/lib/finance/payout-gate.server"
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
 import * as Sentry from "@sentry/nextjs"
@@ -45,6 +47,8 @@ export type ProcessTransfersResult = {
   failed: number
   held: number
   duration_ms: number
+  /** The payout gate's decision for this run (lib/finance/payout-gate.ts). */
+  gate?: { mode: string; verdict: string; allowed: boolean; reasons: string[] }
 }
 
 function idempotencyKey(orderId: string, role: string) {
@@ -725,10 +729,21 @@ export async function runProcessTransfersJob(options?: {
   orderId?: string
   /** Tests only: the per-attempt processor (defaults to the real one). */
   processOne?: (attemptId: string) => Promise<"success" | "failed" | "skipped" | "held">
+  /** Tests only: the payout gate (defaults to the real one, which computes the preflight now). */
+  gate?: (job: string) => Promise<PayoutGateDecision>
 }): Promise<ProcessTransfersResult> {
   const processOne = options?.processOne ?? processOneAttempt
   const started = Date.now()
   const metric = options?.metric ?? "transfer_job_run"
+
+  // Payout gate (FIN-07 step 2): judged BEFORE any attempt is read. In `enforce` mode a BLOCK stops the whole run —
+  // nothing is paid, nothing is touched, the next run judges again. Default mode `observe` only logs.
+  const gate = await (options?.gate ?? ((job: string) => evaluatePayoutGateForRun({ job })))(metric)
+  const gateSummary = { mode: gate.mode, verdict: gate.verdict, allowed: gate.allowed, reasons: gate.reasons }
+  if (!gate.allowed) {
+    console.warn("[process-transfers]", { metric, result: "stopped_by_payout_gate", reasons: gate.reasons })
+    return { processed: 0, scanned: 0, success: 0, failed: 0, held: 0, duration_ms: Date.now() - started, gate: gateSummary }
+  }
 
   // Head-of-line fix (session B, 02/12): the job used to look at the 50 OLDEST pending attempts only. A held attempt
   // (not yet eligible: not delivered, return window open, dispute…) stays PENDING without consuming an attempt, so once
@@ -822,7 +837,7 @@ export async function runProcessTransfersJob(options?: {
     })
   }
 
-  return { processed, success, failed, held, scanned, duration_ms }
+  return { processed, success, failed, held, scanned, duration_ms, gate: gateSummary }
 }
 
 /** Stripe error types that guarantee no transfer was created (the request was refused before any money moved). */

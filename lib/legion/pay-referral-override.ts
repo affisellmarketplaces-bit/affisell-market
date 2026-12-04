@@ -5,6 +5,7 @@ import { isOrderClosedForPayout, isOrderPayoutHeldForDispute } from "@/lib/order
 import { prisma } from "@/lib/prisma"
 import { getStripeClient } from "@/lib/stripe"
 import { assertTransfersActive } from "@/lib/stripe-marketplace-commission-split"
+import { payoutGateForMoneyOut } from "@/lib/finance/payout-gate.server"
 
 /**
  * Pay Légion sponsor override after filleul affiliate leg is released.
@@ -82,6 +83,12 @@ export async function payLegionOverrideForOrder(
       error: err instanceof Error ? err.message : String(err),
     })
     return { paid: false, transferId: null, reason: "sponsor_transfers_inactive" }
+  }
+
+  // Not paid now = retried by the transfer job's Legion sweep once the gate allows it.
+  const gate = await payoutGateForMoneyOut("legion_referral_override")
+  if (!gate.allowed) {
+    return { paid: false, transferId: null, reason: "payouts_paused" }
   }
 
   const stripe = getStripeClient()
