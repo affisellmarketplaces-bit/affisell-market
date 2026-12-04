@@ -1188,7 +1188,9 @@
       "sellingPointPlaceholder": "Argument de vente {n}",
       "removeBullet": "Supprimer la ligne",
       "addBullet": "Ajouter un point",
-      "pickCategoryForSpecs": "Choisissez une catégorie pour voir les champs de caractéristiques de ce rayon."
+      "pickCategoryForSpecs": "Choisissez une catégorie pour voir les champs de caractéristiques de ce rayon.",
+      "loadingWorkspace": "Chargement de l'espace fournisseur…",
+      "untitledDraft": "Brouillon sans titre"
     },
     "publishBlockers": {
       "nameRequired": "Le titre du produit est obligatoire.",
@@ -2182,6 +2184,33 @@
       "optionDays": "{days} jours",
       "hint": "Pendant combien de jours après la livraison l'acheteur peut retourner ce produit. 14 jours est le minimum légal pour tout acheteur ; en offrir plus peut aider à vendre.",
       "cost": "Les retours acceptés dans ce délai sont à votre charge, comme dans le délai légal de 14 jours : l'acheteur est remboursé et votre part de la vente est reprise. Le délai est figé à l'achat : le raccourcir plus tard n'affecte jamais les commandes déjà passées."
+    },
+    "aiPublishPanel": {
+      "cardTitle": "Publication assistée",
+      "badgeNew": "Nouveau",
+      "cardDescription": "Ouvrez l'assistant, ajoutez vos notes et vos photos, puis générez un brouillon de fiche complet.",
+      "openAssistant": "Ouvrir l'assistant",
+      "dialogTitle": "Assistant fiche produit",
+      "close": "Fermer",
+      "titleLabel": "Titre de travail",
+      "titlePlaceholder": "Nom du produit",
+      "notesLabel": "Notes produit",
+      "notesPlaceholder": "Matières, variantes, public visé, points forts…",
+      "urlsLabel": "URL des images (facultatif)",
+      "urlsHint": "Une URL https par ligne.",
+      "uploadLabel": "Ajouter des photos (facultatif)",
+      "uploadHint": "Jusqu'à {max} images, compressées pour l'analyse (rien n'est enregistré avant que vous sauvegardiez le produit).",
+      "removeFile": "Retirer {name}",
+      "categoryContext": "Catégorie :",
+      "cancel": "Annuler",
+      "generating": "Génération…",
+      "generate": "Générer",
+      "fileTooLarge": "« {name} » est encore trop lourde après compression. Essayez une autre image.",
+      "fileUnreadable": "Impossible de lire « {name} ».",
+      "inputRequired": "Ajoutez un titre (2 caractères ou plus), des notes, des URL d'images ou des photos.",
+      "generationFailed": "La génération a échoué",
+      "emptyResponse": "Réponse vide",
+      "draftApplied": "Brouillon appliqué — vérifiez-le dans le formulaire."
     }
   },
   "affiliate": {

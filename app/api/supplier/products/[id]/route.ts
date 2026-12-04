@@ -29,6 +29,8 @@ import {
 } from "@/lib/supplier-product-description-illustrations"
 import { parseChinaImportFields } from "@/lib/china-buying/china-buying-shared"
 import { routeChinaBuy } from "@/lib/china-buying/route-china-buy"
+import { isChinaBuyRouteOnProductSaveEnabled } from "@/lib/china-buying/product-save-routing"
+import { readSupplierProductJsonBody } from "@/lib/supplier-products-json-body"
 import { revalidateSupplierShopfront } from "@/lib/revalidate-supplier-shopfront"
 import { revalidateListingCardImagesForProduct } from "@/lib/revalidate-listing-card-image"
 import { requireMerchantVerifiedForPublish } from "@/lib/merchant-legal/require-merchant-verified"
@@ -170,7 +172,9 @@ export async function PUT(
   const wholesaleBeforeSnapshot = putLoad.wholesaleBeforeSnapshot
   const existingOfferRow = putLoad.offerRow
 
-  const rawBody = (await req.json()) as Record<string, unknown>
+  const parsedBody = await readSupplierProductJsonBody(req)
+  if (!parsedBody.ok) return parsedBody.response
+  const rawBody = parsedBody.body
   const wholesaleIncreaseBlock = await assertSupplierWholesaleIncreaseAllowed(id, rawBody)
   if (wholesaleIncreaseBlock) {
     console.log("[supplier-wholesale-increase-guard]", {
@@ -703,7 +707,8 @@ export async function PUT(
 
   if (
     chinaImport?.sourceUrl &&
-    chinaImport.chinaBuyingAgentId
+    chinaImport.chinaBuyingAgentId &&
+    isChinaBuyRouteOnProductSaveEnabled()
   ) {
     void routeChinaBuy({
       supplierId: session.user.id,
@@ -854,7 +859,9 @@ export async function PATCH(
     return Response.json({ error: "Not found" }, { status: 404 })
   }
 
-  const rawBody = (await req.json()) as Record<string, unknown>
+  const parsedBody = await readSupplierProductJsonBody(req)
+  if (!parsedBody.ok) return parsedBody.response
+  const rawBody = parsedBody.body
   const variantPatch = parseProductVariantsFromBody({
     hasVariants: rawBody.hasVariants,
     variants: rawBody.variants,

@@ -2978,7 +2978,7 @@ export function SupplierAddProductForm({
           <div
             className="relative overflow-hidden rounded-3xl border border-violet-200/50 bg-white/80 p-10 shadow-sm shadow-violet-500/5 ring-1 ring-black/[0.03] backdrop-blur-md dark:border-violet-900/35 dark:bg-zinc-950/70 dark:ring-white/10"
             aria-busy
-            aria-label="Loading listing"
+            aria-label={tForm("loadingListing")}
           >
             <div
               className="pointer-events-none absolute inset-0 opacity-35 dark:opacity-[0.16]"

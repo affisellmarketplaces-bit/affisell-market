@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { CategoryAttrRow } from "@/components/supplier/category-attribute-fields"
 import { compressImageFileToDataUrl } from "@/lib/client-image-compress"
+import { useTranslations } from "next-intl"
 
 export type AiPublishResult = {
   description: string
@@ -57,6 +58,7 @@ export function SupplierAiPublishPanel({
   onGenerated,
 }: Props) {
   const dialogId = useId()
+  const t = useTranslations("supplier.aiPublishPanel")
   const fileInputId = `${dialogId}-files`
 
   const [open, setOpen] = useState(false)
@@ -102,7 +104,7 @@ export function SupplierAiPublishPanel({
         try {
           const dataUrl = await compressImageFileToDataUrl(file)
           if (dataUrl.length > 1_200_000) {
-            toast.error(`"${file.name}" is still too large after compressing. Try another image.`)
+            toast.error(t("fileTooLarge", { name: file.name }))
             continue
           }
           next.push({
@@ -111,7 +113,7 @@ export function SupplierAiPublishPanel({
             name: file.name,
           })
         } catch {
-          toast.error(`Could not read "${file.name}".`)
+          toast.error(t("fileUnreadable", { name: file.name }))
         }
       }
       setFileSlots(next)
@@ -131,7 +133,7 @@ export function SupplierAiPublishPanel({
     const dataUrls = fileSlots.map((s) => s.dataUrl)
 
     if (title.length < 2 && notes.length < 8 && httpsUrls.length === 0 && dataUrls.length === 0) {
-      toast.error("Add a title (2+ characters), notes, image URLs, or upload photos.")
+      toast.error(t("inputRequired"))
       return
     }
 
@@ -162,9 +164,9 @@ export function SupplierAiPublishPanel({
         description?: string
         specs?: Record<string, string>
       }
-      if (!res.ok) throw new Error(data.error ?? "Generation failed")
+      if (!res.ok) throw new Error(data.error ?? t("generationFailed"))
       const desc = typeof data.description === "string" ? data.description : ""
-      if (!desc.trim()) throw new Error("Empty response")
+      if (!desc.trim()) throw new Error(t("emptyResponse"))
       const specs =
         data.specs && typeof data.specs === "object" && !Array.isArray(data.specs)
           ? (data.specs as Record<string, string>)
@@ -176,10 +178,10 @@ export function SupplierAiPublishPanel({
         title: title.length >= 2 ? title : undefined,
         mergeHttpsImageUrls: httpsUrls.length ? httpsUrls : undefined,
       })
-      toast.success("Listing draft applied — review on the form.")
+      toast.success(t("draftApplied"))
       setOpen(false)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Generation failed")
+      toast.error(e instanceof Error ? e.message : t("generationFailed"))
     } finally {
       setLoading(false)
     }
@@ -191,6 +193,7 @@ export function SupplierAiPublishPanel({
     categoryPathLabel,
     categoryAttrs,
     onGenerated,
+    t,
   ])
 
   return (
@@ -202,19 +205,19 @@ export function SupplierAiPublishPanel({
           </div>
           <div className="min-w-0 flex-1 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">Publication assistée</h2>
+              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">{t("cardTitle")}</h2>
               <Badge
                 variant="secondary"
                 className="border border-sky-200 bg-sky-100 text-sky-900 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-100"
               >
-                New
+                {t("badgeNew")}
               </Badge>
             </div>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Open the assistant, add your notes and photos, then generate a full listing draft.
+              {t("cardDescription")}
             </p>
             <Button type="button" size="sm" onClick={openDialog}>
-              Ouvrir l’assistant
+              {t("openAssistant")}
             </Button>
           </div>
         </div>
@@ -239,14 +242,14 @@ export function SupplierAiPublishPanel({
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-violet-600" aria-hidden />
                 <h2 id={`${dialogId}-title`} className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
-                  Assistant fiche produit
+                  {t("dialogTitle")}
                 </h2>
               </div>
               <button
                 type="button"
                 className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 onClick={() => setOpen(false)}
-                aria-label="Close"
+                aria-label={t("close")}
               >
                 <X className="h-5 w-5" />
               </button>
@@ -254,29 +257,29 @@ export function SupplierAiPublishPanel({
 
             <div className="space-y-4 px-4 py-4">
               <div>
-                <Label htmlFor={`${dialogId}-title-input`}>Working title</Label>
+                <Label htmlFor={`${dialogId}-title-input`}>{t("titleLabel")}</Label>
                 <Input
                   id={`${dialogId}-title-input`}
                   className="mt-1.5"
                   value={modalTitle}
                   onChange={(e) => setModalTitle(e.target.value)}
-                  placeholder="Product name"
+                  placeholder={t("titlePlaceholder")}
                   maxLength={500}
                 />
               </div>
               <div>
-                <Label htmlFor={`${dialogId}-notes`}>Notes produit</Label>
+                <Label htmlFor={`${dialogId}-notes`}>{t("notesLabel")}</Label>
                 <textarea
                   id={`${dialogId}-notes`}
                   className="mt-1.5 min-h-[100px] w-full rounded-md border border-zinc-200 bg-transparent px-3 py-2 text-sm dark:border-zinc-700"
                   value={modalNotes}
                   onChange={(e) => setModalNotes(e.target.value)}
-                  placeholder="Materials, variants, audience, differentiators…"
+                  placeholder={t("notesPlaceholder")}
                 />
               </div>
               <div>
-                <Label htmlFor={`${dialogId}-urls`}>Image URLs (optional)</Label>
-                <p className="mt-0.5 text-xs text-zinc-500">One https URL per line.</p>
+                <Label htmlFor={`${dialogId}-urls`}>{t("urlsLabel")}</Label>
+                <p className="mt-0.5 text-xs text-zinc-500">{t("urlsHint")}</p>
                 <textarea
                   id={`${dialogId}-urls`}
                   className="mt-1.5 min-h-[72px] w-full rounded-md border border-zinc-200 bg-transparent px-3 py-2 font-mono text-xs dark:border-zinc-700"
@@ -286,9 +289,9 @@ export function SupplierAiPublishPanel({
                 />
               </div>
               <div>
-                <Label htmlFor={fileInputId}>Upload photos (optional)</Label>
+                <Label htmlFor={fileInputId}>{t("uploadLabel")}</Label>
                 <p className="mt-0.5 text-xs text-zinc-500">
-                  Up to {MAX_UPLOAD_SLOTS} images — compressed for the model (not stored until you save the product).
+                  {t("uploadHint", { max: MAX_UPLOAD_SLOTS })}
                 </p>
                 <input
                   id={fileInputId}
@@ -313,7 +316,7 @@ export function SupplierAiPublishPanel({
                           type="button"
                           className="absolute right-0.5 top-0.5 rounded bg-black/60 p-0.5 text-white"
                           onClick={() => removeSlot(s.id)}
-                          aria-label={`Remove ${s.name}`}
+                          aria-label={t("removeFile", { name: s.name })}
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -324,23 +327,23 @@ export function SupplierAiPublishPanel({
               </div>
               {categoryPathLabel ? (
                 <p className="text-xs text-zinc-500">
-                  Category context: <span className="text-zinc-700 dark:text-zinc-300">{categoryPathLabel}</span>
+                  {t("categoryContext")} <span className="text-zinc-700 dark:text-zinc-300">{categoryPathLabel}</span>
                 </p>
               ) : null}
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 border-t border-zinc-100 px-4 py-3 dark:border-zinc-800">
               <Button type="button" variant="outline" disabled={loading} onClick={() => setOpen(false)}>
-                Cancel
+                {t("cancel")}
               </Button>
               <Button type="button" disabled={loading} onClick={() => void submitModal()}>
                 {loading ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
-                    Generating…
+                    {t("generating")}
                   </>
                 ) : (
-                  "Générer"
+                  t("generate")
                 )}
               </Button>
             </div>

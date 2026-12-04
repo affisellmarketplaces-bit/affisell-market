@@ -59,6 +59,8 @@ import { revalidateSupplierShopfront } from "@/lib/revalidate-supplier-shopfront
 import { rejectIfHoneypotBody } from "@/lib/security/honeypot-api"
 import { UNTITLED_DRAFT_SENTINEL } from "@/lib/supplier-add-product-draft-cache"
 import { applyListingReadinessGate } from "@/lib/listing-compliance/gate.server"
+import { readSupplierProductJsonBody } from "@/lib/supplier-products-json-body"
+import { isChinaBuyRouteOnProductSaveEnabled } from "@/lib/china-buying/product-save-routing"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -92,7 +94,9 @@ export async function POST(req: Request) {
     return Response.json({ error: "Forbidden - not supplier" }, { status: 403 })
   }
 
-  const body = await req.json()
+  const parsedBody = await readSupplierProductJsonBody(req)
+  if (!parsedBody.ok) return parsedBody.response
+  const body = parsedBody.body
   const honeypotBlock = rejectIfHoneypotBody(body, "POST /api/supplier/products")
   if (honeypotBlock) return honeypotBlock
 
@@ -439,7 +443,7 @@ export async function POST(req: Request) {
     return created
   }, SUPPLIER_PRODUCT_WRITE_TX)
 
-  if (chinaImport.sourceUrl && chinaImport.chinaBuyingAgentId) {
+  if (chinaImport.sourceUrl && chinaImport.chinaBuyingAgentId && isChinaBuyRouteOnProductSaveEnabled()) {
     void routeChinaBuy({
       supplierId,
       sourceUrl: chinaImport.sourceUrl,

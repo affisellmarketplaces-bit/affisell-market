@@ -1188,7 +1188,9 @@
       "sellingPointPlaceholder": "Selling point {n}",
       "removeBullet": "Remove bullet",
       "addBullet": "Add bullet",
-      "pickCategoryForSpecs": "Pick a category to see the specification fields for this aisle."
+      "pickCategoryForSpecs": "Pick a category to see the specification fields for this aisle.",
+      "loadingWorkspace": "Loading supplier workspace…",
+      "untitledDraft": "Untitled draft"
     },
     "publishBlockers": {
       "nameRequired": "Product title is required.",
@@ -2182,6 +2184,33 @@
       "optionDays": "{days} days",
       "hint": "How long after delivery a buyer can return this product. 14 days is the legal minimum for every buyer; offering more can win sales.",
       "cost": "Returns accepted in this window are at your expense, like a return inside the legal 14 days: the buyer is refunded and your share of the sale is taken back. The window is frozen when someone buys, so shortening it later never affects orders already placed."
+    },
+    "aiPublishPanel": {
+      "cardTitle": "Assisted listing",
+      "badgeNew": "New",
+      "cardDescription": "Open the assistant, add your notes and photos, then generate a full listing draft.",
+      "openAssistant": "Open the assistant",
+      "dialogTitle": "Product listing assistant",
+      "close": "Close",
+      "titleLabel": "Working title",
+      "titlePlaceholder": "Product name",
+      "notesLabel": "Product notes",
+      "notesPlaceholder": "Materials, variants, audience, differentiators…",
+      "urlsLabel": "Image URLs (optional)",
+      "urlsHint": "One https URL per line.",
+      "uploadLabel": "Upload photos (optional)",
+      "uploadHint": "Up to {max} images, compressed for analysis (nothing is stored until you save the product).",
+      "removeFile": "Remove {name}",
+      "categoryContext": "Category:",
+      "cancel": "Cancel",
+      "generating": "Generating…",
+      "generate": "Generate",
+      "fileTooLarge": "\"{name}\" is still too large after compressing. Try another image.",
+      "fileUnreadable": "Could not read \"{name}\".",
+      "inputRequired": "Add a title (2+ characters), notes, image URLs, or upload photos.",
+      "generationFailed": "Generation failed",
+      "emptyResponse": "Empty response",
+      "draftApplied": "Listing draft applied — review it on the form."
     }
   },
   "affiliate": {
