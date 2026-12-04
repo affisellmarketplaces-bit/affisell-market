@@ -81,14 +81,23 @@ jobs:
       - name: Drift between the replayed history and schema.prisma (report only)
         shell: bash
         run: |
-          npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --script 2>/dev/null \
-            | grep -v '^\[ensure-direct-url\]' > /tmp/drift.sql || true
+          # --exit-code: 0 = identical, 2 = differences, anything else = the diff could not be computed.
+          set +e
+          npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --script --exit-code \
+            > /tmp/drift.raw 2> /tmp/drift.err
+          code=$?
+          set -e
+          grep -v '^\[ensure-direct-url\]' /tmp/drift.raw > /tmp/drift.sql || true
           n=$(grep -cE '^(CREATE|ALTER|DROP)' /tmp/drift.sql || true)
-          if [ "${n:-0}" = "0" ]; then
-            echo "### Schema drift: none — the history rebuilds exactly schema.prisma" >> "$GITHUB_STEP_SUMMARY"
-          else
-            { echo "### Schema drift: ${n} statement(s) between the history and schema.prisma (report only)"; echo '```sql'; grep -E '^(CREATE|ALTER|DROP)' /tmp/drift.sql | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          case "$code" in
+            0) msg="none — the history rebuilds exactly schema.prisma" ;;
+            2) msg="${n} statement(s) between the history and schema.prisma (report only)" ;;
+            *) msg="NOT COMPUTED (prisma exit ${code}) — no data is not 'no drift'" ;;
+          esac
+          echo "Schema drift: ${msg}"
+          grep -E '^(CREATE|ALTER|DROP)' /tmp/drift.sql | head -80 || true
+          [ "$code" = 0 ] || [ "$code" = 2 ] || tail -20 /tmp/drift.err
+          { echo "### Schema drift: ${msg}"; echo '```sql'; grep -E '^(CREATE|ALTER|DROP)' /tmp/drift.sql | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   lightning-db-tests:
     name: Lightning A3 tests on a real PostgreSQL
