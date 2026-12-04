@@ -84,6 +84,7 @@ describe("HumanoidShield", () => {
     const req = mockReq("/?category=cmp123", {
       headers: {
         "user-agent": "Mozilla/5.0 Chrome/120",
+        "x-real-ip": "172.71.127.104", // the request came through a Cloudflare edge
         "cf-connecting-ip": ip,
         cookie: `affisell_human_pass=${token}`,
       },

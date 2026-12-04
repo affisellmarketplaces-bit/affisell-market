@@ -69,9 +69,18 @@ export function sanitizeInternalCallbackUrl(raw: string | null | undefined): str
   } catch {
     return null
   }
+  // Browsers (WHATWG URL) read a backslash as a slash and drop tabs / newlines: "/\evil.com" and "/<TAB>/evil.com" both
+  // become "//evil.com", an OFF-SITE redirect. Refuse them, then re-check what a browser would actually resolve.
+  if (/[\\\u0000-\u001f\u007f]/.test(path)) return null
   const q = path.split("?")[0] ?? path
   if (!q.startsWith("/") || q.startsWith("//")) return null
   if (q.includes("..")) return null
+  const base = "https://internal.invalid"
+  try {
+    if (new URL(path, base).origin !== base) return null
+  } catch {
+    return null
+  }
   return path.split("#")[0] ?? q
 }
 

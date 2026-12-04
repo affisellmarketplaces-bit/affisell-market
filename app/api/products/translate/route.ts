@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 
+import { authorizeAdminOrCron } from "@/lib/admin/authorize-admin-or-cron"
 import { groqChatText } from "@/lib/ai/groq-client"
 import { prisma } from "@/lib/prisma"
 
@@ -29,7 +30,15 @@ async function translateCommercialText(input: string, kind: "title" | "descripti
   }
 }
 
-export async function POST() {
+/**
+ * Bulk machine translation of catalog titles / descriptions — rewrites up to 200 PRODUCTS. Admin session or
+ * CRON_SECRET only (security fix 2026-12-01: this route was open to anyone, so any visitor could rewrite catalog
+ * texts through the LLM and spend the Groq quota).
+ */
+export async function POST(req: Request) {
+  const gate = await authorizeAdminOrCron(req)
+  if (!gate.ok) return NextResponse.json({ error: gate.error }, { status: gate.status })
+
   const products = await prisma.product.findMany({
     select: { id: true, name: true, description: true },
     take: 200,

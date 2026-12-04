@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { guardSupplierAiRoute } from "@/lib/ai-route-guards"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -78,6 +79,10 @@ async function callHfModel(params: {
 }
 
 export async function POST(req: NextRequest) {
+  // Paid model call (Groq / Hugging Face): signed-in supplier or admin, rate-limited per user — the same guard as the
+  // other supplier AI routes (security fix 2026-12-01: this route was open to anyone and has no public caller).
+  const gate = await guardSupplierAiRoute(req, "inpaint")
+  if (!gate.ok) return gate.response
   try {
     const { image, mask, prompt = "remove text, clean background" } = (await req.json()) as {
       image?: string

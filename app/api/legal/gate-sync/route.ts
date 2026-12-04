@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { sanitizeInternalCallbackUrl } from "@/lib/auth-login-portal"
 
 import { auth } from "@/auth"
 import {
@@ -18,7 +19,8 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url)
-  const returnTo = url.searchParams.get("returnTo")?.trim() || "/"
+  // Only an internal path: "//evil.com" used to be accepted and redirected off-site (open redirect).
+  const returnTo = sanitizeInternalCallbackUrl(url.searchParams.get("returnTo")) ?? "/"
   const role = session.user.role ?? "CUSTOMER"
   const missing = await findFirstMissingDocumentSlug(session.user.id, role)
 
@@ -31,7 +33,7 @@ export async function GET(req: Request) {
 
   const versionIds = await collectAcceptedCurrentVersionIds(session.user.id, role)
   const gateHash = await computeUserLegalGateHash(session.user.id, role)
-  const destination = returnTo.startsWith("/") ? returnTo : `/${returnTo}`
+  const destination = returnTo
   const res = NextResponse.redirect(new URL(destination, req.url))
 
   if (gateHash && versionIds.length > 0) {

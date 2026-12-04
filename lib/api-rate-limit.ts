@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { trustedClientIp } from "@/lib/security/trusted-client-ip"
 
 import { getRedisUrl } from "@/lib/auto-order/redis"
 import { mustEnforceProductionSecrets } from "@/lib/require-production-secret"
@@ -26,10 +27,10 @@ export function resetRateLimitMemoryFallbackWarnForTests(): void {
 /** Client key: prefer authenticated user id, else first IP from proxies. */
 export function rateLimitClientKey(req: Request, userId?: string | null): string {
   if (userId) return `user:${userId}`
-  const forwarded = req.headers.get("x-forwarded-for")
-  const first = forwarded?.split(",")[0]?.trim()
-  const ip = first || req.headers.get("x-real-ip")?.trim() || "unknown"
-  return `ip:${ip}`
+  // Behind Cloudflare, x-forwarded-for is the Cloudflare EDGE that Vercel saw: every visitor of a PoP shared one bucket.
+  // trustedClientIp returns the visitor (cf-connecting-ip, believed only from a Cloudflare edge) — same rule as the shield.
+  const ip = trustedClientIp(req.headers)
+  return `ip:${ip === "127.0.0.1" && !req.headers.get("x-real-ip") && !req.headers.get("x-forwarded-for") ? "unknown" : ip}`
 }
 
 /**
