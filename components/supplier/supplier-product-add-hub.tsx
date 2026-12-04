@@ -17,6 +17,7 @@ import {
   UserRound,
 } from "lucide-react"
 import { signOut } from "next-auth/react"
+import { useTranslations } from "next-intl"
 
 import { BentoShell, BentoStat } from "@/components/affisell/bento-ui"
 import { buttonVariants } from "@/components/ui/button"
@@ -33,6 +34,8 @@ const cardBase =
 
 export function SupplierProductAddHub({ onStartManual, onStartWithAssist }: Props) {
   const router = useRouter()
+  const tForm = useTranslations("supplier.form")
+  const untitledDraftLabel = tForm("untitledDraft")
   const [latestDraft, setLatestDraft] = useState<{
     id: string
     name: string
@@ -61,7 +64,7 @@ export function SupplierProductAddHub({ onStartManual, onStartWithAssist }: Prop
         const row = drafts[0]
         if (!row) return
         const id = String(row.id)
-        const name = typeof row.name === "string" ? row.name : "Untitled draft"
+        const name = typeof row.name === "string" ? row.name : untitledDraftLabel
         setLatestDraft({
           id,
           name,
@@ -77,7 +80,7 @@ export function SupplierProductAddHub({ onStartManual, onStartWithAssist }: Prop
     return () => {
       cancel = true
     }
-  }, [])
+  }, [untitledDraftLabel])
 
   const quickLinks = [
     { label: "My catalog", href: "/dashboard/supplier/products", Icon: Package },
