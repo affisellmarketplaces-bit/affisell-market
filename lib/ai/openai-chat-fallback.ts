@@ -2,6 +2,7 @@ import OpenAI from "openai"
 import type Groq from "groq-sdk"
 
 import { capVisionImagesInMessages, GROQ_VISION_MAX_IMAGES } from "@/lib/ai/groq-vision"
+import { assertProviderCreditAvailable, noteProviderFailure } from "@/lib/ai/provider-credit-breaker"
 import { meterModelCall, normalizeUsage, type NormalizedUsage } from "@/lib/ai/usage-log"
 
 export const OPENAI_TEXT_FALLBACK_MODEL =
@@ -59,6 +60,8 @@ export async function openaiChatCompletion(
 ): Promise<OpenAiChatCompletion | null> {
   const client = getOpenAIClient()
   if (!client) return null
+  // Account out of credit: fail at once, without a network call (see provider-credit-breaker.ts).
+  assertProviderCreditAvailable("openai")
 
   const useVision =
     options.vision ||
@@ -115,6 +118,9 @@ export async function openaiChatCompletion(
   try {
     return toResult(await request(primaryModel, false), primaryModel, primaryModel, false)
   } catch (err) {
+    // No credit left: the fallback model is billed to the same account — retrying it cannot succeed.
+    const exhausted = noteProviderFailure("openai", err)
+    if (exhausted) throw exhausted
     const fallback = useVision ? OPENAI_VISION_FALLBACK_MODEL : OPENAI_TEXT_FALLBACK_MODEL
     if (primaryModel === fallback) throw err
     console.log("[openai-chat-fallback]", {
@@ -123,7 +129,11 @@ export async function openaiChatCompletion(
       fallback,
       error: err instanceof Error ? err.message : String(err),
     })
-    return toResult(await request(fallback, true), primaryModel, fallback, true)
+    try {
+      return toResult(await request(fallback, true), primaryModel, fallback, true)
+    } catch (fallbackErr) {
+      throw noteProviderFailure("openai", fallbackErr) ?? fallbackErr
+    }
   }
 }
 

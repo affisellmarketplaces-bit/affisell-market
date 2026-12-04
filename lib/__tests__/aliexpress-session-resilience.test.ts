@@ -220,4 +220,35 @@ describe("refresh job is idempotent across redundant triggers", () => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
+  it("a REJECTED session answers 409 + needsReconnect, so the triggers' HTTP retries stop (prod 03/12)", async () => {
+    findUnique.mockResolvedValue(row({ accessExpiresAt: new Date(Date.now() + 2 * 3600_000) }))
+    vi.stubEnv("ALIEXPRESS_APP_KEY", "k")
+    vi.stubEnv("ALIEXPRESS_APP_SECRET", "s")
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ code: "IllegalRefreshToken", message: "The specified refresh token is invalid or expired" }),
+      }))
+    )
+    const alert = vi.fn()
+    vi.doMock("@/lib/aliexpress-session-alert.server", () => ({ alertAdminsAliExpressSession: alert }))
+    const { runAliExpressRefreshJob } = await import("@/lib/aliexpress-refresh-job.server")
+    const res = await runAliExpressRefreshJob("[test]")
+    expect(res.status).toBe(409)
+    expect(res.body.needsReconnect).toBe(true)
+    expect(res.body.reconnectPath).toBe("/api/aliexpress/oauth/start")
+    expect(alert).toHaveBeenCalledWith("refresh_failed", expect.stringContaining("refresh token rejected"))
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it("the GitHub trigger never retries a 409 (no --retry-all-errors on the AliExpress step)", async () => {
+    const { readFileSync } = await import("node:fs")
+    const wf = readFileSync(".github/workflows/scheduled-crons.yml", "utf8")
+    const step = wf.slice(wf.indexOf("aliexpress-refresh:"), wf.indexOf("/api/cron/aliexpress-refresh"))
+    expect(step).toContain("--retry 4")
+    expect(step).not.toMatch(/curl[^\n]*--retry-all-errors/)
+  })
 })

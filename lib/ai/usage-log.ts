@@ -11,6 +11,7 @@ import type { AsyncLocalStorage as AsyncLocalStorageType } from "node:async_hook
 import { Redis } from "@upstash/redis"
 
 import { estimateCostUsd, resolvePriceTable, type PriceTable } from "@/lib/ai/model-pricing"
+import { isCreditExhaustionError } from "@/lib/ai/provider-credit-breaker"
 import type { AiProvider, AiUsageRecord } from "@/lib/ai/usage-stats"
 import { redisKey } from "@/lib/redis-namespace"
 
@@ -115,6 +116,9 @@ export function normalizeUsage(raw: unknown): NormalizedUsage {
 
 /** Short, message-free error class (a message could carry user content). */
 export function classifyAiError(err: unknown): string {
+  // Before the 429 check: an account out of credit also answers 429, but it is not a temporary throttle — the credit
+  // breaker (lib/ai/provider-credit-breaker.ts) pauses the provider on the same error.
+  if (isCreditExhaustionError(err)) return "credit_exhausted"
   const status =
     err && typeof err === "object" && "status" in err ? Number((err as { status: unknown }).status) : NaN
   if (status === 429) return "rate_limit"

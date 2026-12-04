@@ -1,3 +1,4 @@
+import { AiProviderCreditExhaustedError } from "@/lib/ai/provider-credit-breaker"
 import { hasOpenAiFallback, openaiChatText } from "@/lib/ai/openai-chat-fallback"
 import { LEGAL_AI_MODEL } from "@/lib/legal/brain"
 
@@ -7,6 +8,8 @@ export type TrademarkCheckResult = {
   confidence: number
   risk: "low" | "high"
   mock?: boolean
+  /** The AI check could not run (provider out of credit): the result says nothing about the image. */
+  unchecked?: boolean
 }
 
 const TRADEMARK_PROMPT = `Analyse cette image produit e-commerce.
@@ -90,6 +93,10 @@ export async function checkImageTrademark(imageUrl: string): Promise<TrademarkCh
     })
     return result
   } catch (error) {
+    // Out of credit: the breaker already logged it once — do not log one error per image.
+    if (error instanceof AiProviderCreditExhaustedError) {
+      return { hasTrademark: false, brands: [], confidence: 0, risk: "low", unchecked: true }
+    }
     console.error("[legal:vision]", {
       result: "trademark_error",
       error: error instanceof Error ? error.message : String(error),

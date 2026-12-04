@@ -42,7 +42,7 @@ export type AiUsageRecord = {
   pricingVersion: string | null
   latencyMs: number
   ok: boolean
-  /** Short error class ("timeout", "rate_limit", "http_4xx", "http_5xx", "empty", "unknown") — never a message. */
+  /** Short error class ("timeout", "rate_limit", "credit_exhausted", "http_4xx", "http_5xx", "empty", "unknown") — never a message. */
   error: string | null
 }
 

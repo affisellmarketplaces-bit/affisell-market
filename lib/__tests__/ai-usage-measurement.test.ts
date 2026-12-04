@@ -7,6 +7,7 @@ import {
   parsePricingOverride,
   resolvePriceTable,
 } from "@/lib/ai/model-pricing"
+import { AiProviderCreditExhaustedError } from "@/lib/ai/provider-credit-breaker"
 import { buildUsageReport, percentile, summarizeGroup, type AiUsageRecord } from "@/lib/ai/usage-stats"
 import {
   AI_USAGE_MAX_RECORDS,
@@ -126,6 +127,10 @@ describe("provider usage normalisation", () => {
 
   it("classifies errors without keeping their message", () => {
     expect(classifyAiError({ status: 429 })).toBe("rate_limit")
+    // An account out of credit also answers 429: it is not a throttle (same rule as the credit breaker).
+    expect(classifyAiError({ status: 429, code: "insufficient_quota" })).toBe("credit_exhausted")
+    expect(classifyAiError(Object.assign(new Error("429 You have no credits remaining"), { status: 429 }))).toBe("credit_exhausted")
+    expect(classifyAiError(new AiProviderCreditExhaustedError("openai", 0))).toBe("credit_exhausted")
     expect(classifyAiError({ status: 503 })).toBe("http_5xx")
     expect(classifyAiError({ status: 400 })).toBe("http_4xx")
     expect(classifyAiError(Object.assign(new Error("Request timed out"), { name: "APIConnectionTimeoutError" }))).toBe("timeout")
