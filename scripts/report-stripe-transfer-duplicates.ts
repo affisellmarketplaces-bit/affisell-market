@@ -8,6 +8,7 @@
  * Exit: 0 none · 2 duplicates found · 3 usage / Stripe error.
  */
 import Stripe from "stripe"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 import { findStripeTransferDuplicates, type StripeTransferLite } from "../lib/finance/stripe-transfer-duplicates"
 
@@ -25,6 +26,7 @@ async function main(): Promise<number> {
     console.error("--days must be a positive number")
     return 3
   }
+  assertScriptStripeKey(key, "read")
   const stripe = new Stripe(key, { maxNetworkRetries: 1, timeout: 20_000 })
   const gte = Math.floor(Date.now() / 1000) - Math.round(days * 86_400)
   const transfers: StripeTransferLite[] = []

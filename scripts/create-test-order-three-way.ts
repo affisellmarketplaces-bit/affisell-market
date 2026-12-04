@@ -15,6 +15,7 @@ import Stripe from "stripe"
 import { computeTransferAmountsFromOrder } from "../lib/marketplace-split-amounts"
 import { computeMarketplaceOrderSettlement } from "../lib/marketplace-order-settlement"
 import { assertNotProductionByAccident } from "./lib/production-guard.mjs"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 const SUPPLIER_ACCOUNT_ID = "acct_1TaaA6FXp6SP9lqY"
 const CHECKOUT_SUCCESS_URL =
@@ -128,7 +129,9 @@ async function main() {
   console.log("NEXT_PUBLIC_APP_URL:", process.env.NEXT_PUBLIC_APP_URL)
   console.log("Supplier:", SUPPLIER_ACCOUNT_ID)
 
-  const stripe = new Stripe(requireStripeKey())
+  const fixtureKey = requireStripeKey()
+  assertScriptStripeKey(fixtureKey, "fixture")
+  const stripe = new Stripe(fixtureKey)
 
   const supplierAcct = await logAccountCapabilities(stripe, "supplier", SUPPLIER_ACCOUNT_ID)
 

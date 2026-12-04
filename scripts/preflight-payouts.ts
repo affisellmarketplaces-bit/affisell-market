@@ -9,6 +9,7 @@
  * Exit: 0 PASS · 1 WARNING · 2 BLOCKED · 3 usage error.
  */
 import Stripe from "stripe"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 import { evaluatePayoutPreflight, preflightExitCode } from "../lib/finance/payout-preflight"
 import { gatherPayoutPreflight, stripeKeyMode, type PreflightStripe } from "../lib/finance/payout-preflight.server"
@@ -28,6 +29,8 @@ async function main(): Promise<number> {
   const key = process.env.STRIPE_SECRET_KEY?.trim() || null
   const url = process.env.DATABASE_URL?.trim() || null
 
+  // Read-only: an unreadable key is refused here; a key/declaration mismatch is reported by the preflight itself (BLOCKED).
+  if (key) assertScriptStripeKey(key, "read")
   const stripe = key ? (new Stripe(key, { maxNetworkRetries: 1, timeout: 20_000 }) as unknown as PreflightStripe) : null
   let prisma: { $disconnect(): Promise<void> } | null = null
   let db = null

@@ -110,6 +110,14 @@ async function probeStripeCgvConsent() {
     return
   }
 
+  try {
+    const { assertScriptStripeKey } = await import("./lib/stripe-script-key.mjs")
+    // Creates (then expires) a checkout session: same rule as the application (LIVE needs AFFISELL_STRIPE_MODE=live).
+    assertScriptStripeKey(key, "app")
+  } catch (e) {
+    fail("Stripe CGV consent", e instanceof Error ? e.message : "Stripe key refused")
+    return
+  }
   const stripe = new Stripe(key)
   try {
     const session = await stripe.checkout.sessions.create({

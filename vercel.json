@@ -138,6 +138,38 @@
     {
       "path": "/api/cron/end-expired-battles",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/jobs/process-transfers",
+      "schedule": "7,22,37,52 * * * *"
+    },
+    {
+      "path": "/api/cron/process-order-payouts",
+      "schedule": "11,41 * * * *"
+    },
+    {
+      "path": "/api/cron/reconcile-checkout-orders",
+      "schedule": "13,43 * * * *"
+    },
+    {
+      "path": "/api/cron/retry-pending-clawback",
+      "schedule": "17,47 * * * *"
+    },
+    {
+      "path": "/api/cron/reconcile-refunds",
+      "schedule": "23 */3 * * *"
+    },
+    {
+      "path": "/api/cron/reconcile-disputes",
+      "schedule": "27 */6 * * *"
+    },
+    {
+      "path": "/api/cron/stripe-health",
+      "schedule": "33 * * * *"
+    },
+    {
+      "path": "/api/cron/payout-preflight",
+      "schedule": "39 * * * *"
     }
   ]
 }

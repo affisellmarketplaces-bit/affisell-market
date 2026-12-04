@@ -4,6 +4,7 @@ import type Stripe from "stripe"
 
 import { prisma } from "@/lib/prisma"
 import { processStripeWebhookEvent } from "@/lib/stripe-webhook-processor"
+import { eventModeMatchesKey, StripeModeMismatchError, stripeKeyModeOf } from "@/lib/stripe-mode"
 import { isDuplicateWebhookRecord } from "@/lib/stripe-webhook-replay"
 import { enqueueProcessTransfersJob } from "@/lib/transfers/enqueue-job"
 import {
@@ -26,7 +27,18 @@ export const revalidate = 0
 
 export async function POST(req: NextRequest) {
   const started = Date.now()
-  const stripe = getStripeClient()
+  let stripe: ReturnType<typeof getStripeClient>
+  try {
+    stripe = getStripeClient()
+  } catch (err) {
+    // Test / Live barrier (lib/stripe-mode.ts): an ambiguous or contradictory configuration processes nothing. 503 so
+    // Stripe keeps the event and retries once the environment is fixed.
+    if (err instanceof StripeModeMismatchError) {
+      console.error("[stripe-webhook]", { result: "stripe_mode_refused", reason: err.message })
+      return NextResponse.json({ error: "Stripe mode configuration refused" }, { status: 503 })
+    }
+    throw err
+  }
   const signature = req.headers.get("stripe-signature")
   if (!signature) {
     return NextResponse.json({ error: "Missing stripe-signature header" }, { status: 400 })
@@ -58,6 +70,20 @@ export async function POST(req: NextRequest) {
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Invalid webhook signature"
     return NextResponse.json({ error: message }, { status: 400 })
+  }
+
+  // Test / Live separation: an event is processed only by a key of the same mode (lib/stripe-mode.ts). A mismatch is a
+  // misconfiguration (wrong signing secret or key): answer 503 so Stripe keeps retrying until it is fixed — the event
+  // is neither lost nor processed against the wrong environment.
+  if (!isDevFixture && !eventModeMatchesKey(event.livemode, stripeKeyModeOf(process.env.STRIPE_SECRET_KEY))) {
+    console.error("[stripe-webhook]", {
+      result: "mode_mismatch",
+      eventId: event.id,
+      type: event.type,
+      eventLivemode: event.livemode,
+      keyMode: stripeKeyModeOf(process.env.STRIPE_SECRET_KEY),
+    })
+    return NextResponse.json({ error: "Stripe event mode does not match this environment" }, { status: 503 })
   }
 
   const existing = await prisma.processedWebhook.findUnique({ where: { id: event.id } })

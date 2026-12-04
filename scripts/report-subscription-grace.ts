@@ -9,6 +9,7 @@
  * 1 = at least one would be, 3 = usage / Stripe error.
  */
 import Stripe from "stripe"
+import { assertScriptStripeKey } from "./lib/stripe-script-key.mjs"
 
 import { graceReportRow } from "../lib/subscription-grace"
 
@@ -19,6 +20,7 @@ async function main(): Promise<number> {
     return 3
   }
   const keyMode = key.includes("_live_") ? "LIVE" : "Test"
+  assertScriptStripeKey(key, "read")
   const stripe = new Stripe(key, { maxNetworkRetries: 1, timeout: 20_000 })
   const now = Date.now()
   const rows = []

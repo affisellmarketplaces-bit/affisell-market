@@ -15,6 +15,7 @@ import { processStripeWebhookEvent } from "@/lib/stripe-webhook-processor"
 import { isDuplicateWebhookRecord } from "@/lib/stripe-webhook-replay"
 import { enqueueProcessTransfersJob } from "@/lib/transfers/enqueue-job"
 import { getStripeClient } from "@/lib/stripe"
+import { eventModeMatchesKey, StripeModeMismatchError, stripeKeyModeOf } from "@/lib/stripe-mode"
 
 export const runtime = "nodejs"
 /** Function budget (s): the platform default of 10s cut long webhook/analysis work mid-flight. */
@@ -48,7 +49,19 @@ export async function POST(req: Request) {
 
     await logger.info("Webhook hit", { route: ROUTE, ip, bytes: body.length })
 
-    const stripe = getStripeClient()
+    // Test / Live barrier (lib/stripe-mode.ts), same as /api/webhooks/stripe: an ambiguous or contradictory
+    // configuration processes nothing; 503 so Stripe keeps the event and retries once the environment is fixed.
+    let stripe: ReturnType<typeof getStripeClient>
+    try {
+      stripe = getStripeClient()
+    } catch (e) {
+      if (e instanceof StripeModeMismatchError) {
+        await logger.error("Webhook stripe mode refused", { route: ROUTE, ip, reason: e.message })
+        await flushLogs()
+        return NextResponse.json({ error: "Stripe mode configuration refused" }, { status: 503 })
+      }
+      throw e
+    }
     let event: Stripe.Event
     try {
       event = stripe.webhooks.constructEvent(body, signature, secret)
@@ -60,6 +73,20 @@ export async function POST(req: Request) {
       })
       await flushLogs()
       return NextResponse.json({ error: errorMessage(e) }, { status: 400 })
+    }
+
+    // An event is processed only by a key of the same mode (a live event never reaches a test environment, and the reverse).
+    const keyMode = stripeKeyModeOf(process.env.STRIPE_SECRET_KEY)
+    if (!eventModeMatchesKey(event.livemode, keyMode)) {
+      await logger.error("Webhook mode mismatch", {
+        route: ROUTE,
+        eventId: event.id,
+        eventType: event.type,
+        eventLivemode: event.livemode,
+        keyMode,
+      })
+      await flushLogs()
+      return NextResponse.json({ error: "Stripe event mode does not match this environment" }, { status: 503 })
     }
 
     const existing = await prisma.processedWebhook.findUnique({ where: { id: event.id } })

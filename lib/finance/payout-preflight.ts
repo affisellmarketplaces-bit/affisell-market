@@ -54,6 +54,8 @@ export type PreflightCheck = {
 }
 
 export type PreflightInput = {
+  /** The environment's declared Stripe mode (AFFISELL_STRIPE_MODE); a key of the other mode is BLOCKED. */
+  declaredMode?: "test" | "live" | null
   keyMode: "test" | "live" | "unknown" | null
   /** null = the check could not run (with `errors.webhooks`). */
   webhooks: SubscriptionCheck[] | null
@@ -117,16 +119,26 @@ const notRun = (id: PreflightCheckId, what: string, err?: string): PreflightChec
 export function evaluatePayoutPreflight(input: PreflightInput, now: Date = new Date()): PreflightResult {
   const checks: PreflightCheck[] = []
 
-  // 1. Which Stripe mode the checks ran against — reported, and "unknown" blocks.
+  // 1. Which Stripe mode the checks ran against — reported, "unknown" blocks, and a key of the other mode than the
+  //    environment's declared AFFISELL_STRIPE_MODE blocks (Test / Live separation, lib/stripe-mode.ts).
+  const declared = input.declaredMode ?? null
   checks.push(
     input.keyMode === "test" || input.keyMode === "live"
-      ? {
-          id: "stripe_key_mode",
-          status: "PASS",
-          summary: `Stripe ${input.keyMode === "live" ? "LIVE" : "Test"} mode`,
-          evidence: [],
-          recommendation: null,
-        }
+      ? declared && declared !== input.keyMode
+        ? {
+            id: "stripe_key_mode",
+            status: "BLOCKED",
+            summary: `Stripe ${input.keyMode.toUpperCase()} key in an environment declared ${declared.toUpperCase()}`,
+            evidence: [],
+            recommendation: "Use the key of the declared mode (AFFISELL_STRIPE_MODE) — never mix Test and Live.",
+          }
+        : {
+            id: "stripe_key_mode",
+            status: "PASS",
+            summary: `Stripe ${input.keyMode === "live" ? "LIVE" : "Test"} mode${declared ? " (declared)" : " (AFFISELL_STRIPE_MODE not declared)"}`,
+            evidence: [],
+            recommendation: null,
+          }
       : notRun("stripe_key_mode", "The Stripe key mode", "key missing or not a sk_/rk_ test or live key"),
   )
 
