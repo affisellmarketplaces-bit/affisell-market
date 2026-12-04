@@ -8,6 +8,8 @@ import {
   mapOrderStatusToMarketplaceFulfillment,
 } from "@/lib/suppliers/order-status"
 import { resolveSupplierAdapterForGroup } from "@/lib/suppliers/place-order-bridge"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
+import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment } from "@/lib/orders/guarded-shipment-write.server"
 import { prisma } from "@/lib/prisma"
 import { recordOrderTrackingEvent } from "@/lib/order-tracking-event"
 import { trackingLockWriteFields } from "@/lib/order-tracking-lock.shared"
@@ -34,9 +36,8 @@ export async function syncSupplierFulfillmentOrderStatus(
             select: {
               id: true,
               customerEmail: true,
-              trackingNumber: true,
+              ...SHIPMENT_SNAPSHOT_SELECT,
               trackingLockedAt: true,
-              shippedAt: true,
               deliveredAt: true,
               fulfillmentStatus: true,
               product: { select: { name: true } },
@@ -71,40 +72,54 @@ export async function syncSupplierFulfillmentOrderStatus(
     for (const line of job.lines) {
       const marketplaceOrder = line.order
       const trackingNumber = remote.trackingNumber ?? line.trackingNumber
-      const shippedNow =
-        remote.status === "SHIPPED" &&
-        trackingNumber &&
-        !marketplaceOrder.shippedAt &&
-        !marketplaceOrder.trackingNumber
+      const isShipEvent = remote.status === "SHIPPED" || remote.status === "DELIVERED"
+
+      // State machine step 2: the order write goes through the guarded writer — a closed (refunded / cancelled) or
+      // never-paid order is never moved to "shipped", a dispute keeps "disputed", a refund that lands meanwhile wins,
+      // and only ONE run can claim the first shipment (buyer e-mail / carrier / journal fire on that claim only).
+      const outcome = await writeOrderShipment(prisma, {
+        orderId: line.orderId,
+        snapshot: marketplaceOrder,
+        isShipEvent,
+        facts: {
+          fulfillmentStatus: lineFulfillment,
+          ...(trackingNumber ? { trackingNumber } : {}),
+          ...(remote.carrier ? { trackingCarrier: remote.carrier } : {}),
+          ...(trackingNumber && !marketplaceOrder.trackingLockedAt ? trackingLockWriteFields("partner") : {}),
+        },
+        tracking: { trackingNumber: trackingNumber ?? null, trackingCarrier: remote.carrier },
+      })
+
+      if (outcome.kind === "refused") {
+        // Supplier facts kept (job status above, line tracking) for a recall / return; nothing else, no buyer e-mail.
+        await prisma.supplierFulfillmentOrderLine.update({
+          where: { id: line.id },
+          data: { trackingNumber, trackingUrl: remote.trackingUrl ?? line.trackingUrl },
+        })
+        console.warn("[supplier-sync]", { result: "shipment_refused", reason: outcome.reason, orderId: line.orderId, status: remote.status })
+        if (isShipEvent) {
+          void opsWebhookAlert(
+            `[supplier-sync] ${remote.status} for order ${line.orderId} (${outcome.reason}): goods may have left — recall or recover`,
+          )
+        }
+        continue
+      }
 
       await prisma.supplierFulfillmentOrderLine.update({
         where: { id: line.id },
         data: {
           trackingNumber,
           trackingUrl: remote.trackingUrl ?? line.trackingUrl,
-          fulfilledAt:
-            remote.status === "SHIPPED" || remote.status === "DELIVERED"
-              ? line.fulfilledAt ?? new Date()
-              : line.fulfilledAt,
+          fulfilledAt: isShipEvent ? line.fulfilledAt ?? new Date() : line.fulfilledAt,
         },
       })
-      const orderData: Prisma.OrderUpdateInput = {
-        fulfillmentStatus: lineFulfillment,
-      }
-      if (trackingNumber) orderData.trackingNumber = trackingNumber
-      if (remote.carrier) orderData.trackingCarrier = remote.carrier
 
-      if (remote.status === "SHIPPED" || remote.status === "DELIVERED") {
-        orderData.status = "shipped"
-        orderData.shippedAt = marketplaceOrder.shippedAt ?? new Date()
-        orderData.fulfilledAt = new Date()
-      }
-      if (trackingNumber && !marketplaceOrder.trackingLockedAt) {
-        Object.assign(orderData, trackingLockWriteFields("partner"))
-      }
-      await prisma.order.update({ where: { id: line.orderId }, data: orderData })
+      // Same trigger as before (a SHIPPED status with a tracking number), but claimed by the database instead of read.
+      const shippedNow = remote.status === "SHIPPED" && Boolean(trackingNumber) && outcome.first
 
-      if (trackingNumber && (shippedNow || !marketplaceOrder.trackingNumber)) {
+      // Carrier registration: first shipment or first tracking number, both claimed in the database.
+      const trackingFirst = outcome.kind === "facts_recorded" && outcome.trackingFirst === true
+      if (trackingNumber && (shippedNow || trackingFirst)) {
         void registerPartnerTrackingForCarrierDelivery({
           orderId: line.orderId,
           trackingNumber,

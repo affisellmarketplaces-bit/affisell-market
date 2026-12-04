@@ -11,6 +11,8 @@ import { notifyMarketplaceOrderShipped } from "@/lib/emails/notify-order-shipped
 import { syncAffisellShipmentToMedusaIfNeeded } from "@/lib/medusa/sync-order-fulfillment"
 import { triggerOrderTransferRelease } from "@/lib/trigger-order-transfer-release"
 import { triggerLightningPayout } from "@/lib/stripe-lightning"
+import { appClaimStore } from "@/lib/supplier-purchase/guard.server"
+import { gateHumanFulfilment, humanGateRefusal } from "@/lib/supplier-purchase/human-purchase-gate"
 import { prisma } from "@/lib/prisma"
 import {
   extractShippingCountryIso2FromAddress,
@@ -92,6 +94,16 @@ export async function PATCH(
       )
     }
 
+    // A person starting an order takes its purchase reservation first (MANUAL_PURCHASE_RESERVATION, default off).
+    const gate = await gateHumanFulfilment({
+      orderIds: [orderId],
+      actorId: session.user.id,
+      action: "start",
+      route: "supplier.orders.mark_preparing",
+      store: appClaimStore,
+    })
+    if (!gate.allowed) return humanGateRefusal(gate)
+
     const updated = await prisma.$transaction(async (tx) => {
       const order = await tx.order.update({
         where: { id: orderId },
@@ -133,6 +145,15 @@ export async function PATCH(
   if (!["paid", "preparing"].includes(existing.status)) {
     return Response.json({ error: "Order is not awaiting shipment" }, { status: 409 })
   }
+
+  const shipGate = await gateHumanFulfilment({
+    orderIds: [orderId],
+    actorId: session.user.id,
+    action: existing.status === "paid" ? "start" : "ship",
+    route: "supplier.orders.mark_shipped",
+    store: appClaimStore,
+  })
+  if (!shipGate.allowed) return humanGateRefusal(shipGate)
 
   const tracking = parsed.data.trackingNumber.trim()
   const lockGate = assertSupplierMayRegisterTracking(existing, tracking)

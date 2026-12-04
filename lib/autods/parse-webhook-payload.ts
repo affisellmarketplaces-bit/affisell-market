@@ -6,6 +6,8 @@ const dataSchema = z.object({
   tracking_url: z.string().optional().nullable(),
   carrier: z.string().optional().nullable(),
   status: z.string().optional(),
+  /** OUR order id, echoed by AutoDS (we send it as `sell_site_order_id`): lets an orphan event be attached. */
+  sell_site_order_id: z.string().optional().nullable(),
 })
 
 const bodySchema = z.object({
@@ -29,6 +31,7 @@ export type AutoDsWebhookParseResult =
         trackingNumber?: string | null
         trackingUrl?: string | null
         carrier?: string | null
+        sellSiteOrderId?: string | null
       }
     }
   | { ok: false; error: string }
@@ -51,6 +54,10 @@ export function parseAutoDsWebhookBody(json: unknown): AutoDsWebhookParseResult 
       trackingNumber: parsed.data.data.tracking_number,
       trackingUrl: parsed.data.data.tracking_url,
       carrier: parsed.data.data.carrier,
+      // Only when AutoDS sent it (the payload shape is unchanged otherwise).
+      ...(parsed.data.data.sell_site_order_id?.trim()
+        ? { sellSiteOrderId: parsed.data.data.sell_site_order_id.trim() }
+        : {}),
     },
   }
 }

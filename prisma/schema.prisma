@@ -4021,6 +4021,36 @@ model OpsScanSnapshot {
 /**
  * Stripe webhook idempotence (event.id = evt_…).
  */
+/// One row per supplier purchase key — a supplier order is placed at most once (lib/supplier-purchase/guard.server.ts).
+/// status: claimed | placed | rejected | uncertain. Only `rejected` may be claimed again. Accessed with raw SQL only.
+/// DIV-5 — every reference sent to a supplier, recorded before the call (migration 20261203090000).
+model SupplierPurchaseSentReference {
+  id        BigInt   @id @default(autoincrement())
+  claimId   String
+  channel   String
+  reference String
+  sentAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([claimId, reference])
+}
+
+model SupplierPurchaseClaim {
+  id              String   @id
+  channel         String
+  path            String
+  status          String
+  supplierOrderId String?
+  error           String?  @db.Text
+  attempts        Int      @default(1)
+  token           String?
+  paidCents       Int?
+  paymentRef      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @default(now())
+
+  @@index([status, updatedAt])
+}
+
 model ProcessedWebhook {
   id        String   @id
   orderId   String?

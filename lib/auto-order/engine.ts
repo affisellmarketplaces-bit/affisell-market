@@ -1,3 +1,12 @@
+import {
+  beginSupplierPurchase,
+  guardRefusalCode,
+  settleHeldAfterPlacement,
+  settleHeldSupplierPurchase,
+  type HeldClaim,
+} from "@/lib/supplier-purchase/guard.server"
+import { purchaseChannelForProviderType } from "@/lib/supplier-purchase/channels"
+import { supplierPurchaseDecision, type SupplierPurchaseChannel } from "@/lib/supplier-purchase/policy"
 import type { Prisma } from "@prisma/client"
 
 import { applySupplierPlaceOrderResult } from "@/lib/auto-order/apply-place-result"
@@ -5,11 +14,12 @@ import { finalizeAutoFulfillmentBatch } from "@/lib/auto-order/batch-finalize"
 import { assertCircuitClosed, recordCircuitFailure } from "@/lib/auto-order/circuit-breaker"
 import { isAutoOrderQueueEnabled } from "@/lib/auto-order/redis"
 import { dispatchPlaceSupplierOrder } from "@/lib/suppliers/place-order-resilient"
-import { executeSupplierPayment } from "@/lib/auto-order/payment"
+import { executeSupplierPayment, MONEY_PAYMENT_METHODS } from "@/lib/auto-order/payment"
 import { resolveFulfillmentChannel } from "@/lib/auto-order/resolve-channel"
 import { logAutoOrder } from "@/lib/auto-order/telemetry"
 import type { BatchRunResult, ShippingAddressPayload, SupplierGroup } from "@/lib/auto-order/types"
 import { prisma } from "@/lib/prisma"
+import { purchasableLinesOfRefusedPurchase } from "@/lib/supplier-purchase/order-fence"
 import { computeShipDeadlineAt } from "@/lib/supplier-ship-sla-shared"
 import {
   marketplaceWholesaleCentsForOption,
@@ -204,14 +214,72 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
         },
       })
 
+      // ONE claim covers the whole purchase of this group — payment, then placement (inline or in the BullMQ
+      // worker) — so a retry, a concurrent run or a resumed run can neither pay twice nor order twice
+      // (lib/supplier-purchase/guard.server.ts). Both policies are checked BEFORE anything, so money never leaves for
+      // an order the adapter would then refuse.
+      const keys = [...new Set(group.lines.map((l) => `order:${l.orderId}`))]
+      const adapterChannel = purchaseChannelForProviderType(group.channel)
+      const paysMoney = MONEY_PAYMENT_METHODS.has(group.paymentMethod)
+      let held: HeldClaim | null = null
+      if (adapterChannel || paysMoney) {
+        const needed: SupplierPurchaseChannel[] = [
+          ...(paysMoney ? (["supplier_payment"] as const) : []),
+          ...(adapterChannel ? [adapterChannel] : []),
+        ]
+        const refused = needed
+          .map((c) => supplierPurchaseDecision(process.env, c))
+          .find((d) => !d.allowed)
+        const begun = refused
+          ? null
+          : await beginSupplierPurchase({ channel: adapterChannel ?? "supplier_payment", path: "auto-order.engine", keys })
+        if (refused || !begun || begun.kind !== "claimed") {
+          const code = refused
+            ? `supplier_purchase_blocked:${(refused as { reason: string }).reason}`
+            : begun!.kind === "already_placed"
+              ? `supplier_purchase_already_placed:${begun!.supplierOrderId}`
+              : guardRefusalCode(begun as Exclude<typeof begun, { kind: "claimed" } | { kind: "already_placed" } | null>)
+          await prisma.supplierFulfillmentOrder.update({
+            where: { id: job.id },
+            data: { status: "FAILED", errorMessage: code.slice(0, 2000) },
+          })
+          // Paid, but nothing will buy it (channel closed after checkout, or already / uncertainly bought): say so on
+          // the order so it is handled by a human — never left looking "in progress".
+          // An order closed / disputed / unpaid meanwhile (order money fence) is NOT ops work: the refund or the dispute
+          // flow owns it — never push it back into the MANUAL_REQUIRED queue.
+          if (code.includes("order_not_purchasable")) {
+            logAutoOrder("order_closed_before_purchase", { batchId: batch.id, providerId: group.providerId, code })
+            await sendPaidSiblingsToOps(group, code, batch.id, group.providerId)
+          } else if (!code.startsWith("supplier_purchase_already_placed")) {
+            for (const l of group.lines) {
+              await prisma.order.update({
+                where: { id: l.orderId },
+                data: {
+                  fulfillmentStatus: "MANUAL_REQUIRED",
+                  fulfillmentErrors: [{ supplierPurchase: code }] as Prisma.InputJsonValue,
+                },
+              })
+            }
+            logAutoOrder("paid_order_not_purchasable", { batchId: batch.id, providerId: group.providerId, code })
+          }
+          errors.push({ providerId: group.providerId, message: code })
+          jobResults.push({ jobId: job.id, status: "FAILED", error: code })
+          continue
+        }
+        held = begun.held
+      }
+
       const payment = await executeSupplierPayment({
         method: group.paymentMethod,
         providerId: group.providerId,
         batchId: batch.id,
         group,
+        held,
       })
 
       if (!payment.ok) {
+        // Nothing paid for sure → the claim may be tried again later; money may have moved → uncertain (reconcile).
+        if (held) await settleHeldSupplierPurchase(held, payment.moneyMayHaveMoved ? "uncertain" : "rejected", payment.error ?? null)
         await prisma.supplierFulfillmentOrder.update({
           where: { id: job.id },
           data: {
@@ -220,7 +288,10 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
             attempts: { increment: 1 },
           },
         })
-        for (const l of group.lines) {
+        // Refused by the order money fence (nothing paid): the order was closed meanwhile — not ops work.
+        const orderClosed = (payment.error ?? "").startsWith("order_not_purchasable")
+        if (orderClosed) await sendPaidSiblingsToOps(group, payment.error ?? "order_not_purchasable", batch.id, group.providerId)
+        for (const l of orderClosed ? [] : group.lines) {
           await prisma.order.update({
             where: { id: l.orderId },
             data: {
@@ -243,7 +314,11 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
         contactEmail,
         group,
         paymentReference: payment.reference ?? null,
+        purchaseClaimToken: held?.token ?? null,
       })
+      // Inline placement: settle what an adapter without its own guard left claimed (no-op otherwise). A deferred
+      // placement is settled by the worker (place-order.processor.ts).
+      if (held && !placed.deferred) await settleHeldAfterPlacement(held, placed)
 
       if (placed.deferred) {
         asyncPlacePending += 1
@@ -297,4 +372,37 @@ export async function runAutoFulfillmentBatch(stripeSessionId: string): Promise<
   }
 
   return finalizeAutoFulfillmentBatch(batch.id)
+}
+
+/**
+ * W6 — the order money fence refused a GROUPED purchase because ONE of its lines is closed / disputed / unpaid. That
+ * line is the refund or dispute flow's; its still-paid siblings go to the ops queue (MANUAL_REQUIRED) instead of being
+ * left "in progress" with nothing buying them. Never re-buys anything; a read failure marks nobody (logged).
+ */
+async function sendPaidSiblingsToOps(group: SupplierGroup, code: string, batchId: string, providerId: string): Promise<void> {
+  const ids = group.lines.map((l) => l.orderId)
+  if (ids.length < 2) return
+  let rows: Array<{ id: string; status: string; paymentSettlementStatus: string }>
+  try {
+    rows = (
+      await prisma.order.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, status: true, paymentSettlementStatus: true },
+      })
+    ).map((r) => ({ id: r.id, status: r.status, paymentSettlementStatus: String(r.paymentSettlementStatus) }))
+  } catch (e) {
+    logAutoOrder("sibling_lines_unread", { batchId, providerId, code, error: e instanceof Error ? e.name : "error" })
+    return
+  }
+  const siblings = purchasableLinesOfRefusedPurchase(ids, rows)
+  for (const orderId of siblings) {
+    await prisma.order.update({
+      where: { id: orderId },
+      data: {
+        fulfillmentStatus: "MANUAL_REQUIRED",
+        fulfillmentErrors: [{ supplierPurchase: code, reason: "sibling_line_not_purchasable" }] as Prisma.InputJsonValue,
+      },
+    })
+  }
+  if (siblings.length > 0) logAutoOrder("paid_siblings_sent_to_ops", { batchId, providerId, code, lines: siblings.length })
 }
