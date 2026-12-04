@@ -13,6 +13,7 @@ import {
 } from "@/lib/payout-settlement.shared"
 import { recordMerchantPayoutEntry } from "@/lib/payout-ledger"
 import { prisma } from "@/lib/prisma"
+import { realizedTransferCentsById } from "@/lib/transfer-reversal-amounts"
 
 type Tx = Prisma.TransactionClient
 
@@ -281,6 +282,40 @@ export async function loadOrderClawbackContext(orderId: string) {
       product: { select: { name: true } },
     },
   })
+}
+
+/**
+ * What really reached the beneficiary through recorded transfers: ledger PAYOUT rows carrying a Stripe transfer id
+ * (connect / lightning — `phantom_legacy` excluded). `null` when there is none (legacy orders: callers keep the old
+ * resolution).
+ *
+ * Why it matters: a partial refund that lands BEFORE the transfer reduces it (process-transfers pays
+ * `scheduled − refund share` and records that amount in the ledger), but `TransferAttempt.amountCents` keeps the
+ * SCHEDULED share. A later full refund used to claw back the scheduled share — more than was ever paid
+ * (owner-facing debt and money-invariant breach). Clawbacks are capped by this amount.
+ */
+export function realizedTransferCents(
+  role: "SUPPLIER" | "AFFILIATE",
+  order: Pick<NonNullable<Awaited<ReturnType<typeof loadOrderClawbackContext>>>, "merchantPayoutLedger">
+): number | null {
+  // Per distinct transfer (a transfer recorded twice counts once), then summed over the role's transfers.
+  const byTransfer = realizedTransferCentsById(order.merchantPayoutLedger.filter((e) => e.beneficiaryRole === role))
+  if (byTransfer.size === 0) return null
+  let sum = 0
+  for (const cents of byTransfer.values()) sum += cents
+  return sum
+}
+
+/**
+ * Remaining amount that may still be clawed back for a role: what was really transferred (else the legacy
+ * resolution) minus every clawback already recorded. Never negative.
+ */
+export function remainingClawbackCapCents(
+  role: "SUPPLIER" | "AFFILIATE",
+  order: NonNullable<Awaited<ReturnType<typeof loadOrderClawbackContext>>>
+): number {
+  const paid = realizedTransferCents(role, order) ?? resolvedClawbackAmountCents(role, order)
+  return Math.max(0, paid - netClawbackCentsForRole(order.merchantPayoutLedger, role))
 }
 
 export function resolvedClawbackAmountCents(

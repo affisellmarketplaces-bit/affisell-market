@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { CjDropshippingSupplierAdapter, cjStatusToOrderStatus } from "@/lib/suppliers/adapters/cj-dropshipping.adapter"
 import type { SupplierContext } from "@/lib/suppliers/dto"
+import { setSupplierPurchaseClaimStoreForTests } from "@/lib/supplier-purchase/guard.server"
+import { memoryClaimStore } from "@/lib/supplier-purchase/memory-claim-store"
 
 function ctx(overrides: Partial<Record<string, unknown>> = {}): SupplierContext {
   return {
@@ -42,10 +44,17 @@ describe("CjDropshippingSupplierAdapter", () => {
   beforeEach(() => {
     fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
+    // Purchases are off by default (fail-closed): these tests exercise an explicitly enabled CJ channel.
+    vi.stubEnv("SUPPLIER_PURCHASES_ENABLED", "true")
+    vi.stubEnv("SUPPLIER_PURCHASE_CHANNELS", "cj")
+    vi.stubEnv("SUPPLIER_PURCHASE_DAILY_LIMITS", "aliexpress=unlimited,cj=unlimited,partner_rest=unlimited,china_agent=unlimited,supplier_payment=unlimited")
+    setSupplierPurchaseClaimStoreForTests(memoryClaimStore())
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    setSupplierPurchaseClaimStoreForTests(null)
   })
 
   function jsonResponse(body: unknown, ok = true, status = 200) {
@@ -54,7 +63,7 @@ describe("CjDropshippingSupplierAdapter", () => {
 
   it("fails fast with a clear error when credentials are missing", async () => {
     const adapter = new CjDropshippingSupplierAdapter(ctx({ email: "", apiKey: "" }))
-    const result = await adapter.placeOrder({ reference: "ref1", shipping, lines: [validLine] })
+    const result = await adapter.placeOrder({ reference: "ref1", shipping, lines: [validLine], purchaseKeys: ["order:ref1"] })
     expect(result.status).toBe("FAILED")
     expect(result.errorMessage).toContain("cj_missing_credentials")
     expect(fetchMock).not.toHaveBeenCalled()
@@ -69,7 +78,7 @@ describe("CjDropshippingSupplierAdapter", () => {
       .mockResolvedValueOnce(jsonResponse({ result: true, data: {} }))
 
     const adapter = new CjDropshippingSupplierAdapter(ctx())
-    const result = await adapter.placeOrder({ reference: "ref1", shipping, lines: [validLine] })
+    const result = await adapter.placeOrder({ reference: "ref1", shipping, lines: [validLine], purchaseKeys: ["order:ref1"] })
 
     expect(result.status).toBe("PROCESSING")
     expect(result.supplierOrderId).toBe("cj_order_1")
@@ -86,7 +95,7 @@ describe("CjDropshippingSupplierAdapter", () => {
       .mockResolvedValueOnce(jsonResponse({ result: false, message: "insufficient_balance" }, false, 402))
 
     const adapter = new CjDropshippingSupplierAdapter(ctx())
-    const result = await adapter.placeOrder({ reference: "ref2", shipping, lines: [validLine] })
+    const result = await adapter.placeOrder({ reference: "ref2", shipping, lines: [validLine], purchaseKeys: ["order:ref2"] })
 
     expect(result.status).toBe("PROCESSING")
     expect(result.supplierOrderId).toBe("cj_order_2")
@@ -99,7 +108,7 @@ describe("CjDropshippingSupplierAdapter", () => {
       .mockResolvedValueOnce(jsonResponse({ result: false, message: "invalid_vid" }, false, 400))
 
     const adapter = new CjDropshippingSupplierAdapter(ctx())
-    const result = await adapter.placeOrder({ reference: "ref3", shipping, lines: [validLine] })
+    const result = await adapter.placeOrder({ reference: "ref3", shipping, lines: [validLine], purchaseKeys: ["order:ref3"] })
 
     expect(result.status).toBe("FAILED")
     expect(result.supplierOrderId).toBeNull()
@@ -129,12 +138,21 @@ describe("CjDropshippingSupplierAdapter", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
+  it("W3: no purchase keys → refused BEFORE createOrderV2 (no `ref:` fallback outside the money fence)", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ result: true, data: { accessToken: "tok_1" } }))
+    const adapter = new CjDropshippingSupplierAdapter(ctx())
+    const result = await adapter.placeOrder({ reference: "ref-nokey", shipping, lines: [validLine] })
+    expect(result).toMatchObject({ status: "FAILED", errorMessage: "supplier_purchase_missing_key" })
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).some((u) => u.includes("createOrder"))).toBe(false)
+  })
+
   it("rejects margin-losing lines before calling the API", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ result: true, data: { accessToken: "tok_1" } }))
     const adapter = new CjDropshippingSupplierAdapter(ctx())
     await expect(
       adapter.placeOrder({
         reference: "ref-loss",
+        purchaseKeys: ["order:ref-loss"],
         shipping,
         lines: [{ sku: "vid-loss", quantity: 1, unitCostCents: 1200, unitPriceCents: 1250 }],
       })

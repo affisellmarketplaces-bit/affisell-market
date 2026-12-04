@@ -31,6 +31,15 @@ import { ensureMerchantStore } from "@/lib/ensure-store"
 import { computeUserLegalGateHash } from "@/lib/legal/acceptance"
 import { resolveRadarFeatures } from "@/lib/radar/features"
 import { OAUTH_SIGNUP_INTENT_COOKIE, OAUTH_WELCOME_COOKIE } from "@/lib/oauth-cookies"
+import { effectiveRole } from "@/lib/admin-allowlist"
+import {
+  ACCOUNT_LOCK_PREFIX,
+  isPasswordLocked,
+  sessionAfterCheck,
+  sessionRevalidationDue,
+  type AccountStatus,
+} from "@/lib/auth-account-lock"
+import { oauthLockVerdict } from "@/lib/auth-account-lock.server"
 import { prisma } from "@/lib/prisma"
 
 const COOKIE_SAFE = process.env.NODE_ENV === "production"
@@ -50,6 +59,24 @@ type AuthUserRow = {
  * Load JWT profile fields. Never throws on schema drift (e.g. pending migrate):
  * falls back without radarPlan so supplier/affiliate/admin login stays online.
  */
+/** Lock / existence / role of an account, without reading the hash into the app (the prefix test runs in SQL). */
+async function loadAccountStatus(userId: string): Promise<AccountStatus | "unavailable"> {
+  try {
+    const row = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
+    if (!row) return { exists: false }
+    const locked = await prisma.user.count({
+      where: { id: userId, password: { startsWith: ACCOUNT_LOCK_PREFIX } },
+    })
+    return { exists: true, locked: locked > 0, role: row.role }
+  } catch (err) {
+    console.error("[auth jwt]", {
+      result: "revalidation_lookup_failed",
+      message: err instanceof Error ? err.message : String(err),
+    })
+    return "unavailable"
+  }
+}
+
 async function loadAuthUserRow(userId: string): Promise<AuthUserRow | null> {
   try {
     return await prisma.user.findUnique({
@@ -250,6 +277,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         })
         if (!userRow) throw new AccountNotFound()
         if (!userRow.password) throw new PasswordLoginNotAvailable()
+        // A neutralised account (lib/auth-account-lock.ts) answers like a wrong password — no lock is revealed, and
+        // bcrypt never sees the prefixed (invalid) hash.
+        if (isPasswordLocked(userRow.password)) throw new InvalidPassword()
         const ok = await bcrypt.compare(passwordRaw, userRow.password)
         if (!ok) throw new InvalidPassword()
 
@@ -265,7 +295,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         } else if (portal === "AGENT") {
           if (userRow.role !== "AGENT") throw new NonAgentOnAgentPortal()
         } else if (portal === "ADMIN") {
-          if (userRow.role !== "ADMIN") throw new NonAdminOnAdminPortal()
+          // ADMIN_EMAIL_ALLOWLIST (lib/admin-allowlist.ts): an ADMIN not on the configured list is refused here too.
+          if (effectiveRole(userRow.role, userRow.email) !== "ADMIN") throw new NonAdminOnAdminPortal()
         }
 
         return {
@@ -300,6 +331,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const userId = user?.id?.toString()
         if (!userId || !user) {
           return true
+        }
+
+        // A neutralised account (password lock prefix) cannot come back through Google / Facebook either. Without
+        // this, a linked OAuth account would open a new session that only the 5-minute revalidation would end.
+        // Fail closed: if the lock cannot be read, the OAuth sign-in is refused (it needs the database anyway).
+        const lock = await oauthLockVerdict(prisma, userId)
+        if (lock !== "allowed") {
+          console.warn("[auth signIn]", { result: lock === "locked" ? "oauth_account_locked" : "oauth_refused_unverified" })
+          return false
         }
 
         try {
@@ -368,12 +408,31 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (!userId) return token as JWT
 
       const shouldRefresh = Boolean(user?.id) || trigger === "update"
-      if (!shouldRefresh && token.role) return token as JWT
+      if (!shouldRefresh && token.role) {
+        // Revalidation (every SESSION_REVALIDATE_MS): a deleted or locked account loses its session; a role change
+        // is applied. JWT sessions can not be revoked one by one otherwise. A database error keeps the session (the
+        // app is unavailable anyway) and is logged.
+        const now = Date.now()
+        if (sessionRevalidationDue(token.authCheckedAt, now).action === "keep") return token as JWT
+        const status = await loadAccountStatus(userId)
+        if (status === "unavailable") return token as JWT
+        const decision = sessionAfterCheck(status)
+        if (decision.end) {
+          console.warn("[auth jwt]", { result: "session_ended", reason: status.exists ? "account_locked" : "account_missing" })
+          return null
+        }
+        token.role = effectiveRole(decision.role, token.email as string | undefined)
+        token.authCheckedAt = now
+        return token as JWT
+      }
 
       const row = await loadAuthUserRow(userId)
 
       token.id = userId
-      token.role = row?.role ?? (user as { role?: string }).role ?? (token.role as string) ?? "CUSTOMER"
+      token.role = effectiveRole(
+        row?.role ?? (user as { role?: string }).role ?? (token.role as string) ?? "CUSTOMER",
+        row?.email ?? user?.email ?? (token.email as string | undefined)
+      )
       token.cguVersion = row?.cguVersion ?? null
       const role = token.role as string
       token.legalGateHash =
@@ -399,6 +458,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         role,
         row?.growthPlan ?? "none"
       )
+      token.authCheckedAt = Date.now()
       return token as JWT
     },
 

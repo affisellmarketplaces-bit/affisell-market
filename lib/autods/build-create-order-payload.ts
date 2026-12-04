@@ -49,7 +49,9 @@ function splitPersonName(full: string): { first: string; last: string } {
   return { first: parts[0]!, last: parts.slice(1).join(" ") }
 }
 
-export function resolveAutoDsProductId(product: BuildArgs["product"]): string | null {
+export function resolveAutoDsProductId<P extends Pick<BuildArgs["product"], "sourceProductId" | "importSource">>(
+  product: P,
+): string | null {
   const explicit = product.sourceProductId?.trim()
   if (!explicit) return null
   if (product.importSource?.trim().toLowerCase() === "autods") return explicit
@@ -57,7 +59,9 @@ export function resolveAutoDsProductId(product: BuildArgs["product"]): string | 
   return null
 }
 
-export function orderEligibleForAutoDs(product: BuildArgs["product"]): boolean {
+export function orderEligibleForAutoDs<P extends Pick<BuildArgs["product"], "sourceProductId" | "importSource">>(
+  product: P,
+): boolean {
   return resolveAutoDsProductId(product) != null
 }
 

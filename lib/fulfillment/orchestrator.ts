@@ -27,6 +27,9 @@ import {
   isRetryablePrismaConnectionError,
   prismaErrorMessage,
 } from "@/lib/prisma-connection-error"
+import { opsWebhookAlert } from "@/lib/ops-webhook"
+import { SHIPMENT_SNAPSHOT_SELECT, writeOrderShipment, type ShipmentWriteOutcome } from "@/lib/orders/guarded-shipment-write.server"
+import { ordersBlockingSupplierPurchase, whereOrderAccepts } from "@/lib/orders/order-write-guard"
 import { fulfillmentPrisma, prisma } from "@/lib/prisma"
 import { carrierTrackingUrl } from "@/lib/buyer-carrier-tracking"
 
@@ -215,8 +218,9 @@ async function recalcOrderFulfillmentStatus(orderIds: string[]): Promise<void> {
       fulfillmentStatus = "MANUAL_REQUIRED"
     }
 
-    await prisma.order.update({
-      where: { id: orderId },
+    // Shipping facts only while the order is open (a refunded / cancelled order keeps its fulfilment status).
+    await prisma.order.updateMany({
+      where: whereOrderAccepts("shipment_facts", orderId),
       data: { fulfillmentStatus },
     })
   }
@@ -368,6 +372,22 @@ export class FulfillmentOrchestrator {
       return { ok: true }
     }
 
+    // State machine step 2: never buy from a supplier for an order the money side closed (refunded / cancelled), that
+    // was never paid, or whose payment is disputed — re-read NOW (the group may be days old: retry, backfill). This
+    // also covers the manual path below (it puts the group in the supplier's to-ship queue). The check cannot lock the
+    // external call: an order closed during the purchase itself is caught after it (see "auto_buy_success").
+    const fresh = await fulfillmentPrisma.order.findMany({
+      where: { id: { in: group.items.map((i) => i.orderId) } },
+      select: { id: true, status: true, paymentSettlementStatus: true },
+    })
+    const blocking = ordersBlockingSupplierPurchase(fresh)
+    if (blocking.length > 0) {
+      const error = `BLOCKED_ORDER_STATE:${blocking.map((b) => `${b.id}:${b.reason}`).join(",")}`.slice(0, 500)
+      await this.markFailed(groupId, error)
+      void opsWebhookAlert(`[fulfillment] auto-buy refused for group ${groupId}: ${error} — nothing was ordered from the supplier`)
+      return { ok: false, error: "BLOCKED_ORDER_STATE" }
+    }
+
     await withFulfillmentWriteRetry("auto_buy_mark_buying", () =>
       fulfillmentPrisma.$transaction(
         async (tx) =>
@@ -478,7 +498,7 @@ export class FulfillmentOrchestrator {
       return { ok: false, error: result.error }
     }
 
-    await withFulfillmentWriteRetry("auto_buy_success", () =>
+    const purchase = await withFulfillmentWriteRetry("auto_buy_success", () =>
       fulfillmentPrisma.$transaction(
         async (tx) => {
           await tx.fulfillmentGroup.update({
@@ -492,20 +512,27 @@ export class FulfillmentOrchestrator {
               supplierIntegrationId: integration.id,
             },
           })
-          await tx.order.updateMany({
-            where: { id: { in: orders.map((o) => o.id) } },
-            data: {
-              supplierOrderId: result.externalOrderId,
-              status: "preparing",
-              supplierPreparingAt: new Date(),
-              fulfillmentStatus: "ORDERED",
-            },
+          const ids = orders.map((o) => o.id)
+          // The supplier's order id is a fact (needed to cancel / recall): always recorded.
+          await tx.order.updateMany({ where: { id: { in: ids } }, data: { supplierOrderId: result.externalOrderId } })
+          // Shipping facts only on open orders; "preparing" only where the machine accepts it (paid / preparing,
+          // not closed, not unpaid, not disputed) — a refund that landed during the purchase wins.
+          const open = await tx.order.updateMany({
+            where: whereOrderAccepts("shipment_facts", ids),
+            data: { supplierPreparingAt: new Date(), fulfillmentStatus: "ORDERED" },
           })
+          await tx.order.updateMany({ where: whereOrderAccepts("preparing_status", ids), data: { status: "preparing" } })
+          return { closedDuringPurchase: ids.length - open.count }
         },
         { timeout: FULFILLMENT_TX_TIMEOUT_MS }
       )
     )
 
+    if (purchase.closedDuringPurchase > 0) {
+      void opsWebhookAlert(
+        `[fulfillment] group ${groupId}: supplier order ${result.externalOrderId} placed but ${purchase.closedDuringPurchase} line(s) were refunded / cancelled during the purchase — cancel it at the supplier`,
+      )
+    }
     await recalcOrderFulfillmentStatus(orders.map((o) => o.id))
     logFulfillment("auto_buy_success", {
       groupId,
@@ -578,7 +605,11 @@ export class FulfillmentOrchestrator {
 
     const orderIds = group.items.map((i) => i.orderId)
 
-    await withFulfillmentWriteRetry("tracking_update", () =>
+    // State machine step 2: the group records the parcel (a fact); each order goes through the guarded shipment writer
+    // (closed / unpaid orders keep their status, a dispute keeps "disputed", a refund landing meanwhile wins) and the
+    // first shipment is claimed in the database — a repeated tracking update no longer re-sends the e-mail or rewrites
+    // shippedAt.
+    const outcomes = await withFulfillmentWriteRetry("tracking_update", () =>
       fulfillmentPrisma.$transaction(
         async (tx) => {
           await tx.fulfillmentGroup.update({
@@ -591,30 +622,37 @@ export class FulfillmentOrchestrator {
             },
           })
 
-          for (const orderId of orderIds) {
-            await tx.order.update({
-              where: { id: orderId },
-              data: {
-                status: "shipped",
-                trackingNumber: normalized,
-                trackingCarrier: carrierLabel,
-                shippedAt: new Date(),
-                fulfillmentStatus: "SHIPPED",
-              },
+          const snapshots = await tx.order.findMany({
+            where: { id: { in: orderIds } },
+            select: { id: true, ...SHIPMENT_SNAPSHOT_SELECT },
+          })
+          const result: Array<{ orderId: string; outcome: ShipmentWriteOutcome }> = []
+          for (const snapshot of snapshots) {
+            const outcome = await writeOrderShipment(tx, {
+              orderId: snapshot.id,
+              snapshot,
+              isShipEvent: true,
+              facts: { trackingNumber: normalized, trackingCarrier: carrierLabel, fulfillmentStatus: "SHIPPED" },
+              tracking: { trackingNumber: normalized, trackingCarrier: carrierLabel },
             })
-
-            await recordOrderTrackingEvent(
-              {
-                orderId,
-                eventType: "TRACKING_REGISTERED",
-                source: options?.source ?? "supplier_fulfillment_webhook",
-                trackingCarrier: carrierLabel,
-                trackingNumber: normalized,
-                fulfillmentStatus: "SHIPPED",
-              },
-              tx
-            )
+            result.push({ orderId: snapshot.id, outcome })
+            if (outcome.kind === "refused") continue
+            if (outcome.first || snapshot.trackingNumber !== normalized) {
+              await recordOrderTrackingEvent(
+                {
+                  orderId: snapshot.id,
+                  eventType: outcome.first ? "TRACKING_REGISTERED" : "TRACKING_UPDATED",
+                  source: options?.source ?? "supplier_fulfillment_webhook",
+                  trackingCarrier: carrierLabel,
+                  trackingNumber: normalized,
+                  fulfillmentStatus: "SHIPPED",
+                  ...(outcome.first ? {} : { payload: { previousTrackingNumber: snapshot.trackingNumber, groupId } }),
+                },
+                tx
+              )
+            }
           }
+          return result
         },
         { timeout: FULFILLMENT_TX_TIMEOUT_MS }
       )
@@ -631,7 +669,15 @@ export class FulfillmentOrchestrator {
     ).length
     const totalCount = sessionGroups.length
 
-    for (const orderId of orderIds) {
+    for (const { orderId, outcome } of outcomes) {
+      if (outcome.kind === "refused") {
+        console.warn("[fulfillment-orchestrator]", { metric: "shipment_refused", groupId, orderId, reason: outcome.reason })
+        void opsWebhookAlert(
+          `[fulfillment] tracking ${normalized} for order ${orderId} (${outcome.reason}): goods may have left — recall or recover`,
+        )
+        continue
+      }
+      if (!outcome.first) continue
       void notifyMarketplaceOrderShipped(orderId, {
         trackingNumber: normalized,
         carrier: carrierLabel,

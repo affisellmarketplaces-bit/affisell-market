@@ -44,22 +44,22 @@ export async function creditAgentMissionFee(
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    // Atomic increment (the old read-then-write overwrote a concurrent withdrawal or credit — lost update).
+    const credited = await tx.sourcingAgent.updateMany({
+      where: { id: mission.agentId as string },
+      data: {
+        balanceCents: { increment: mission.feeCents },
+        lifetimeEarningsCents: { increment: mission.feeCents },
+      },
+    })
+    if (credited.count !== 1) {
+      return { ok: false as const, error: "agent_not_found" }
+    }
     const agent = await tx.sourcingAgent.findUnique({
       where: { id: mission.agentId as string },
       select: { balanceCents: true },
     })
-    if (!agent) {
-      return { ok: false as const, error: "agent_not_found" }
-    }
-
-    const nextBalance = agent.balanceCents + mission.feeCents
-    await tx.sourcingAgent.update({
-      where: { id: mission.agentId as string },
-      data: {
-        balanceCents: nextBalance,
-        lifetimeEarningsCents: { increment: mission.feeCents },
-      },
-    })
+    const nextBalance = agent?.balanceCents ?? mission.feeCents
     await tx.agentLedgerEntry.create({
       data: {
         agentId: mission.agentId as string,

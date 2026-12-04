@@ -5,6 +5,7 @@ import { loadOrderMoneySnapshots, type RawQueryable } from "@/lib/finance/money-
 import { HELD_TRANSFER_CODES, type PreflightInput } from "@/lib/finance/payout-preflight"
 import { findStripeTransferDuplicates, type StripeTransferLite } from "@/lib/finance/stripe-transfer-duplicates"
 import { checkEndpointSubscription, type WebhookEndpointLike } from "@/lib/stripe-webhook-required-events"
+import { isOutstandingRefundStatus } from "@/lib/transfers/stripe-release-check"
 
 type Window = { created: { gte: number }; limit: number }
 export type StripeRefundLite = {
@@ -161,7 +162,10 @@ export async function gatherPayoutPreflight(args: {
 
   if (refunds) {
     try {
-      const live = refunds.filter((r) => !r.status || r.status === "succeeded" || r.status === "pending")
+      // Every refund that moved or may still move money counts — succeeded, pending AND requires_action (the customer
+      // must act, then the money leaves; paying a share out before it is recorded would be paid twice). Only refunds
+      // that will never move money are left out: failed, canceled. Fail closed: an unknown status counts.
+      const live = refunds.filter((r) => isOutstandingRefundStatus(r.status))
       const charges = [...new Set(live.map((r) => idOf(r.charge)).filter((c): c is string => Boolean(c)))]
       const orders =
         charges.length === 0
@@ -183,11 +187,27 @@ export async function gatherPayoutPreflight(args: {
               )
             ).map((r) => r.id),
       )
+      // Refunds that will never move money (failed / canceled) but that we recorded: the buyer got nothing back.
+      const dead = refunds.filter((r) => !isOutstandingRefundStatus(r.status))
+      const deadRecorded =
+        dead.length === 0
+          ? new Set<string>()
+          : new Set(
+              (
+                await q<Array<{ id: string }>>(
+                  `SELECT "stripeRefundId" AS "id" FROM "OrderStripeRefund" WHERE "stripeRefundId" = ANY($1::text[])`,
+                  dead.map((r) => r.id),
+                )
+              ).map((r) => r.id),
+            )
       input.refunds = {
         checked: ours.length,
         unrecorded: ours
           .filter((r) => !recorded.has(r.id))
           .map((r) => ({ refundId: r.id, orderId: orderByCharge.get(idOf(r.charge)!)!, amount: r.amount })),
+        recordedNotOutstanding: dead
+          .filter((r) => deadRecorded.has(r.id))
+          .map((r) => ({ refundId: r.id, status: String(r.status ?? "unknown") })),
       }
     } catch (e) {
       errors.refunds = errText(e)

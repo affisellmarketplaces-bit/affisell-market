@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs"
+import { isAllowedTryOnOutputUrl, verifyStandardWebhook } from "@/lib/try-on/replicate-webhook-verify"
 import { NextResponse } from "next/server"
 
 import {
@@ -23,20 +24,28 @@ export async function POST(req: Request) {
     scope.setTag("feature", "tryon")
     scope.setTag("model", "idm-vton")
 
-    const secret = process.env.REPLICATE_WEBHOOK_SECRET?.trim()
-    if (secret) {
-      const provided =
-        req.headers.get("webhook-id") ??
-        req.headers.get("x-replicate-signature") ??
-        req.headers.get("authorization")
-      if (!provided) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    // Signed by Replicate (Standard Webhooks) or refused. Nothing is lost on a refusal: the buyer's page polls
+    // GET /api/try-on?jobId=, which reads the prediction from Replicate's API itself (lib/try-on/replicate-webhook-verify.ts).
+    const rawBody = await req.text()
+    const verdict = verifyStandardWebhook({
+      secret: process.env.REPLICATE_WEBHOOK_SECRET,
+      webhookId: req.headers.get("webhook-id"),
+      timestamp: req.headers.get("webhook-timestamp"),
+      signatureHeader: req.headers.get("webhook-signature"),
+      rawBody,
+    })
+    if (!verdict.ok) {
+      console.warn("[try-on]", { result: "webhook_refused", reason: verdict.reason })
+      // no_secret / bad_secret = our configuration, not the sender: 202 so Replicate stops retrying; polling finishes.
+      if (verdict.reason === "no_secret" || verdict.reason === "bad_secret") {
+        return NextResponse.json({ ok: true, ignored: "webhook_not_configured" }, { status: 202 })
       }
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
     let body: ReplicateWebhookBody
     try {
-      body = (await req.json()) as ReplicateWebhookBody
+      body = JSON.parse(rawBody) as ReplicateWebhookBody
     } catch {
       return NextResponse.json({ error: "Invalid JSON" }, { status: 400 })
     }
@@ -63,7 +72,14 @@ export async function POST(req: Request) {
       job.createdAt != null ? Date.now() - job.createdAt.getTime() : null
 
     if (body.status === "succeeded") {
-      const outputUrl = extractOutputUrl(body.output)
+      const extracted = extractOutputUrl(body.output)
+      // Even a signed body only gets a Replicate-hosted file fetched and re-hosted (no SSRF, no foreign content).
+      if (extracted && !isAllowedTryOnOutputUrl(extracted)) {
+        // Job left untouched: polling reads the real prediction from Replicate's API and finishes it.
+        console.warn("[try-on]", { result: "webhook_output_host_refused", jobId: job.id })
+        return NextResponse.json({ ok: true, ignored: "output_host" }, { status: 202 })
+      }
+      const outputUrl = extracted
       if (!outputUrl) {
         await finalizeTryOnJobWithOutput({
           jobId: job.id,

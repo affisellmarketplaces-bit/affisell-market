@@ -54,6 +54,7 @@ export type MoneyInvariantCode =
   | "ledger_transfer_without_success"
   | "paid_on_closed_order"
   | "pending_attempt_on_closed_order"
+  | "clawback_exceeds_paid"
 
 export type MoneyInvariantSeverity = "critical" | "high" | "medium" | "low"
 
@@ -67,6 +68,9 @@ export const MONEY_INVARIANT_SEVERITY: Record<MoneyInvariantCode, MoneyInvariant
   ledger_transfer_without_success: "medium",
   paid_on_closed_order: "medium",
   pending_attempt_on_closed_order: "low",
+  // More clawed back (ledger) than ever moved out on a real rail: an overstated debt claimed from a beneficiary.
+  // No money moves with a ledger clawback, hence medium; the over-claim is still wrong and must be corrected.
+  clawback_exceeds_paid: "medium",
 }
 
 export type MoneyInvariantViolation = {
@@ -157,6 +161,16 @@ export function evaluateOrderMoneyInvariants(snapshot: OrderMoneySnapshot): Mone
           detail: "PENDING attempt on a closed order (not superseded yet)",
         })
       }
+    }
+
+    if (payouts.length > 0 && moved < -TOLERANCE_CENTS) {
+      add({
+        code: "clawback_exceeds_paid",
+        role,
+        expectedCents: 0,
+        actualCents: moved,
+        detail: `clawbacks exceed what was paid out by ${-moved} (paid ${payouts.reduce((s, r) => s + r.amountCents, 0)})`,
+      })
     }
 
     const transferIds = new Set(payouts.map((r) => r.stripeTransferId).filter((id): id is string => Boolean(id)))

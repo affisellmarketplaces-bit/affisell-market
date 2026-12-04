@@ -79,7 +79,15 @@ export type PreflightInput = {
     supplierPaymentsUnrecorded?: Array<{ transferId: string; token: string; reason: string }>
   } | null
   /** Stripe refunds on charges of our orders vs OrderStripeRefund rows (a missed charge.refunded webhook). */
-  refunds: { checked: number; unrecorded: Array<{ refundId: string; orderId: string; amount: number }> } | null
+  refunds: {
+    checked: number
+    unrecorded: Array<{ refundId: string; orderId: string; amount: number }>
+    /**
+     * Refunds we RECORDED that Stripe now says failed / were canceled (the buyer got nothing back): the order's payout is
+     * held by the release check and a beneficiary may already have been clawed back — a person must decide.
+     */
+    recordedNotOutstanding?: Array<{ refundId: string; status: string }>
+  } | null
   /** Stripe disputes on our charges vs the D7 holds (a missed charge.dispute.* webhook). */
   disputes: { seen: number; decisions: DisputeReconcileDecision[] } | null
   /** Are webhooks still arriving? Latest Stripe charge vs latest processed webhook. */
@@ -249,18 +257,26 @@ export function evaluatePayoutPreflight(input: PreflightInput, now: Date = new D
   if (!input.refunds) checks.push(notRun("stripe_refunds_recorded", "Stripe refunds", input.errors?.refunds))
   else {
     const { unrecorded, checked } = input.refunds
+    const failedRecorded = input.refunds.recordedNotOutstanding ?? []
     checks.push({
       id: "stripe_refunds_recorded",
-      status: unrecorded.length > 0 ? "BLOCKED" : "PASS",
+      status: unrecorded.length > 0 ? "BLOCKED" : failedRecorded.length > 0 ? "WARNING" : "PASS",
       summary:
         unrecorded.length > 0
           ? `${unrecorded.length} of ${checked} Stripe refunds on our orders are not recorded — what is payable is overstated`
-          : `${checked} Stripe refunds on our orders, all recorded`,
-      evidence: unrecorded.slice(0, 10).map((r) => `${r.refundId} (${r.orderId}, ${r.amount})`),
+          : failedRecorded.length > 0
+            ? `${failedRecorded.length} recorded refund(s) failed or were canceled at Stripe — the buyer got nothing back`
+            : `${checked} Stripe refunds on our orders, all recorded`,
+      evidence: [
+        ...unrecorded.slice(0, 10).map((r) => `${r.refundId} (${r.orderId}, ${r.amount})`),
+        ...failedRecorded.slice(0, 10).map((r) => `${r.refundId} recorded but ${r.status} at Stripe`),
+      ],
       recommendation:
         unrecorded.length > 0
           ? "Replay charge.refunded for these charges (or subscribe the endpoint to it) before paying the orders."
-          : null,
+          : failedRecorded.length > 0
+            ? "Review each: the order's payout is held and a beneficiary may have been clawed back for a refund the buyer never received. Nothing is restored automatically."
+            : null,
     })
   }
 

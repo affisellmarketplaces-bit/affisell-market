@@ -3,6 +3,8 @@ import { z } from "zod"
 
 import { auth } from "@/auth"
 import { isOrderClosedForPayout } from "@/lib/orders/payment-state"
+import { appClaimStore } from "@/lib/supplier-purchase/guard.server"
+import { gateHumanFulfilment, humanGateRefusal } from "@/lib/supplier-purchase/human-purchase-gate"
 import { prisma } from "@/lib/prisma"
 import { triggerLightningPayout } from "@/lib/stripe-lightning"
 import {
@@ -86,6 +88,15 @@ export async function POST(req: Request, { params }: RouteParams) {
       { status: 409 }
     )
   }
+
+  const gate = await gateHumanFulfilment({
+    orderIds: [order.id],
+    actorId: session.user.id,
+    action: order.status.trim().toLowerCase() === "paid" ? "start" : "ship",
+    route: "orders.mark_shipped",
+    store: appClaimStore,
+  })
+  if (!gate.allowed) return humanGateRefusal(gate)
 
   const trackingNumber = parsed.data.trackingNumber.trim()
   const trackingCarrier = parsed.data.trackingCarrier.trim()
