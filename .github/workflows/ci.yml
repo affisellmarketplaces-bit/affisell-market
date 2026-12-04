@@ -31,6 +31,74 @@ jobs:
   # A3 hotfix (2026-11-25): Lightning + process-transfers racing on a REAL PostgreSQL through the real Prisma engine.
   # Throwaway service database, schema from the datamodel, Stripe faked — never staging or production. Same pattern as
   # the release branch's `money-db-tests` job; superseded there by payout-leg-registry-db (docs/PR13-DEPLOY-AND-INTEGRATION.md §6).
+  migrations-replay:
+    name: Migration history replays on an empty PostgreSQL (MIG-01)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: replay
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # Throwaway service database only: no secret, no .env file in CI.
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
+      DIRECT_URL: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
+      DATABASE_URL_UNPOOLED: postgresql://postgres@127.0.0.1:5432/replay?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Replay every migration from an empty database (blocking)
+        shell: bash
+        run: |
+          set -o pipefail
+          if npx prisma migrate deploy 2>&1 | tee /tmp/replay.txt; then
+            n=$(ls -d prisma/migrations/*/ | wc -l)
+            echo "### Migration replay: ${n} migrations applied on an empty database" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "### Migration replay FAILED"; echo '```'; tail -30 /tmp/replay.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Drift between the replayed history and schema.prisma (report only)
+        shell: bash
+        run: |
+          # --exit-code: 0 = identical, 2 = differences, anything else = the diff could not be computed.
+          set +e
+          npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --script --exit-code \
+            > /tmp/drift.raw 2> /tmp/drift.err
+          code=$?
+          set -e
+          grep -v '^\[ensure-direct-url\]' /tmp/drift.raw > /tmp/drift.sql || true
+          n=$(grep -cE '^(CREATE|ALTER|DROP)' /tmp/drift.sql || true)
+          case "$code" in
+            0) msg="none — the history rebuilds exactly schema.prisma" ;;
+            2) msg="${n} statement(s) between the history and schema.prisma (report only)" ;;
+            *) msg="NOT COMPUTED (prisma exit ${code}) — no data is not 'no drift'" ;;
+          esac
+          echo "Schema drift: ${msg}"
+          grep -E '^(CREATE|ALTER|DROP)' /tmp/drift.sql | head -80 || true
+          [ "$code" = 0 ] || [ "$code" = 2 ] || tail -20 /tmp/drift.err
+          { echo "### Schema drift: ${msg}"; echo '```sql'; grep -E '^(CREATE|ALTER|DROP)' /tmp/drift.sql | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   lightning-db-tests:
     name: Lightning A3 tests on a real PostgreSQL
     runs-on: ubuntu-latest
