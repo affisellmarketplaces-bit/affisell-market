@@ -5,6 +5,7 @@ import { loadOrderMoneySnapshots, type RawQueryable } from "@/lib/finance/money-
 import { HELD_TRANSFER_CODES, type PreflightInput } from "@/lib/finance/payout-preflight"
 import { findStripeTransferDuplicates, type StripeTransferLite } from "@/lib/finance/stripe-transfer-duplicates"
 import { checkEndpointSubscription, type WebhookEndpointLike } from "@/lib/stripe-webhook-required-events"
+import { isUnallocatedLineRefund, UNALLOCATED_LINE_REFUNDED_AUDIT_ACTION } from "@/lib/unallocated-line"
 
 type Window = { created: { gte: number }; limit: number }
 export type StripeRefundLite = {
@@ -12,6 +13,7 @@ export type StripeRefundLite = {
   amount: number
   charge: string | { id: string } | null
   status?: string | null
+  metadata?: Record<string, string | null | undefined> | null
 }
 export type StripeDisputeListItem = { id: string; status: string; charge: string | { id: string } | null }
 export type StripeChargeLite = { id: string; created: number; status?: string | null }
@@ -161,7 +163,11 @@ export async function gatherPayoutPreflight(args: {
 
   if (refunds) {
     try {
-      const live = refunds.filter((r) => !r.status || r.status === "succeeded" || r.status === "pending")
+      // The refund of a paid line that produced no order never has an `OrderStripeRefund` row (same rule as the release
+      // check): marker on the automatic one here, recorded proof for a manual one below.
+      const live = refunds.filter(
+        (r) => (!r.status || r.status === "succeeded" || r.status === "pending") && !isUnallocatedLineRefund(r),
+      )
       const charges = [...new Set(live.map((r) => idOf(r.charge)).filter((c): c is string => Boolean(c)))]
       const orders =
         charges.length === 0
@@ -183,10 +189,22 @@ export async function gatherPayoutPreflight(args: {
               )
             ).map((r) => r.id),
       )
+      const missing = ids.filter((id) => !recorded.has(id))
+      const lineProofs = new Set(
+        missing.length === 0
+          ? []
+          : (
+              await q<Array<{ id: string }>>(
+                `SELECT "payload"->>'stripeRefundId' AS "id" FROM "AuditLog" WHERE "action" = $2 AND "payload"->>'stripeRefundId' = ANY($1::text[])`,
+                missing,
+                UNALLOCATED_LINE_REFUNDED_AUDIT_ACTION,
+              )
+            ).map((r) => r.id),
+      )
       input.refunds = {
         checked: ours.length,
         unrecorded: ours
-          .filter((r) => !recorded.has(r.id))
+          .filter((r) => !recorded.has(r.id) && !lineProofs.has(r.id))
           .map((r) => ({ refundId: r.id, orderId: orderByCharge.get(idOf(r.charge)!)!, amount: r.amount })),
       }
     } catch (e) {

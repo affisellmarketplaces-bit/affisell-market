@@ -6,6 +6,11 @@ State on 2026-11-27. **Nothing here is active in production**: production still 
 
 ## 1. AliExpress and other supplier purchases (M3)
 
+> **Release branch (`release/finalisation-2026-11-13`):** the lines below describe `main`. Here every external purchase
+> (auto-buy, the `order.paid` path, the engine's sourcing channels, China buying) requires `AUTO_BUY_ENABLED=true`
+> (opt-in, `lib/procurement/external-purchase-switch.ts`; `DISABLE_AUTO_BUY=true` still wins). To check in production
+> after this branch is deployed: `AUTO_BUY_ENABLED` must be absent.
+
 ### Every path that can buy from a supplier
 
 | # | Path | Trigger | Gate in the code |

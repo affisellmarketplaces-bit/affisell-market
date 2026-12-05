@@ -174,6 +174,8 @@ type FakeWorld = {
   lastWebhookAt?: string | null
   /** paymentRef values recorded on supplier-purchase claims; undefined = the table does not exist. */
   claimTable?: string[]
+  /** Refund ids proven to be a refund of a paid line that produced no order. */
+  lineProofs?: string[]
   /** PENDING attempts held by process-transfers (#33). */
   held?: Array<{ orderId: string; role: string; errorCode: string; errorMessage: string | null }>
 }
@@ -200,6 +202,8 @@ function fakeDb(w: FakeWorld): RawQueryable {
       if (sql.includes('FROM "TransferAttempt"')) return out((w.attempts ?? []).filter((a) => arr.includes(a.id)))
       if (sql.includes('FROM "User"'))
         return out((w.accounts ?? []).filter((a) => arr.includes(a)).map((acct) => ({ acct })))
+      if (sql.includes('FROM "AuditLog"'))
+        return out((w.lineProofs ?? []).filter((r) => arr.includes(r)).map((id) => ({ id })))
       if (sql.includes('FROM "OrderStripeRefund"'))
         return out((w.refundsRecorded ?? []).filter((r) => arr.includes(r)).map((id) => ({ id })))
       if (sql.includes("LIKE ANY")) return out(w.holds ?? [])
@@ -382,6 +386,20 @@ describe("gatherPayoutPreflight → evaluatePayoutPreflight (integration)", () =
     const c = r.checks.find((x) => x.id === "stripe_refunds_recorded")!
     expect(c.status).toBe("BLOCKED")
     expect(c.evidence).toEqual(["re_2 (o1, 300)"])
+  })
+
+  it("the refunds of a cart line that produced no order are not 'missed': marker or recorded proof; others still are", async () => {
+    const r = await run(
+      stripe({
+        refunds: [
+          { id: "re_auto", amount: 500, charge: "ch_o1", status: "succeeded", metadata: { affisell_unallocated_line: "1" } },
+          { id: "re_manual", amount: 300, charge: "ch_o1", status: "succeeded" },
+          { id: "re_other", amount: 200, charge: "ch_o1", status: "succeeded" },
+        ],
+      }),
+      { orders: [{ id: "o1", charge: "ch_o1" }], refundsRecorded: [], lineProofs: ["re_manual"], lastWebhookAt: fresh },
+    )
+    expect(r.checks.find((x) => x.id === "stripe_refunds_recorded")?.evidence).toEqual(["re_other (o1, 200)"])
   })
 
   it("an open Stripe dispute without its D7 hold (missed charge.dispute.created) → BLOCKED", async () => {
