@@ -32,8 +32,48 @@ export type InitiateMarketplaceRefundResult = {
   skipped?: string
 }
 
+const NOT_OUTSTANDING = new Set(["failed", "canceled"])
+
 /**
- * Creates a full Stripe refund for a marketplace order line. Webhook records commission split.
+ * Pure: what to refund for one order now. At most what is not refunded yet; full by default. The idempotency key is
+ * the order + the CUMULATIVE total this refund reaches: two concurrent calls that saw the same state send the same key
+ * and Stripe creates ONE refund (a second call with other parameters is refused by Stripe, never paid); a later,
+ * legitimate refund reaches a higher total and gets a new key. Null = nothing left to refund.
+ */
+export function planMarketplaceRefund(args: {
+  orderId: string
+  orderTotalCents: number
+  alreadyRefundedCents: number
+  wantedCents?: number | null
+}): { requestedCents: number; idempotencyKey: string } | null {
+  const total = Math.max(0, Math.round(args.orderTotalCents))
+  const already = Math.max(0, Math.round(args.alreadyRefundedCents))
+  const remaining = Math.max(0, total - already)
+  if (remaining === 0) return null
+  const wanted = args.wantedCents != null && args.wantedCents > 0 ? Math.min(Math.round(args.wantedCents), total) : total
+  const requestedCents = Math.min(wanted, remaining)
+  if (requestedCents < 1) return null
+  return { requestedCents, idempotencyKey: `mkt_refund:${args.orderId}:${already + requestedCents}` }
+}
+
+/** Sum of this order's refunds on the charge that did not fail / get cancelled (pending ones count: money is leaving). */
+export async function refundedForOrderOnCharge(
+  stripe: { refunds: { list: (p: Stripe.RefundListParams) => AsyncIterable<Stripe.Refund> } },
+  chargeId: string,
+  orderId: string,
+): Promise<number> {
+  let sum = 0
+  for await (const r of stripe.refunds.list({ charge: chargeId, limit: 100 })) {
+    if (NOT_OUTSTANDING.has(String(r.status))) continue
+    if (r.metadata?.orderId !== orderId) continue
+    sum += Math.max(0, r.amount)
+  }
+  return sum
+}
+
+/**
+ * Creates a Stripe refund for a marketplace order line (full by default, capped at what is not refunded yet), once
+ * even under concurrent calls. Webhook records commission split.
  */
 export async function initiateMarketplaceOrderRefund(
   orderId: string,
@@ -70,22 +110,42 @@ export async function initiateMarketplaceOrderRefund(
 
   const stripe = getStripeClient()
   const orderTotalCents = orderChargedTotalCents(order)
-  const requestedCents =
-    options?.amountCents != null && options.amountCents > 0
-      ? Math.min(Math.round(options.amountCents), orderTotalCents)
-      : orderTotalCents
+
+  // What Stripe already refunded FOR THIS ORDER on this charge (a cart's orders share one charge). The settlement
+  // status above is only updated by the charge.refunded webhook, so two callers a few seconds apart (supplier approves a
+  // return twice, SLA cron + supplier, auto-buy failure + cancel) both used to pass it and both refund the order —
+  // on a shared charge the second refund succeeded and was taken from the OTHER orders' money.
+  let alreadyRefundedCents: number
+  try {
+    alreadyRefundedCents = await refundedForOrderOnCharge(stripe, chargeId, orderId)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    console.log("[stripe-refund]", { orderId, result: "error", reason: `refund_list_failed: ${msg}` })
+    return { ok: false, error: "refund_list_failed" }
+  }
+  const plan = planMarketplaceRefund({
+    orderId,
+    orderTotalCents,
+    alreadyRefundedCents,
+    wantedCents: options?.amountCents,
+  })
+  if (!plan) return { ok: false, skipped: "already_refunded" }
+  const { requestedCents, idempotencyKey } = plan
 
   try {
-    const refund = await stripe.refunds.create({
-      charge: chargeId,
-      amount: requestedCents > 0 ? requestedCents : undefined,
-      reason: options?.reason ?? "requested_by_customer",
-      metadata: {
-        orderId,
-        source: options?.metadata?.source ?? "marketplace_refund",
-        ...options?.metadata,
+    const refund = await stripe.refunds.create(
+      {
+        charge: chargeId,
+        amount: requestedCents,
+        reason: options?.reason ?? "requested_by_customer",
+        metadata: {
+          orderId,
+          source: options?.metadata?.source ?? "marketplace_refund",
+          ...options?.metadata,
+        },
       },
-    })
+      { idempotencyKey },
+    )
     console.log("[stripe-refund]", {
       orderId,
       stripeRefundId: refund.id,
