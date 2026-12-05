@@ -12,6 +12,9 @@ export const STRIPE_WEBHOOK_REQUIRED_EVENTS = [
   "checkout.session.expired",
   "payment_intent.succeeded",
   "charge.refunded",
+  // A recorded refund that later FAILS / is canceled → admin review alert (lib/stripe-refund-status-change.ts).
+  // Not money-critical: the payout of such an order is held by the release check whether or not it arrives.
+  "charge.refund.updated",
   "charge.dispute.created",
   "charge.dispute.updated",
   "charge.dispute.closed",

@@ -406,6 +406,21 @@ describe("gatherPayoutPreflight → evaluatePayoutPreflight (integration)", () =
     expect(clean.checks.find((x) => x.id === "stripe_refunds_recorded")?.status).toBe("PASS")
   })
 
+  it("a refund we RECORDED that failed at Stripe afterwards → WARNING with the refund (payout held, human review)", async () => {
+    const r = await run(
+      stripe({ refunds: [{ id: "re_f", amount: 300, charge: "ch_o1", status: "failed" }] }),
+      { orders: [{ id: "o1", charge: "ch_o1" }], refundsRecorded: ["re_f"], lastWebhookAt: fresh },
+    )
+    const c = r.checks.find((x) => x.id === "stripe_refunds_recorded")!
+    expect(c.status).toBe("WARNING")
+    expect(c.evidence).toEqual(["re_f recorded but failed at Stripe"])
+    const clean = await run(
+      stripe({ refunds: [{ id: "re_f", amount: 300, charge: "ch_o1", status: "failed" }] }),
+      { orders: [{ id: "o1", charge: "ch_o1" }], refundsRecorded: [], lastWebhookAt: fresh },
+    )
+    expect(clean.checks.find((x) => x.id === "stripe_refunds_recorded")?.status).toBe("PASS")
+  })
+
   it("an open Stripe dispute without its D7 hold (missed charge.dispute.created) → BLOCKED", async () => {
     const r = await run(stripe({ disputes: [{ id: "dp_1", status: "needs_response", charge: "ch_o1" }] }), {
       orders: [{ id: "o1", charge: "ch_o1" }],
