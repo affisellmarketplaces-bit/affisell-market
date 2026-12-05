@@ -17,6 +17,13 @@ const bodySchema = z
   })
   .strict()
 
+/**
+ * Blind order states a tracking push may move to "shipped" — ALLOW-list, everything else is refused (fail closed).
+ * Must stay equal to `decideBlindTrackingWrite` (lib/orders/fulfillment-transition.ts, #68): a test compares them as
+ * soon as that module exists on the branch. "shipped" itself is handled separately (number / carrier correction).
+ */
+const BLIND_TRACKING_FROM_STATUSES = ["paid", "fulfilling"] as const
+
 function verifyHmac(secret: string, raw: string, sigHeader: string | null): boolean {
   if (!sigHeader) return false
   const expected = createHmac("sha256", secret).update(raw, "utf8").digest("hex")
@@ -76,14 +83,48 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Order line not found for supplier_order_id" }, { status: 404 })
   }
 
-  await prisma.blindDropshipOrder.update({
-    where: { id: item.blindDropshipOrderId },
-    data: {
-      trackingNumber: tracking_number,
-      trackingCarrier: tracking_carrier ?? "Carrier",
-      status: "shipped",
+  const carrier = tracking_carrier ?? "Carrier"
+
+  // ONE conditional write decides everything (atomic in PostgreSQL: a concurrent identical delivery blocks on the row
+  // lock, then re-evaluates this WHERE against the committed row and updates 0 rows — proven on a real PostgreSQL 16,
+  // see the test file). Nothing is notified unless THIS request changed the row.
+  //  - allow-list (contract shared with #68's `decideBlindTrackingWrite`): only `paid`, `fulfilling` or `shipped`
+  //    (carrier / number correction) may become "shipped" — never `pending_payment`, `refunded`, `failed`
+  //    (the payout code blocks it; "shipped" would lift the block), `awaiting_manual_payment` (Affisell still owes the
+  //    supplier a manual payment; "shipped" would erase that) or any unknown status (fail closed);
+  //  - idempotence: an order already "shipped" with the SAME number and carrier is not written again (the HMAC covers
+  //    the body only, with no timestamp — retries and replays are neutralised here). Nullable columns get explicit
+  //    `null` branches: Prisma's `not` excludes NULL, i.e. SQL `IS DISTINCT FROM` semantics are spelled out.
+  const updated = await prisma.blindDropshipOrder.updateMany({
+    where: {
+      id: item.blindDropshipOrderId,
+      OR: [
+        { status: { in: [...BLIND_TRACKING_FROM_STATUSES] } },
+        {
+          status: "shipped",
+          OR: [
+            { trackingNumber: null },
+            { trackingNumber: { not: tracking_number } },
+            { trackingCarrier: null },
+            { trackingCarrier: { not: carrier } },
+          ],
+        },
+      ],
     },
+    data: { trackingNumber: tracking_number, trackingCarrier: carrier, status: "shipped" },
   })
+  if (updated.count === 0) {
+    // Read AFTER the write, only to word the answer — the decision above did not depend on it.
+    const current = await prisma.blindDropshipOrder.findUnique({
+      where: { id: item.blindDropshipOrderId },
+      select: { status: true, trackingNumber: true, trackingCarrier: true },
+    })
+    if (current?.status === "shipped" && current.trackingNumber === tracking_number && current.trackingCarrier === carrier) {
+      return NextResponse.json({ ok: true, idempotent: true })
+    }
+    console.warn("[supplier-tracking]", { result: "refused_order_state", sid, status: current?.status ?? "missing" })
+    return NextResponse.json({ error: "order_not_shippable", status: current?.status ?? null }, { status: 409 })
+  }
 
   if (item.order.buyerUserId) {
     await prisma.notification.create({
@@ -99,7 +140,7 @@ export async function POST(req: NextRequest) {
   const emailResult = await sendBlindDropshipShippedEmail({
     to: item.order.customerEmail,
     orderId: item.order.id,
-    carrier: tracking_carrier ?? "Carrier",
+    carrier: carrier,
     trackingNumber: tracking_number,
   })
 
