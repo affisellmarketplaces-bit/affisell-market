@@ -5,6 +5,7 @@ import { loadOrderMoneySnapshots, type RawQueryable } from "@/lib/finance/money-
 import { HELD_TRANSFER_CODES, type PreflightInput } from "@/lib/finance/payout-preflight"
 import { findStripeTransferDuplicates, type StripeTransferLite } from "@/lib/finance/stripe-transfer-duplicates"
 import { checkEndpointSubscription, type WebhookEndpointLike } from "@/lib/stripe-webhook-required-events"
+import { isOutstandingRefundStatus } from "@/lib/transfers/stripe-release-check"
 
 type Window = { created: { gte: number }; limit: number }
 export type StripeRefundLite = {
@@ -161,7 +162,10 @@ export async function gatherPayoutPreflight(args: {
 
   if (refunds) {
     try {
-      const live = refunds.filter((r) => !r.status || r.status === "succeeded" || r.status === "pending")
+      // Every refund that moved or may still move money counts — succeeded, pending AND requires_action (the customer
+      // must act, then the money leaves; paying a share out before it is recorded would be paid twice). Only refunds
+      // that will never move money are left out: failed, canceled. Fail closed: an unknown status counts.
+      const live = refunds.filter((r) => isOutstandingRefundStatus(r.status))
       const charges = [...new Set(live.map((r) => idOf(r.charge)).filter((c): c is string => Boolean(c)))]
       const orders =
         charges.length === 0

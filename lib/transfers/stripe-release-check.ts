@@ -60,10 +60,15 @@ export function isSyntheticRefundRow(stripeRefundId: string): boolean {
   return stripeRefundId.includes(":")
 }
 
-const isOutstanding = (status: string | null) => {
+/**
+ * THE definition of "money that is (or may be) going back to the buyer", shared by the release check and the payout
+ * preflight (lib/finance/payout-preflight.server.ts) so the two can never disagree again.
+ */
+export function isOutstandingRefundStatus(status: string | null | undefined): boolean {
   const s = (status ?? "").trim().toLowerCase()
   return !NOT_A_REFUND_STATUSES.has(s) // succeeded / pending / requires_action / unknown → counted
 }
+const isOutstanding = (status: string | null) => isOutstandingRefundStatus(status)
 
 export function decideReleaseWithStripe(args: {
   orderId: string
