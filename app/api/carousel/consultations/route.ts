@@ -7,6 +7,7 @@ import {
 } from "@/lib/marketplace-buyer-product-filter"
 import { dbUnavailablePayload } from "@/lib/prisma-db-error"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -54,13 +55,13 @@ export async function GET(req: Request) {
   }
 
   const inCategoryRows = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: {
         ...buyerMarketplaceProductWhere,
         categories: { hasSome: categoryList },
       },
-    },
+    }),
     select: { productId: true },
     take: 80,
     orderBy: [{ product: { stock: "desc" } }, { id: "desc" }],
@@ -116,10 +117,10 @@ async function packListings(
   }
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: { ...buyerMarketplaceProductWhere, id: { in: productIds } },
-    },
+    }),
     select: {
       id: true,
       sellingPriceCents: true,

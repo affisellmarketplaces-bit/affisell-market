@@ -34,6 +34,7 @@ import { parseBoutiqueTitleTypography } from "@/lib/boutique/boutique-title-typo
 import type { BrandStudioSnapshot } from "@/lib/boutique/haute-gamme-themes-shared"
 import { parseBrandStudioSnapshot, resolvePublicBoutiqueTagline } from "@/lib/boutique/haute-gamme-themes-shared"
 import { parseStorefrontTheme } from "@/lib/storefront-theme-shared"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type { ResellerStorefrontListProduct } from "@/lib/boutique/reseller-storefront-shared"
 export { formatResellerStoreLabel } from "@/lib/boutique/reseller-storefront-shared"
@@ -210,6 +211,7 @@ export async function loadResellerBoutiqueProductDetail(
   if (!id) return null
 
   const listing = await prisma.affiliateProduct.findFirst({
+    // Product detail = direct access: never hidden by the discovery filter (founder decision 2026-12-02).
     where: {
       id,
       ...buyerListedAffiliateProductWhere,
@@ -378,10 +380,10 @@ export async function loadResellerStorefrontList(args: {
   const theme = serializeResellerBoutiqueTheme(parseStorefrontTheme(store.storefrontTheme))
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       affiliateId: store.userId,
       ...buyerListedAffiliateProductWhere,
-    },
+    }),
     select: {
       id: true,
       productId: true,

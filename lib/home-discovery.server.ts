@@ -31,6 +31,7 @@ import {
   type BrowseDepartmentTheme,
 } from "@/lib/taxonomy/browse-departments-shared"
 import { loadBrowseDepartmentsCached } from "@/lib/taxonomy/resolve-browse-departments.server"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type DirectoryEntry = {
   id: string
@@ -57,7 +58,7 @@ async function loadCollections(locale: AppLocale): Promise<HomeCollection[]> {
     loadMarketplaceCategoryTreeCached(locale),
     withPrismaReconnect(() =>
       prisma.affiliateProduct.findMany({
-        where: { ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } },
+        where: withDiscoveryExclusion({ ...buyerListedAffiliateProductWhere, affiliate: { store: { isNot: null } } }),
         orderBy: [{ isFeatured: "desc" }, { conversions: "desc" }, { clicks: "desc" }, { updatedAt: "desc" }],
         take: CANDIDATE_TAKE,
         select: { id: true, sellingPriceCents: true, product: { select: { id: true, categoryId: true } } },

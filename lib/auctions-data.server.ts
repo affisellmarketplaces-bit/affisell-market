@@ -8,6 +8,7 @@ import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-produc
 import { buyerMarketplaceProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { primaryProductImage } from "@/lib/product-images"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 const LIVE_TARGET = 8
 const AUCTION_DURATION_MS = 48 * 3_600_000
@@ -62,12 +63,12 @@ async function ensureLiveAuctions(now: Date): Promise<void> {
   const exclude = new Set(activeProductIds.map((r) => r.productId))
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       auctionEligible: true,
       product: buyerMarketplaceProductWhere,
       ...(exclude.size > 0 ? { productId: { notIn: [...exclude] } } : {}),
-    },
+    }),
     orderBy: [{ conversions: "desc" }, { clicks: "desc" }, { createdAt: "desc" }],
     take: LIVE_TARGET - liveCount + 4,
     select: {

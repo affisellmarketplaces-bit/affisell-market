@@ -5053,6 +5053,7 @@
     "buyNowItem": "Buy this item",
     "inStock": "In stock",
     "outOfStock": "Out of stock",
+    "temporarilyUnavailable": "Temporarily unavailable",
     "quantity": "Quantity",
     "quantityOption": "Qty: {count}",
     "quantityAria": "Select quantity",
@@ -5134,6 +5135,7 @@
     "addToCartShort": "Cart",
     "liveListing": "Live listing",
     "redirecting": "Redirecting…",
+    "adding": "Adding…",
     "storeOffer": "Store offer · {offer}",
     "cashbackPct": "{pct}% cashback",
     "storeBonusPct": "{pct}% store bonus",
@@ -6791,6 +6793,13 @@
     "footerLegal": "Affisell is a technical intermediary and host. You remain the seller and are responsible for your accounting, social and tax obligations. Figures may change; supplier terms (CGA) prevail."
   },
   "buyerOrderDetail": {
+    "situationPreparingLongTitle": "No tracking number yet",
+    "situationPreparingLongBody": "Paid {days} days ago; no tracking number has been shared yet. That does not mean it hasn't shipped: some parcels travel without tracking. Any question? Support can check for you.",
+    "situationSupplierCheckTitle": "We're checking your order with the supplier",
+    "situationSupplierCheckBody": "Your payment has been received. Before it ships, your order needs a check on our side. You don't need to do anything. Any question? Support can help.",
+    "situationRefundTitle": "Refund in progress",
+    "situationRefundBody": "The refund has been sent to your bank. It usually appears within 5 to 10 business days, depending on your bank.",
+    "situationContactSupport": "Contact support",
     "back": "← Back to my orders",
     "orderRef": "Order {id}…",
     "verifiedPartner": "Sold by a verified Affisell partner",
@@ -8831,5 +8840,12 @@
       "dimensions": "Dimensions"
     },
     "returnWindowBadge": "Returns accepted within {days} days"
+  },
+  "checkoutErrors": {
+    "temporarilyUnavailable": "One item can't be delivered right now. You have not been charged. Remove it to order the rest.",
+    "retryLater": "Payment is temporarily unavailable. You have not been charged — please try again in a moment.",
+    "productTemporarilyUnavailable": "This product can't be delivered right now. You have not been charged.",
+    "productOutOfStock": "This product has just sold out. You have not been charged.",
+    "dismiss": "Close"
   }
 }

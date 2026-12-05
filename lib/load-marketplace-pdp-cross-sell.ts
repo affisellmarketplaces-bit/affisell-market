@@ -9,6 +9,7 @@ import {
   type PdpCrossSellListingRow,
 } from "@/lib/marketplace-pdp-cross-sell-shared"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 const CROSS_SELL_SELECT = {
   id: true,
@@ -64,7 +65,7 @@ async function loadCoPurchaseScores(args: {
       productId: { not: args.productId },
       affiliateProductId: { not: args.excludeListingId },
       status: { notIn: ["refunded", "cancelled", "PENDING"] },
-      affiliateProduct: buyerListedAffiliateProductWhere,
+      affiliateProduct: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     },
     _count: { _all: true },
   })
@@ -88,10 +89,10 @@ async function loadCoPurchaseScores(args: {
 async function loadListingsByIds(ids: string[]): Promise<PdpCrossSellListingRow[]> {
   if (ids.length === 0) return []
   const rows = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       id: { in: ids },
       ...buyerListedAffiliateProductWhere,
-    },
+    }),
     select: CROSS_SELL_SELECT,
   })
   const byId = new Map(rows.map((row) => [row.id, row]))
@@ -113,7 +114,7 @@ async function loadCategoryListings(args: {
   if (args.limit <= 0) return []
 
   return prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       id: { notIn: [args.listingId, ...args.excludeIds] },
       ...(args.storeSlug ? { affiliate: { store: { slug: args.storeSlug } } } : {}),
@@ -121,7 +122,7 @@ async function loadCategoryListings(args: {
         ...buyerMarketplaceProductWhere,
         ...(args.categories.length > 0 ? { categories: { hasSome: args.categories.slice(0, 3) } } : {}),
       },
-    },
+    }),
     select: CROSS_SELL_SELECT,
     orderBy: [{ conversions: "desc" }, { updatedAt: "desc" }],
     take: args.limit,
@@ -137,11 +138,11 @@ async function loadStoreFallbackListings(args: {
   if (args.limit <= 0 || !args.storeSlug) return []
 
   return prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       id: { notIn: [args.listingId, ...args.excludeIds] },
       affiliate: { store: { slug: args.storeSlug } },
-    },
+    }),
     select: CROSS_SELL_SELECT,
     orderBy: [{ conversions: "desc" }, { createdAt: "desc" }],
     take: args.limit,

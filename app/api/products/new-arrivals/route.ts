@@ -3,6 +3,7 @@ import { dbUnavailablePayload } from "@/lib/prisma-db-error"
 import { prisma } from "@/lib/prisma"
 import { primaryProductImage } from "@/lib/product-images"
 import { publicPartnerSellerLabel } from "@/lib/public-seller-display"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic"
 export async function GET() {
   try {
   const listings = await prisma.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     include: {
       product: { select: { id: true, name: true, images: true, createdAt: true } },
       affiliate: { select: { name: true, store: { select: { name: true, slug: true } } } },

@@ -5,6 +5,7 @@ import {
 import { dbUnavailablePayload } from "@/lib/prisma-db-error"
 import { prisma } from "@/lib/prisma"
 import { primaryProductImage } from "@/lib/product-images"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -55,10 +56,10 @@ export async function GET() {
   const countMap = new Map(sorted.map((g) => [g.productId, g._count.id]))
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       productId: { in: productIds },
-    },
+    }),
     include: {
       affiliate: { include: { store: { select: { name: true, slug: true, logoUrl: true, aiAvatarUrl: true } } } },
     },

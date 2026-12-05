@@ -23,6 +23,7 @@ import {
   prismaProductShipsFromUsWhere,
 } from "@/lib/market-region-shipping"
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export { DISCOVERY_FACET_KEYS, parseDeptFacetValue } from "@/lib/marketplace-discovery-facets-shared"
 
@@ -72,11 +73,11 @@ async function countListingsForProductWhere(
 ): Promise<number> {
   return withPrismaReconnect(() =>
     prisma.affiliateProduct.count({
-      where: {
+      where: withDiscoveryExclusion({
         ...buyerListedAffiliateProductWhere,
         affiliate: { store: { isNot: null } },
         product: { ...buyerMarketplaceProductWhere, ...productExtra },
-      },
+      }),
     })
   )
 }
@@ -120,11 +121,11 @@ export async function loadGlobalMarketplaceDiscoveryFacets(
   const listingCount = (extra: Prisma.AffiliateProductWhereInput) =>
     withPrismaReconnect(() =>
       prisma.affiliateProduct.count({
-        where: {
+        where: withDiscoveryExclusion({
           ...buyerListedAffiliateProductWhere,
           affiliate: { store: { isNot: null } },
           ...extra,
-        },
+        }),
       })
     )
 

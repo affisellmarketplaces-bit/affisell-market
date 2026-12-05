@@ -11,6 +11,7 @@ import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-produc
 import { buyerMarketplaceProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { primaryProductImage } from "@/lib/product-images"
 import { prisma } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 function prestigeScore(priceCents: number, conversions: number, hasCompare: boolean): number {
   return Math.min(
@@ -34,11 +35,11 @@ export async function loadLuxuryAtelier(): Promise<LuxuryAtelierPayload> {
       _count: {
         select: {
           listings: {
-            where: {
+            where: withDiscoveryExclusion({
               luxuryTier: LUXURY_TIER_COLLECTION,
               ...buyerListedAffiliateProductWhere,
               product: { isLuxury: true },
-            },
+            }),
           },
         },
       },
@@ -46,10 +47,10 @@ export async function loadLuxuryAtelier(): Promise<LuxuryAtelierPayload> {
   })
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       product: { ...buyerMarketplaceProductWhere, isLuxury: true },
-    },
+    }),
     orderBy: [{ sellingPriceCents: "desc" }, { conversions: "desc" }],
     take: 48,
     select: {

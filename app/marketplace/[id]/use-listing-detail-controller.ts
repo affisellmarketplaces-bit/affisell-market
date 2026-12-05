@@ -53,6 +53,11 @@ import { descriptionHasImageMarkers, stripDescriptionImageMarkers } from "@/lib/
 import type { ListingDetailProps } from "./listing-detail-types"
 import { EMPTY_SIZE_OPTIONS, listingAtAGlance, splitListingTitle, t } from "./listing-detail-utils"
 import { sliceSafe } from "@/lib/truncate-text"
+import {
+  purchasableStock,
+  readListingPurchasability,
+  type ListingPurchasability,
+} from "@/lib/commerce/listing-purchasability"
 
 export function useListingDetailController(props: ListingDetailProps) {
   const {
@@ -102,13 +107,28 @@ export function useListingDetailController(props: ListingDetailProps) {
   const tryOnVariant =
     brandedStorefront && storeLayoutImmersive ? ("immersive" as const) : ("default" as const)
   const messages = appMessagesForLocale(locale)
-  const productT = messages.Product
+  // A listing whose supplier channel is closed (#35/#76) cannot be paid: say it HERE, honestly ("temporarily
+  // unavailable", never "out of stock"), instead of letting the shopper discover it at payment.
+  const [purchasability, setPurchasability] = useState<ListingPurchasability>("unknown")
+  useEffect(() => {
+    let alive = true
+    void readListingPurchasability(listingId).then((p) => {
+      if (alive) setPurchasability(p)
+    })
+    return () => {
+      alive = false
+    }
+  }, [listingId])
+  const productT =
+    purchasability === "temporarily_unavailable"
+      ? { ...messages.Product, outOfStock: messages.Product.temporarilyUnavailable ?? messages.Product.outOfStock }
+      : messages.Product
   const checkoutSellerName =
     brandedStorefront && (partnerLabel?.trim() || storefront?.name?.trim())
       ? (partnerLabel?.trim() || storefront!.name.trim())
       : sellerLabel
   const router = useRouter()
-  const { buyNow: buyNowWithIdentity, identitySheet } = useBuyNowWithIdentity()
+  const { buyNow: buyNowWithIdentity, identitySheet, showNotice: showBuyNowNotice } = useBuyNowWithIdentity()
   const reduceMotion = useReducedMotion()
   const [ghostOos, setGhostOos] = useState<GhostOosPayload | null>(null)
   const tryOnReady =
@@ -378,14 +398,17 @@ export function useListingDetailController(props: ListingDetailProps) {
   }, [description])
 
   const availableStock = useMemo(() => {
-    if (activeVariantRow) return Math.max(0, Math.round(activeVariantRow.stock) || 0)
-    return resolveListingAvailableStock({
-      productStock: stock,
-      variants,
-      selectedColor,
-      selectedSize,
-    })
-  }, [activeVariantRow, stock, variants, selectedColor, selectedSize])
+    const raw = activeVariantRow
+      ? Math.max(0, Math.round(activeVariantRow.stock) || 0)
+      : resolveListingAvailableStock({
+          productStock: stock,
+          variants,
+          selectedColor,
+          selectedSize,
+        })
+    // Unpayable listing → every buy button is disabled through the same path as a stock-out, with its own label.
+    return purchasableStock(raw, purchasability)
+  }, [activeVariantRow, stock, variants, selectedColor, selectedSize, purchasability])
 
   useEffect(() => {
     setPurchaseQty((q) => clampPurchaseQuantity(q, availableStock))
@@ -576,13 +599,27 @@ export function useListingDetailController(props: ListingDetailProps) {
           price: displayFlashPriceEur ?? listingPriceEur,
           selectedColor: selectedColor ?? undefined,
           selectedSize: cartSelectedSize ?? undefined,
-        }
+        },
+        { feedback: "caller" }
       )
       if (typeof outcome === "object" && outcome.kind === "out_of_stock") {
         setGhostOos(outcome.payload)
         return
       }
+      if (typeof outcome === "object" && outcome.kind === "temporarily_unavailable") {
+        // The payment was refused before any charge: the page now says so and every buy button turns off.
+        // Inline notice, not a toast: the global toaster is unmounted on product pages (immersive route).
+        setPurchasability("temporarily_unavailable")
+        showBuyNowNotice("productTemporarilyUnavailable")
+        return
+      }
       if (outcome === "error") {
+        // The slot / seats hint only makes sense for a bookable listing; any other product got a booking message.
+        const bookable = bookingCheckoutLive
+        if (!bookable) {
+          showBuyNowNotice("retryLater")
+          return
+        }
         const { toast } = await import("sonner")
         toast.error(messages.checkout.checkoutError, {
           description:
@@ -609,6 +646,8 @@ export function useListingDetailController(props: ListingDetailProps) {
     locale,
     maxApplicableReward,
     messages.checkout.checkoutError,
+    bookingCheckoutLive,
+    showBuyNowNotice,
     name,
     productT.booking.selectSeatsRequired,
     productT.booking.selectSlotRequired,
@@ -660,6 +699,7 @@ export function useListingDetailController(props: ListingDetailProps) {
   )
 
   return {
+    purchasability,
     audience,
     brand,
     tryOnVariant,

@@ -16,6 +16,12 @@ export const DEDICATED_SHOP_BASE_KEYS = [
   "legion",
   "ghostCheckout",
   "CommandK",
+  /**
+   * One-tap buy feedback (`useBuyNowWithIdentity` → `BuyNowNotice`): read on every shop surface that can buy —
+   * product page, storefront grid cards. Missing here, next-intl printed the KEY ("checkoutErrors.dismiss") as the
+   * close button's accessible name and as the refusal message on merchant domains (≈0.5 KB).
+   */
+  "checkoutErrors",
 ] as const
 
 export const DEDICATED_SHOP_PDP_KEYS = [

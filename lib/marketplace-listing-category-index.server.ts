@@ -5,6 +5,7 @@ import { unstable_cache } from "next/cache"
 import type { ScopeIndex } from "@/lib/marketplace-category-scope-index"
 import { buyerListedAffiliateProductWhere } from "@/lib/marketplace-buyer-product-filter"
 import { prisma, withPrismaReconnect } from "@/lib/prisma"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type MarketplaceListingCategoryRow = {
   categoryId: string | null
@@ -16,10 +17,10 @@ const LISTING_CATEGORY_ROWS_REVALIDATE_SECONDS = 120
 async function fetchListingCategoryRows(): Promise<MarketplaceListingCategoryRow[]> {
   const rows = await withPrismaReconnect(() =>
     prisma.affiliateProduct.findMany({
-      where: {
+      where: withDiscoveryExclusion({
         ...buyerListedAffiliateProductWhere,
         affiliate: { store: { isNot: null } },
-      },
+      }),
       select: {
         product: { select: { categoryId: true, categories: true } },
       },

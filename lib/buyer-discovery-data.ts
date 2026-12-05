@@ -12,6 +12,7 @@ import { prisma } from "@/lib/prisma"
 import { primaryProductImage } from "@/lib/product-images"
 import { normalizeListingSalesCount } from "@/lib/listing-sales-count"
 import { inferNicheLabel } from "@/lib/shop-storefront-shared"
+import { withDiscoveryExclusion } from "@/lib/commerce/discovery-listing-where"
 
 export type { BuyerCategoryChip, BuyerListingCard } from "@/lib/buyer-discovery-types"
 export { buyerListingToCardProps } from "@/lib/buyer-discovery-types"
@@ -115,10 +116,10 @@ function mapRow(
 /** Live affiliate storefront listings — what buyers can actually purchase. */
 export async function loadBuyerListedProducts(limit = 48): Promise<BuyerListingCard[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       affiliate: { store: { isNot: null } },
-    },
+    }),
     select: listingSelect,
     orderBy: [{ isFeatured: "desc" }, { updatedAt: "desc" }],
     take: Math.min(limit * 2, 120),
@@ -148,12 +149,12 @@ export async function loadBuyerListingsByListingIds(
   if (ids.length === 0) return []
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       id: { in: ids },
       ...buyerListedAffiliateProductWhere,
       affiliate: { store: { isNot: null } },
       product: exclude.size > 0 ? { id: { notIn: [...exclude] } } : undefined,
-    },
+    }),
     select: listingSelect,
   })
 
@@ -192,14 +193,14 @@ export async function loadBuyerListingsByCategoryHints(
   const exclude = [...new Set(excludeProductIds.map((id) => id.trim()).filter(Boolean))]
 
   const listings = await prisma.affiliateProduct.findMany({
-    where: {
+    where: withDiscoveryExclusion({
       ...buyerListedAffiliateProductWhere,
       affiliate: { store: { isNot: null } },
       product: {
         id: exclude.length > 0 ? { notIn: exclude } : undefined,
         categories: { hasSome: hints },
       },
-    },
+    }),
     select: listingSelect,
     orderBy: [{ conversions: "desc" }, { updatedAt: "desc" }],
     take: Math.min(limit * (visitorCountry ? 4 : 3), 48),
@@ -270,7 +271,7 @@ export async function loadBuyerHomeProductsSafe(limit = 24): Promise<BuyerListin
 
 export async function loadBuyerCategoryChips(max = 10): Promise<BuyerCategoryChip[]> {
   const listings = await prisma.affiliateProduct.findMany({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
     select: { product: { select: { categories: true } } },
     take: 200,
   })
@@ -306,6 +307,6 @@ export async function loadBuyerCategoryChipsSafe(max = 10): Promise<BuyerCategor
 
 export async function loadBuyerListingCount(): Promise<number> {
   return prisma.affiliateProduct.count({
-    where: buyerListedAffiliateProductWhere,
+    where: withDiscoveryExclusion(buyerListedAffiliateProductWhere),
   })
 }
